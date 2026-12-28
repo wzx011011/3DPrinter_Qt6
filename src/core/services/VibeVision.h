@@ -15,7 +15,8 @@ struct CodexAnswer {
 };
 CodexAnswer codexDesign(const NativeAiAgentRuntime::Config &, const QString &text, const Images &,
                         const std::shared_ptr<std::atomic_bool> &cancelled, bool maxReasoning,
-                        std::chrono::milliseconds timeout = std::chrono::minutes(15));
+                        std::chrono::milliseconds timeout = std::chrono::minutes(15),
+                        const QByteArray &schema = {});
 Images targetImages(const QStringList &focusViews, const QVector<SurfaceView> &maps,
                     const SurfaceMask &mask);
 Images reviewImages(const QStringList &previewImages);

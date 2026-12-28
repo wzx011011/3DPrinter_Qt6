@@ -27,6 +27,8 @@
 #endif
 #endif
 #include <QtTest/QtTest>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
@@ -246,7 +248,8 @@ private slots:
 
     // ── 相机流事件驱动 + 协作取消 ──
     void cameraEventDrivenUnreachableRtspGoesError();
-    void cameraNonRtspSourceIsExplicitErrorNotFakeStreaming();
+    void cameraUnsupportedSourceIsExplicitErrorNotFakeStreaming();
+    void cameraHttpResponseWithoutVideoDoesNotStartStreaming();
     void cameraStreamStopIsCooperative();
 
     // ── 单实例守卫（QLocalServer 本地套接字） ──
@@ -480,19 +483,49 @@ void ServiceSeamTests::cameraEventDrivenUnreachableRtspGoesError()
     QCOMPARE(cs->streamStatus(), 0);
 }
 
-void ServiceSeamTests::cameraNonRtspSourceIsExplicitErrorNotFakeStreaming()
+void ServiceSeamTests::cameraUnsupportedSourceIsExplicitErrorNotFakeStreaming()
 {
     CameraService camera;
     ICameraStreamService *cs = &camera;
 
     cs->updateForDevice(QStringLiteral("192.0.2.78"), true);
-    camera.setCameraUrl(QStringLiteral("http://not-rtsp.example/stream"));
+    camera.setCameraUrl(QStringLiteral("file:///not-a-camera"));
     cs->startStream();
-    // 非 RTSP 源（真实相机后端未接入的形态）→ 显式错误披露，绝不"直播中"
+    // Local files must be rejected synchronously before starting a decoder.
     QCOMPARE(cs->streamStatus(), 4);
     QVERIFY(!cs->errorMessage().isEmpty());
     cs->stopStream();
     QCOMPARE(cs->streamStatus(), 0);
+}
+
+void ServiceSeamTests::cameraHttpResponseWithoutVideoDoesNotStartStreaming()
+{
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost));
+    bool requested = false;
+    connect(&server, &QTcpServer::newConnection, &server, [&] {
+        auto *socket = server.nextPendingConnection();
+        connect(socket, &QTcpSocket::readyRead, socket, [socket, &requested] {
+            if (!socket->canReadLine()) return;
+            requested = socket->readLine().startsWith("GET /stream ");
+            socket->readAll();
+            socket->write("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+            socket->disconnectFromHost();
+        });
+    });
+    QList<int> transitions;
+    CameraService camera;
+    connect(&camera, &CameraService::streamStatusChanged, &camera,
+            [&] { transitions.append(static_cast<int>(camera.streamStatus())); });
+    camera.setCameraUrl(QStringLiteral("http://127.0.0.1:%1/stream").arg(server.serverPort()));
+    camera.startStream();
+    QCOMPARE(transitions, QList<int>{1});
+    QTRY_COMPARE_WITH_TIMEOUT(static_cast<int>(camera.streamStatus()), 4, 12000);
+    QVERIFY(requested);
+    QVERIFY(!transitions.contains(3));
+    QVERIFY(!camera.errorMessage().isEmpty());
+    camera.stopStream();
+    QCOMPARE(static_cast<int>(camera.streamStatus()), 0);
 }
 
 void ServiceSeamTests::cameraStreamStopIsCooperative()

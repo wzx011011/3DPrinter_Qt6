@@ -148,40 +148,45 @@ struct BackendCandidate
 
 QVector<BackendCandidate> backendCandidates(const QString &requested)
 {
-  const QVector<BackendCandidate> all = {
-      {QStringLiteral("d3d12"), QRhi::D3D12},
-      {QStringLiteral("vulkan"), QRhi::Vulkan},
-      {QStringLiteral("d3d11"), QRhi::D3D11},
-  };
-  // D3D11-first to match the app's RhiBackendSelector (Phase 211 real-machine
-  // verification found D3D12 crashes at QQuickWindow swapchain init on AMD
-  // Radeon APU, so D3D11 is the default and D3D12 is opt-in). The caller
-  // iterates candidates in order and picks the first that probes clean, so a
-  // failed D3D11 benchmark run would degrade to D3D12. Phase 211 alignment.
+  // Keep auto in the same order as RhiBackendSelector. Explicit requests
+  // below must stay single-backend so comparisons never switch APIs.
   const QVector<BackendCandidate> stableAuto = {
+#if defined(Q_OS_WIN)
       {QStringLiteral("d3d11"), QRhi::D3D11},
       {QStringLiteral("d3d12"), QRhi::D3D12},
+#elif QT_CONFIG(metal)
+      {QStringLiteral("metal"), QRhi::Metal},
+#endif
   };
   if (requested == QLatin1String("auto"))
     return stableAuto;
+  auto all = stableAuto;
+  // Let createRhi report missing Vulkan support in the comparison report.
+  all.append(BackendCandidate{QStringLiteral("vulkan"), QRhi::Vulkan});
   if (requested == QLatin1String("all") || requested == QLatin1String("compare"))
     return all;
   for (const auto &candidate : all) {
     if (candidate.name == requested)
       return {candidate};
   }
-  return all;
+  return {};
 }
 
 struct RhiOwner
 {
-  std::unique_ptr<QRhi> rhi;
+#if defined(Q_OS_WIN)
   QRhiD3D12InitParams d3d12Params;
   QRhiD3D11InitParams d3d11Params;
+#endif
+#if QT_CONFIG(metal)
+  QRhiMetalInitParams metalParams;
+#endif
 #if OWZX_RENDER_BENCH_HAS_QRHI_VULKAN
   std::unique_ptr<QVulkanInstance> vulkanInstance;
   QRhiVulkanInitParams vulkanParams;
 #endif
+  // The Vulkan instance and backend parameters must outlive the device.
+  std::unique_ptr<QRhi> rhi;
 };
 
 std::unique_ptr<RhiOwner> createRhi(const BackendCandidate &candidate, QString *error)
@@ -190,12 +195,19 @@ std::unique_ptr<RhiOwner> createRhi(const BackendCandidate &candidate, QString *
   QRhiInitParams *params = nullptr;
 
   switch (candidate.implementation) {
+#if defined(Q_OS_WIN)
     case QRhi::D3D12:
       params = &owner->d3d12Params;
       break;
     case QRhi::D3D11:
       params = &owner->d3d11Params;
       break;
+#endif
+#if QT_CONFIG(metal)
+    case QRhi::Metal:
+      params = &owner->metalParams;
+      break;
+#endif
     case QRhi::Vulkan:
 #if OWZX_RENDER_BENCH_HAS_QRHI_VULKAN
       owner->vulkanInstance = std::make_unique<QVulkanInstance>();
@@ -299,7 +311,10 @@ bool runOffscreenBenchmark(QRhi *rhi, const QVector<RenderBenchVertex> &vertices
   QRhiResourceUpdateBatch *upload = rhi->nextResourceUpdateBatch();
   upload->uploadStaticBuffer(vertexBuffer.get(), vertices.constData());
   cb->resourceUpdate(upload);
-  rhi->endOffscreenFrame(QRhi::SkipPresent);
+  if (rhi->endOffscreenFrame(QRhi::SkipPresent) != QRhi::FrameOpSuccess) {
+    *error = QStringLiteral("upload submission failed");
+    return false;
+  }
   const qint64 uploadNs = uploadTimer.nsecsElapsed();
 
   QVector<qint64> frameTimes;
@@ -322,10 +337,16 @@ bool runOffscreenBenchmark(QRhi *rhi, const QVector<RenderBenchVertex> &vertices
     cb->setVertexInput(0, 1, &binding);
     cb->draw(quint32(vertices.size()));
     cb->endPass();
-    rhi->endOffscreenFrame(QRhi::SkipPresent);
+    if (rhi->endOffscreenFrame(QRhi::SkipPresent) != QRhi::FrameOpSuccess) {
+      *error = QStringLiteral("render submission failed");
+      return false;
+    }
     frameTimes.append(frameTimer.nsecsElapsed());
   }
-  rhi->finish();
+  if (rhi->finish() != QRhi::FrameOpSuccess) {
+    *error = QStringLiteral("device finish failed");
+    return false;
+  }
 
   stats->frames = options.frames;
   stats->vertices = vertices.size();
@@ -386,6 +407,9 @@ int main(int argc, char **argv)
     }
 
     result = statsToJson(stats, options, candidate.name);
+    const auto info = owner->rhi->driverInfo();
+    result.insert(QStringLiteral("device"), QString::fromUtf8(info.deviceName));
+    result.insert(QStringLiteral("software"), info.deviceType == QRhiDriverInfo::CpuDevice);
     result.insert(QStringLiteral("requestedBackend"), options.backend);
     result.insert(QStringLiteral("selectedBackend"), candidate.name);
     result.insert(QStringLiteral("attemptedBackends"), attemptedBackends);

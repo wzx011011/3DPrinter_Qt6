@@ -80,9 +80,11 @@ function Invoke-LoggedProcess([string]$Exe, [string[]]$ArgumentList, [string]$Wo
   $process = New-Object System.Diagnostics.Process
   $process.StartInfo = $psi
   [void]$process.Start()
-  $stdout = $process.StandardOutput.ReadToEnd()
-  $stderr = $process.StandardError.ReadToEnd()
+  $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+  $stderrTask = $process.StandardError.ReadToEndAsync()
   $process.WaitForExit()
+  $stdout = $stdoutTask.GetAwaiter().GetResult()
+  $stderr = $stderrTask.GetAwaiter().GetResult()
 
   Set-Content -Path $StdoutPath -Value $stdout -Encoding UTF8
   Set-Content -Path $StderrPath -Value $stderr -Encoding UTF8

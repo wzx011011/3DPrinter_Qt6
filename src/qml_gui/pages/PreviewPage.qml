@@ -390,7 +390,7 @@ Item {
                             currentPlateBedType: root.editorVm ? root.editorVm.currentPlateBedType : 0
                             layerMin: root.previewVm.currentLayerMin
                             layerMax: root.previewVm.currentLayerMax
-                            moveEnd: root.previewVm.currentMove
+                            moveEnd: root.previewVm.currentMoveEnd
                             showTravelMoves: root.previewVm.showTravelMoves
                             roleVisibility: root.previewVm.roleVisibilityMask
                             showBed: root.previewVm.showBed
@@ -456,7 +456,7 @@ Item {
                 objectName: "previewPlateCards"
                 anchors.left: parent.left
                 anchors.top: parent.top
-                anchors.leftMargin: 10
+                anchors.leftMargin: Theme.insetMD
                 anchors.topMargin: root.bannerBottom + 10
                 spacing: 8
                 width: count > 0 ? 112 : 0
@@ -652,7 +652,7 @@ Item {
                 visible: root.hasPreviewData && root.previewVm && root.previewVm.hasConflict
                          && root.previewVm.toolpathsContainedInBed
                 anchors.top: parent.top
-                anchors.topMargin: 10
+                anchors.topMargin: Theme.insetMD
                 anchors.horizontalCenter: parent.horizontalCenter
                 width: Math.max(0, Math.min(parent.width - 20, conflictBannerRow.implicitWidth + 24))
                 height: 38
@@ -801,7 +801,7 @@ Item {
                 anchors.bottom: moveSliderBar.top
                 anchors.topMargin: root.bannerBottom + 10
                 anchors.rightMargin: 8
-                anchors.bottomMargin: 10
+                anchors.bottomMargin: Theme.insetMD
                 width: root.targetPreviewLayerRailWidth
                 radius: Theme.radiusMD
                 color: Theme.bgFloating
@@ -835,20 +835,28 @@ Item {
                 width: root.rightPanelWidth
                 // In a narrow workspace the scrollable legend sits above the
                 // model, leaving both rails and the playback row accessible.
-                height: root.analysisExpanded
-                        ? Math.min((plateNumberBadge.visible ? plateNumberBadge.y : moveSliderBar.y) - y - 10,
+                height: Math.max(0, Math.min((plateNumberBadge.visible ? plateNumberBadge.y : moveSliderBar.y) - y - 10,
                                    root.stackedLegend ? Math.max(0, moveSliderBar.y - y - root.compactFooter) : Infinity,
                                    root.stackedLegend ? Math.floor((parent.height - root.bannerBottom)
                                        * (gcodeSourcePanel.visible ? 0.5 : 0.4)) : Infinity,
-                                   rightPanelColumn.implicitHeight + 16)
-                        : rightPanelHeader.implicitHeight + 16
+                                   rightPanelColumn.implicitHeight + 16))
                 radius: Theme.radiusLG
                 color: Theme.bgFloating
                 border.width: 1
                 border.color: Theme.borderSubtle
                 clip: true
 
-                Behavior on height { enabled: !root.stackedLegend; NumberAnimation { duration: Theme.motionFast; easing.type: Theme.easingStandard } }
+                // Animate only the user's fold action. Animating initial layout
+                // or data refresh can reset the scroll offset after a wheel event.
+                states: State {
+                    name: "folded"
+                    when: !root.analysisExpanded
+                    PropertyChanges { target: rightPanel; height: rightPanelHeader.implicitHeight + 16 }
+                }
+                transitions: Transition {
+                    enabled: !root.stackedLegend
+                    NumberAnimation { property: "height"; duration: Theme.motionFast; easing.type: Theme.easingStandard }
+                }
 
                 ColumnLayout {
                     id: rightPanelColumn
@@ -948,7 +956,7 @@ Item {
                                             anchors.fill: parent
                                             hoverEnabled: true
                                             cursorShape: Qt.PointingHandCursor
-                                            onClicked: previewViewport.requestViewPreset(cameraPresetButton.preset)
+                                            onClicked: root.previewViewport.requestViewPreset(cameraPresetButton.preset)
                                         }
                                     }
                                 }
@@ -976,7 +984,7 @@ Item {
                                         anchors.fill: parent
                                         hoverEnabled: true
                                         cursorShape: Qt.PointingHandCursor
-                                        onClicked: previewViewport.requestPreviewFit()
+                                        onClicked: root.previewViewport.requestPreviewFit()
                                     }
 
                                     ToolTip.visible: previewFitMouse.containsMouse
@@ -1009,7 +1017,9 @@ Item {
                         ScrollView {
                             id: rightAnalysisStack
                             Layout.fillWidth: true
-                            Layout.fillHeight: !gcodeSourcePanel.visible
+                            // Both lists must be allowed to shrink. A fixed statistics
+                            // height clips the entire source window in stacked mode.
+                            Layout.fillHeight: true
                             Layout.preferredHeight: gcodeSourcePanel.visible ? 360 : 460
                             Layout.minimumHeight: root.stackedLegend || root.bannerBottom > 0 ? 48 : 200
                             Layout.maximumHeight: gcodeSourcePanel.visible ? 400 : 620
@@ -1054,6 +1064,7 @@ Item {
                             visible: root.previewVm && root.previewVm.showGcodeWindow && root.hasPreviewData
                             Layout.fillWidth: true
                             Layout.fillHeight: true
+                            Layout.preferredHeight: 200
                             Layout.minimumHeight: root.stackedLegend || root.bannerBottom > 0 ? 88 : 150
                             radius: Theme.radiusMD
                             color: Theme.glassFloor
@@ -1097,45 +1108,38 @@ Item {
                                     clip: true
                                     model: root.previewVm ? root.previewVm.gcodeLines : []
 
-                                    // gcode-window-follow: upstream re-derives
-                                    // the window rows whenever the selected
-                                    // line changes so the current line always
-                                    // stays inside the visible window
-                                    // (GCodeViewer.cpp:876-886 re-derives
-                                    // start_id..end_id per m_selected_line_id).
-                                    // The ViewModel likewise rebuilds
-                                    // gcodeLines per stateChanged, but
-                                    // re-assigning the QVariantList resets the
-                                    // ListView to the top, so during playback
-                                    // the current row (window index ~24)
-                                    // scrolled out of the short viewport and
-                                    // never came back. Follow it here.
-                                    // Deliberate simplification: follow only
-                                    // while isPlaying -- following on every
-                                    // stateChanged would also fire on paused
-                                    // scrubs/toggles and fight the user's
-                                    // manual scrolling inside the window
-                                    // (upstream has no scrollable window to
-                                    // fight: it re-derives the row set
-                                    // instead). Qt.callLater defers the jump
-                                    // until the rebound model has been
-                                    // applied, so the positioning can never
-                                    // land on the stale pre-reset window.
-                                    Connections {
-                                        target: root.previewVm
-                                        function onGcodeWindowChanged() {
-                                            if (!root.previewVm.isPlaying
-                                                || root.previewVm.currentGcodeRowIndex < 0)
-                                                return
-                                            Qt.callLater(() => gcodeList.positionViewAtIndex(
-                                                             root.previewVm.currentGcodeRowIndex,
-                                                             ListView.Contain))
-                                        }
+                                    // The source window resets on selection changes. Follow
+                                    // playback, keyboard steps and paused scrubs, but leave
+                                    // manual scrolling alone while the cursor is stationary.
+                                    function followSelection() {
+                                        if (visible && root.previewVm && !moving
+                                                && root.previewVm.currentGcodeRowIndex >= 0)
+                                            positionViewAtIndex(root.previewVm.currentGcodeRowIndex, ListView.Center)
                                     }
+                                    onVisibleChanged: if (visible) Qt.callLater(followSelection)
+                                    onModelChanged: Qt.callLater(followSelection)
 
                                     delegate: Rectangle {
                                         id: gcodeRow
                                         required property var modelData
+                                        readonly property bool seekable: modelData.targetMove !== undefined
+                                        objectName: "previewSourceLine_" + modelData.line
+                                        function seek() {
+                                            if (seekable && root.previewVm)
+                                                root.previewVm.seekGcodeMove(modelData.line, modelData.targetMove)
+                                        }
+                                        Accessible.role: seekable ? Accessible.Button : Accessible.StaticText
+                                        Accessible.name: modelData.line + " " + modelData.text
+                                        Accessible.onPressAction: seek()
+                                        HoverHandler {
+                                            id: rowHover
+                                            enabled: gcodeRow.seekable
+                                            cursorShape: Qt.PointingHandCursor
+                                        }
+                                        TapHandler {
+                                            enabled: gcodeRow.seekable
+                                            onTapped: gcodeRow.seek()
+                                        }
                                         width: gcodeList.width
                                         height: 19
                                         // preview-6: upstream highlights the
@@ -1144,7 +1148,7 @@ Item {
                                         // :945-947 AddRect over the selected
                                         // line); the row background stays
                                         // transparent for every line.
-                                        color: "transparent"
+                                        color: rowHover.hovered ? Theme.glassWindowHover : "transparent"
                                         border.width: gcodeRow.modelData.current ? 1 : 0
                                         border.color: Theme.markerRust
 
@@ -1155,7 +1159,7 @@ Item {
                                             spacing: 8
 
                                             Text {
-                                                Layout.preferredWidth: 44
+                                                Layout.preferredWidth: Math.max(44, implicitWidth)
                                                 text: gcodeRow.modelData.line
                                                 // preview-6: every line number is
                                                 // orange (LINE_NUMBER_COLOR =
@@ -1223,7 +1227,7 @@ Item {
                 visible: root.hasPreviewData
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.bottom: parent.bottom
-                anchors.bottomMargin: 10
+                anchors.bottomMargin: Theme.insetMD
                 width: Math.max(0, Math.min(760, parent.width - 2 * horizontalMargin,
                             Math.max(parent.width - 140, playback.singleRowWidth + 24)))
                 height: Math.max(root.targetPreviewMoveBarHeight, playback.implicitHeight + 12)

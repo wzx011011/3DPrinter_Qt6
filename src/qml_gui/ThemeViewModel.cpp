@@ -63,6 +63,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QPointer>
 #include <QMetaEnum>
 #include <QOpenGLContext>
 #include <QOpenGLFunctions>
@@ -309,14 +310,18 @@ void BackendContext::runNetworkTest()
   auto settled = std::make_shared<bool>(false);
   auto *timeoutTimer = new QTimer(this);
   timeoutTimer->setSingleShot(true);
+  const QPointer<QTimer> timerGuard(timeoutTimer);
+  const QPointer<BackendContext> self(this);
   const int lookupId = QHostInfo::lookupHost(
       QStringLiteral("api.github.com"), this,
-      [this, gen, dnsTimer, settled, timeoutTimer](const QHostInfo &dns) {
-        timeoutTimer->stop();
-        timeoutTimer->deleteLater();
-        if (*settled || gen != networkTestGen_)
+      [this, self, gen, dnsTimer, settled, timerGuard](const QHostInfo &dns) {
+        if (!self || *settled || gen != networkTestGen_)
           return;
         *settled = true;
+        if (timerGuard) {
+          timerGuard->stop();
+          timerGuard->deleteLater();
+        }
         const bool dnsOk = dns.error() == QHostInfo::NoError && !dns.addresses().isEmpty();
         // U04: the resolved address feeds the dialog log's ip event (upstream
         // Http::on_ip_resolve, NetworkTestDialog.cpp:285-288).
@@ -334,9 +339,9 @@ void BackendContext::runNetworkTest()
         QElapsedTimer latencyTimer;
         latencyTimer.start();
         QNetworkReply *reply = probeNam()->get(request);
-        connect(reply, &QNetworkReply::finished, this, [this, gen, reply, latencyTimer, resolvedIp] {
+        connect(reply, &QNetworkReply::finished, this, [this, self, gen, reply, latencyTimer, resolvedIp] {
           reply->deleteLater();
-          if (gen != networkTestGen_)
+          if (!self || gen != networkTestGen_)
             return;
           // U04: only HTTP 200 counts as online, matching upstream
           // `if (status == 200) result = 0;` (NetworkTestDialog.cpp:275-277).
@@ -354,16 +359,17 @@ void BackendContext::runNetworkTest()
           emit networkTestFinished(true, online, latencyMs, detail);
         });
       });
-  connect(timeoutTimer, &QTimer::timeout, this, [this, gen, lookupId, settled, timeoutTimer] {
-    timeoutTimer->deleteLater();
-    if (*settled || gen != networkTestGen_)
+  connect(timeoutTimer, &QTimer::timeout, this, [this, self, gen, lookupId, settled, timerGuard] {
+    if (timerGuard)
+      timerGuard->deleteLater();
+    if (!self || *settled || gen != networkTestGen_)
       return;
     *settled = true;
     QHostInfo::abortHostLookup(lookupId);
     emit networkTestFinished(false, false, -1, tr("DNS 解析超时"));
   });
-  if (!*settled)
-    timeoutTimer->start(10000);
+  if (!*settled && timerGuard)
+    timerGuard->start(10000);
 }
 
 namespace
@@ -431,7 +437,10 @@ void BackendContext::testPrintHost(const QString &hostType, const QString &hostU
                    .arg(OWzx::capabilities(resolved).displayLabel));
     return;
   }
-  client->test(probeNam(), [this, client](const OWzx::PrintHostTestOutcome &outcome) {
+  const QPointer<BackendContext> self(this);
+  client->test(probeNam(), [this, self, client](const OWzx::PrintHostTestOutcome &outcome) {
+    if (!self)
+      return;
     emit printHostTestFinished(outcome.ok, outcome.message);
   });
 }
@@ -488,8 +497,11 @@ void BackendContext::refreshPrintHostPrinters(const QString &hostType,
                            .arg(OWzx::capabilities(resolved).displayLabel));
     return;
   }
+  const QPointer<BackendContext> self(this);
   client->fetchPrinters(probeNam(),
-                        [this, client](const QStringList &roster, const QString &rosterError) {
+                        [this, self, client](const QStringList &roster, const QString &rosterError) {
+                          if (!self)
+                            return;
                           if (!rosterError.isEmpty()) {
                             emit printHostPrintersRefreshed(QStringList(), rosterError);
                             return;
@@ -675,8 +687,11 @@ void BackendContext::fetchPrintHostGroups(const QString &hostType,
         QStringList(), tr("Model groups require an implemented host client."));
     return;
   }
-  client->fetchGroups(probeNam(), [this, client](const QStringList &groups,
-                                                 const QString &error) {
+  const QPointer<BackendContext> self(this);
+  client->fetchGroups(probeNam(), [this, self, client](const QStringList &groups,
+                                                       const QString &error) {
+    if (!self)
+      return;
     emit printHostGroupsFetched(groups, error);
   });
 }

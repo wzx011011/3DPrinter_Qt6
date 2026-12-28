@@ -7,6 +7,7 @@
 #include "SceneRaycaster.h"
 
 #include <limits>
+#include <stdexcept>
 
 namespace OWzx {
 
@@ -33,7 +34,12 @@ SceneRaycaster::raycasterFor(int objectIndex, int volumeIndex)
   // Build the MeshRaycaster (BVH construction happens here -- the dominant
   // cost). Cache the result so subsequent hitTest() calls on the same
   // volume are pure traversals.
-  std::shared_ptr<MeshRaycaster> rc = std::make_shared<MeshRaycaster>(its);
+  std::shared_ptr<MeshRaycaster> rc;
+  try {
+    rc = std::make_shared<MeshRaycaster>(std::move(its));
+  } catch (const std::invalid_argument &) {
+    return nullptr; // An invalid volume must not prevent picking other volumes.
+  }
   m_cache.emplace(key, rc);
   return rc;
 }
@@ -58,10 +64,8 @@ SceneRaycasterHit SceneRaycaster::hitTest(
     //   direction = inv.linear() * direction;
     const Slic3r::Transform3d inv = cand.worldTransform.inverse();
     const Slic3r::Vec3d meshOrigin = inv * rayOriginWorld;
-    // Phase 113 REVIEW M-02: inv.linear() * unitDir is NOT unit under
-    // non-uniform scale. Normalize so AABBMesh's Debug assert
-    // (is_approx(dir.norm(), 1.)) never trips on scaled instances.
-    const Slic3r::Vec3d meshDir = (inv.linear() * rayDirWorld).normalized();
+    // MeshRaycaster validates and normalizes the transformed direction once.
+    const Slic3r::Vec3d meshDir = inv.linear() * rayDirWorld;
 
     MeshRaycasterHit localHit;
     if (reject) {

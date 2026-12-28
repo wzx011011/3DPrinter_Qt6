@@ -1,6 +1,5 @@
 import QtQuick
 pragma ComponentBehavior: Bound
-import QtQuick.Controls
 import OWzx
 
 // FeatureType legend visibility list, ported 1:1 from the upstream

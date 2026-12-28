@@ -662,6 +662,10 @@ bool EditorViewModel::applyCadParametricMeshUpdate(
   {
     const QList<int> extruderIds = ensureFilamentSlotsForCadColors(
         prepared.colorParts, /*projectWasEmpty=*/false);
+    // Adding slots can synchronously notify settings and project observers.
+    if (!self || !service || service->projectEpoch() != epoch
+        || projectService_->undoObjectId(objectIndex) != before->stableId)
+      return false;
     const MultiVolumeUndoState poseState = original.isMultiVolume
         ? original.multiVolumeState
         : projectService_->captureMultiVolumeUndoState(objectIndex);

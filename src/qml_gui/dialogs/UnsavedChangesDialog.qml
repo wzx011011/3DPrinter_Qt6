@@ -102,8 +102,8 @@ CxDialog {
     var keys = []
     var tier = root.effectiveTier
     var count = root.configVm ? root.configVm.tierModifiedCount(tier) : 0
-    for (var i = 0; i < count; ++i) {
-      var key = root.configVm.tierModifiedKey(tier, i)
+    for (let i = 0; i < count; ++i) {
+      let key = root.configVm.tierModifiedKey(tier, i)
       if (key !== "")
         keys.push(key)
     }
@@ -141,15 +141,15 @@ CxDialog {
     var categoryMap = {}
     var tier = root.effectiveTier
     var count = vm.tierModifiedCount(tier)
-    for (var i = 0; i < count; ++i) {
-      var key = vm.tierModifiedKey(tier, i)
+    for (let i = 0; i < count; ++i) {
+      let key = vm.tierModifiedKey(tier, i)
       if (!key)
         continue
-      var category = vm.tierModifiedCategory(tier, key)
+      let category = vm.tierModifiedCategory(tier, key)
       if (category === "")
         category = qsTr("其他")
-      var group = vm.tierModifiedGroup(tier, key)
-      var bucket = categoryMap[category]
+      let group = vm.tierModifiedGroup(tier, key)
+      let bucket = categoryMap[category]
       if (bucket === undefined) {
         bucket = categoryMap[category] = { groupOrder: [], groupMap: {} }
         categoryOrder.push(category)
@@ -160,16 +160,16 @@ CxDialog {
       }
       bucket.groupMap[group].push(key)
     }
-    for (var c = 0; c < categoryOrder.length; ++c) {
-      var categoryName = categoryOrder[c]
-      var categoryBucket = categoryMap[categoryName]
+    for (let c = 0; c < categoryOrder.length; ++c) {
+      let categoryName = categoryOrder[c]
+      let categoryBucket = categoryMap[categoryName]
       rows.push({ rowType: "category", text: categoryName, key: "" })
-      for (var g = 0; g < categoryBucket.groupOrder.length; ++g) {
-        var groupName = categoryBucket.groupOrder[g]
+      for (let g = 0; g < categoryBucket.groupOrder.length; ++g) {
+        let groupName = categoryBucket.groupOrder[g]
         if (groupName !== "")
           rows.push({ rowType: "group", text: groupName, key: "" })
-        var groupKeys = categoryBucket.groupMap[groupName]
-        for (var k = 0; k < groupKeys.length; ++k)
+        let groupKeys = categoryBucket.groupMap[groupName]
+        for (let k = 0; k < groupKeys.length; ++k)
           rows.push({ rowType: "option", text: vm.tierModifiedLabel(tier, groupKeys[k]), key: groupKeys[k] })
       }
     }

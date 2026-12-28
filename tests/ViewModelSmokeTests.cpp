@@ -61,6 +61,7 @@
 #include "core/viewmodels/editor/EditorViewModelInternal.h"
 #include "core/services/project/ProjectServiceInternal.h"
 #include <libslic3r/PrintConfig.hpp>
+#include <libslic3r/ParameterUtils.hpp>
 #include <libslic3r/calib.hpp>
 #include <libslic3r/MeshBoolean.hpp>
 #include <libslic3r/TriangleMesh.hpp>
@@ -7041,11 +7042,14 @@ void ViewModelSmokeTests::int03_CameraStateMachineAndFrameToken()
   QCOMPARE(camera.streamStatus(), 0); // 仍 Disconnected
   QVERIFY(!camera.errorMessage().isEmpty());
 
-  // X1: 非 RTSP 源 → 显式错误披露（真实相机后端未接入形态），同步落 Error
-  camera.updateForDevice(QStringLiteral("192.168.1.50"), true);
-  camera.setCameraUrl(QStringLiteral("http://not-rtsp.example/stream"));
+  // HTTP 摄像头使用异步解码，本地文件源仍须在启动解码前同步拒绝。
+  camera.updateForDevice(QStringLiteral("192.0.2.50"), true);
+  camera.setCameraUrl(QStringLiteral("file:///not-a-camera"));
   camera.startStream();
   QCOMPARE(camera.streamStatus(), 4);
+  QCOMPARE(monitor.cameraStreamStatus(), 4);
+  QCOMPARE(camera.frameToken(), 0);
+  QVERIFY(camera.currentFrame().isNull());
   QVERIFY(!camera.errorMessage().isEmpty());
   camera.stopStream();
   QCOMPARE(camera.streamStatus(), 0);
@@ -7798,11 +7802,25 @@ void ViewModelSmokeTests::plateSettingsSyncIntoPlateConfig()
   QVERIFY(service.setPlateBedType(0, 3));
   QCOMPARE(service.plateConfigValue(0, QStringLiteral("curr_bed_type")).toInt(), 3);
 
-  // PLATE-02: spiral reaches spiral_mode (coBool) in the plate config.
+  // PLATE-02: absence inherits the preset. Explicit Off masks a true
+  // global setting and On masks a false one, including in the slice input.
+  const auto spiral = [&](bool global) {
+    const auto resolved = OWzx::SliceConfigBuilder::makeResolvedPlateConfig(
+        {{QStringLiteral("spiral_mode"), global}}, service.plateDynamicConfig(0));
+    return resolved.option<Slic3r::ConfigOptionBool>("spiral_mode")->value;
+  };
+  QVERIFY(spiral(true));
+  QVERIFY(!spiral(false));
   QVERIFY(service.setPlateSpiralMode(0, 1));
-  QCOMPARE(service.plateConfigValue(0, QStringLiteral("spiral_mode")).toBool(), true);
+  QVERIFY(spiral(false));
+  QVERIFY(service.setPlateSpiralMode(0, 2));
+  QCOMPARE(service.plateSpiralMode(0), 2);
+  QVERIFY(!spiral(true));
+  QVERIFY(!service.setPlateSpiralMode(0, 3));
+  QCOMPARE(service.plateSpiralMode(0), 2);
   QVERIFY(service.setPlateSpiralMode(0, 0));
-  QCOMPARE(service.plateConfigValue(0, QStringLiteral("spiral_mode")).toBool(), false);
+  QVERIFY(!service.plateConfigValue(0, QStringLiteral("spiral_mode")).isValid());
+  QVERIFY(spiral(true));
 
   // PLATE-03: first-layer sequence lands as coInts; "auto" erases the key.
   QVERIFY(service.setPlateFirstLayerSeqChoice(0, 1));
@@ -13205,10 +13223,42 @@ void ViewModelSmokeTests::loadProjectReplacesPlateSequenceState()
   QSignalSpy firstLoad(&first, &ProjectService::loadFinished);
   QVERIFY(first.loadFile(fixturePath));
   QTRY_VERIFY_WITH_TIMEOUT(firstLoad.count() > 0, 10000);
+  first.setActiveFilamentColours({"#781012", "#184AEF", "#01AC0A", "#FFFF00", "#AAAAAA"});
+  QCOMPARE(first.plateExtruderCount(0), 5);
+  first.setActiveFilamentColours({"#781012", "#184AEF"});
+  QVERIFY(first.setPlateSpiralMode(0, 2));
   QVERIFY(first.setPlateFirstLayerSeqChoice(0, 1));
+  QCOMPARE(first.plateFirstLayerSeqOrder(0), QVariantList({1, 2}));
+  QVERIFY(!first.setPlateFirstLayerSeqOrder(0, {1, 1}));
   QVERIFY(first.setPlateFirstLayerSeqOrder(0, QVariantList{2, 1}));
   QVERIFY(first.setPlateOtherLayersSeqChoice(0, 1));
   QVERIFY(first.addPlateOtherLayersSeqEntry(0, 2, 50));
+  QCOMPARE(first.plateOtherLayersSeqOrder(0, 0), QVariantList({1, 2}));
+  QVERIFY(first.addPlateOtherLayersSeqEntry(0, 72, 127));
+  QVERIFY(!first.setPlateOtherLayersSeqOrder(0, 1, {0, 1}));
+  QVERIFY(!first.setPlateOtherLayersSeqOrder(0, 1, {2}));
+  QVERIFY(first.setPlateOtherLayersSeqOrder(0, 1, {2, 1}));
+  auto checkRanges = [](const ProjectService &project) {
+    QCOMPARE(project.plateSpiralMode(0), 2);
+    const auto overrideValue = project.plateConfigValue(0, QStringLiteral("spiral_mode"));
+    QVERIFY(overrideValue.isValid() && !overrideValue.toBool());
+    QCOMPARE(project.plateFirstLayerSeqOrder(0), QVariantList({2, 1}));
+    QCOMPARE(project.plateOtherLayersSeqCount(0), 2);
+    QCOMPARE(project.plateOtherLayersSeqBegin(0, 0), 2);
+    QCOMPARE(project.plateOtherLayersSeqEnd(0, 0), 50);
+    QCOMPARE(project.plateOtherLayersSeqBegin(0, 1), 72);
+    QCOMPARE(project.plateOtherLayersSeqEnd(0, 1), 127);
+    QCOMPARE(project.plateOtherLayersSeqOrder(0, 0), QVariantList({1, 2}));
+    QCOMPARE(project.plateOtherLayersSeqOrder(0, 1), QVariantList({2, 1}));
+    const auto config = OWzx::SliceConfigBuilder::makeResolvedPlateConfig({}, project.plateDynamicConfig(0));
+    const auto *data = config.option<Slic3r::ConfigOptionInts>("other_layers_print_sequence");
+    const auto *count = config.option<Slic3r::ConfigOptionInt>("other_layers_print_sequence_nums");
+    QVERIFY(count && data);
+    const auto actual = Slic3r::get_other_layers_print_sequence(count->value, data->values);
+    const std::vector<Slic3r::LayerPrintSequence> expected{{{2, 50}, {1, 2}}, {{72, 127}, {2, 1}}};
+    QVERIFY(actual == expected);
+  };
+  checkRanges(first);
   QVERIFY(first.saveProject(firstPath));
 
   ProjectService second;
@@ -13225,12 +13275,21 @@ void ViewModelSmokeTests::loadProjectReplacesPlateSequenceState()
   QCOMPARE(loader.plateFirstLayerSeqChoice(0), 1);
   QCOMPARE(loader.plateFirstLayerSeqOrder(0), QVariantList({2, 1}));
   QCOMPARE(loader.plateOtherLayersSeqChoice(0), 1);
-  QCOMPARE(loader.plateOtherLayersSeqCount(0), 1);
+  checkRanges(loader);
+
+  ProjectService imported;
+  QSignalSpy importedLoad(&imported, &ProjectService::loadFinished);
+  QVERIFY(imported.loadFile(firstPath));
+  QTRY_VERIFY_WITH_TIMEOUT(importedLoad.count() > 0, 10000);
+  QVERIFY(importedLoad.last().at(0).toBool());
+  checkRanges(imported);
 
   loaderSignals.clear();
   QVERIFY(loader.loadProject(secondPath));
   QTRY_VERIFY_WITH_TIMEOUT(loaderSignals.count() > 0, 10000);
   QVERIFY(loaderSignals.last().at(0).toBool());
+  QCOMPARE(loader.plateSpiralMode(0), 0);
+  QVERIFY(!loader.plateConfigValue(0, QStringLiteral("spiral_mode")).isValid());
   QCOMPARE(loader.plateFirstLayerSeqChoice(0), 0);
   QVERIFY(loader.plateFirstLayerSeqOrder(0).isEmpty());
   QCOMPARE(loader.plateOtherLayersSeqChoice(0), 0);
@@ -15993,6 +16052,32 @@ void ViewModelSmokeTests::volumeDeleteUndoRestoresMesh()
   // Retain explicit coverage of the mesh serialization API.
   const QByteArray volSnap = project.captureVolumeMeshSnapshot(0, 1);
   QVERIFY2(!volSnap.isEmpty(), "UNDO-02: captureVolumeMeshSnapshot must serialize the volume");
+
+  const QByteArray objSnap = project.captureObjectMeshSnapshot(0);
+  QVERIFY(!objSnap.isEmpty());
+  const auto corrupt = [](QByteArray data, qsizetype offset, const auto &value) {
+    std::memcpy(data.data() + offset, &value, sizeof(value));
+    return data;
+  };
+  const qint32 tooMany = std::numeric_limits<qint32>::max();
+  const auto nan = std::numeric_limits<float>::quiet_NaN();
+  QSignalSpy changed(&project, &ProjectService::projectChanged);
+  QVERIFY(!project.restoreObjectMeshSnapshot(0, objSnap.chopped(1)));
+  QVERIFY(!project.restoreObjectMeshSnapshot(0, corrupt(objSnap, 0, tooMany)));
+  QVERIFY(!project.restoreObjectMeshSnapshot(0, corrupt(objSnap, 8, nan)));
+  QVERIFY(!project.restoreObjectMeshSnapshot(0, corrupt(objSnap, objSnap.size() - 4, qint32(-1))));
+  for (const auto &bad : {volSnap.chopped(1), corrupt(volSnap, 4, tooMany),
+                          corrupt(volSnap, 16, std::numeric_limits<double>::infinity()),
+                          corrupt(volSnap, volSnap.size() - 4, qint32(verticesBefore))}) {
+    QVERIFY(!project.restoreVolumeSnapshot(0, 1, bad, volName, volType));
+    QVERIFY(!project.replaceVolumeMeshSnapshot(0, 1, bad, volName));
+  }
+  QCOMPARE(changed.size(), 0);
+  QCOMPARE(project.objectVolumeCount(0), 2);
+  QCOMPARE(project.captureObjectMeshSnapshot(0), objSnap);
+  QCOMPARE(project.captureVolumeMeshSnapshot(0, 1), volSnap);
+  QVERIFY(project.restoreObjectMeshSnapshot(0, objSnap));
+  QCOMPARE(project.captureObjectMeshSnapshot(0), objSnap);
 
   QVERIFY(project.deleteObjectVolume(0, 1));
   QCOMPARE(project.objectVolumeCount(0), 1);

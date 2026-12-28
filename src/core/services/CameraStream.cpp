@@ -89,12 +89,14 @@ bool CameraStream::openStream()
     m_openTimer.start();
     m_opening.store(true);
 
-    // 打开 RTSP 流（低延迟模式）
+    // Configure low-latency demuxer options; rtsp_transport only applies to rtsp://.
     AVDictionary *opts = nullptr;
-    av_dict_set(&opts, "rtsp_transport", "tcp", 0);      // TCP 传输（比 UDP 稳定）
-    av_dict_set(&opts, "stimeout", "5000000", 0);         // 5 秒 socket IO 超时（FFmpeg ≤4.x 键名）
-    av_dict_set(&opts, "timeout", "5000000", 0);          // FFmpeg 5.0+ 更名（≤4.x 下未知键被安全忽略）
-    av_dict_set(&opts, "fflags", "nobuffer", 0);          // 无缓冲（低延迟）
+    if (m_url.startsWith(QLatin1String("rtsp://"), Qt::CaseInsensitive)) {
+        av_dict_set(&opts, "rtsp_transport", "tcp", 0);
+        av_dict_set(&opts, "stimeout", "5000000", 0);
+    }
+    av_dict_set(&opts, "timeout", "5000000", 0);
+    av_dict_set(&opts, "fflags", "nobuffer", 0);
     av_dict_set(&opts, "flags", "low_delay", 0);
 
     int ret = avformat_open_input(&m_fmtCtx, m_url.toUtf8().constData(), nullptr, &opts);
@@ -129,7 +131,15 @@ bool CameraStream::openStream()
 
     // Open decoder
     m_decCtx = avcodec_alloc_context3(decoder);
-    avcodec_parameters_to_context(m_decCtx, m_fmtCtx->streams[m_videoStreamIdx]->codecpar);
+    if (!m_decCtx) {
+        m_error = "avcodec_alloc_context3 failed";
+        return false;
+    }
+    ret = avcodec_parameters_to_context(m_decCtx, m_fmtCtx->streams[m_videoStreamIdx]->codecpar);
+    if (ret < 0) {
+        m_error = "avcodec_parameters_to_context failed";
+        return false;
+    }
 
     ret = avcodec_open2(m_decCtx, decoder, nullptr);
     if (ret < 0) {
@@ -137,29 +147,89 @@ bool CameraStream::openStream()
         return false;
     }
 
-    m_width = m_decCtx->width;
-    m_height = m_decCtx->height;
-
-    // 分配帧
+    // Allocate decode and RGB frames.
     m_frame = av_frame_alloc();
     m_rgbFrame = av_frame_alloc();
+    if (!m_frame || !m_rgbFrame) {
+        m_error = "av_frame_alloc failed";
+        return false;
+    }
 
-    // RGB 转换上下文（YUV420P → RGB888）
-    m_swsCtx = sws_getContext(m_width, m_height, m_decCtx->pix_fmt,
-                               m_width, m_height, AV_PIX_FMT_RGB24,
-                               SWS_BILINEAR, nullptr, nullptr, nullptr);
+    // Pre-initialize scaler when stream headers already report valid geometry;
+    // otherwise ensureScaler() initializes on the first decoded frame.
+    if (m_decCtx->width > 0 && m_decCtx->height > 0 && m_decCtx->pix_fmt != AV_PIX_FMT_NONE) {
+        if (!ensureScaler(m_decCtx->width, m_decCtx->height, m_decCtx->pix_fmt))
+            return false;
+    }
+
+    qDebug("[Camera] stream opened: %dx%d", m_width, m_height);
+    return true;
+#endif
+}
+
+bool CameraStream::ensureScaler(int width, int height, int pixFmt)
+{
+#ifndef OWZX_HAS_FFMPEG
+    Q_UNUSED(width);
+    Q_UNUSED(height);
+    Q_UNUSED(pixFmt);
+    return false;
+#else
+    if (width <= 0 || height <= 0 || pixFmt == AV_PIX_FMT_NONE) {
+        m_error = "Invalid video frame dimensions or pixel format";
+        return false;
+    }
+    if (m_swsCtx && m_rgbBuffer && width == m_swsWidth && height == m_swsHeight
+        && pixFmt == m_swsPixFmt) {
+        return true;
+    }
+
+    if (m_swsCtx) {
+        sws_freeContext(m_swsCtx);
+        m_swsCtx = nullptr;
+    }
+    if (m_rgbBuffer) {
+        av_free(m_rgbBuffer);
+        m_rgbBuffer = nullptr;
+    }
+    m_swsWidth = 0;
+    m_swsHeight = 0;
+    m_swsPixFmt = AV_PIX_FMT_NONE;
+
+    const int rgbSize = av_image_get_buffer_size(AV_PIX_FMT_RGB24, width, height, 1);
+    if (rgbSize <= 0) {
+        m_error = "Invalid RGB buffer size";
+        return false;
+    }
+    m_swsCtx = sws_getContext(width, height, static_cast<AVPixelFormat>(pixFmt),
+                              width, height, AV_PIX_FMT_RGB24,
+                              SWS_BILINEAR, nullptr, nullptr, nullptr);
     if (!m_swsCtx) {
         m_error = "sws_getContext failed";
         return false;
     }
+    m_rgbBuffer = static_cast<uint8_t *>(av_malloc(static_cast<size_t>(rgbSize)));
+    if (!m_rgbBuffer) {
+        sws_freeContext(m_swsCtx);
+        m_swsCtx = nullptr;
+        m_error = "av_malloc failed for RGB buffer";
+        return false;
+    }
+    if (av_image_fill_arrays(m_rgbFrame->data, m_rgbFrame->linesize, m_rgbBuffer,
+                             AV_PIX_FMT_RGB24, width, height, 1) < 0) {
+        av_free(m_rgbBuffer);
+        m_rgbBuffer = nullptr;
+        sws_freeContext(m_swsCtx);
+        m_swsCtx = nullptr;
+        m_error = "av_image_fill_arrays failed";
+        return false;
+    }
 
-    // RGB 缓冲区
-    int rgbSize = av_image_get_buffer_size(AV_PIX_FMT_RGB24, m_width, m_height, 1);
-    m_rgbBuffer = (uint8_t *)av_malloc(rgbSize);
-    av_image_fill_arrays(m_rgbFrame->data, m_rgbFrame->linesize, m_rgbBuffer,
-                         AV_PIX_FMT_RGB24, m_width, m_height, 1);
-
-    qDebug("[Camera] stream opened: %dx%d", m_width, m_height);
+    m_width = width;
+    m_height = height;
+    m_swsWidth = width;
+    m_swsHeight = height;
+    m_swsPixFmt = pixFmt;
     return true;
 #endif
 }
@@ -167,6 +237,9 @@ bool CameraStream::openStream()
 void CameraStream::closeStream()
 {
     m_videoStreamIdx = -1;
+    m_swsWidth = 0;
+    m_swsHeight = 0;
+    m_swsPixFmt = -1;
 #ifdef OWZX_HAS_FFMPEG
     if (m_swsCtx) { sws_freeContext(m_swsCtx); m_swsCtx = nullptr; }
     if (m_rgbBuffer) { av_free(m_rgbBuffer); m_rgbBuffer = nullptr; }
@@ -190,6 +263,10 @@ bool CameraStream::decodeFrame()
     return false;
 #else
     AVPacket *pkt = av_packet_alloc();
+    if (!pkt) {
+        m_error = "av_packet_alloc failed";
+        return false;
+    }
     bool gotFrame = false;
 
     while (m_running.load() && av_read_frame(m_fmtCtx, pkt) >= 0) {
@@ -199,7 +276,12 @@ bool CameraStream::decodeFrame()
         }
         if (avcodec_send_packet(m_decCtx, pkt) >= 0) {
             while (avcodec_receive_frame(m_decCtx, m_frame) >= 0) {
-                // YUV → RGB
+                if (!ensureScaler(m_frame->width, m_frame->height, m_frame->format)) {
+                    av_packet_unref(pkt);
+                    av_packet_free(&pkt);
+                    return false;
+                }
+                // YUV -> RGB
                 sws_scale(m_swsCtx, m_frame->data, m_frame->linesize, 0, m_height,
                           m_rgbFrame->data, m_rgbFrame->linesize);
 

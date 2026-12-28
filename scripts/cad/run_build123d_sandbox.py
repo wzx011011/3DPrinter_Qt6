@@ -683,6 +683,7 @@ def run_sandbox(args: argparse.Namespace) -> int:
             {
                 "ok": True,
                 "name": args.name,
+                "partLocal": bool(getattr(args, "part_local", False)),
                 "params": effective_params,
                 "paramSchema": param_schema,
             },
@@ -1119,6 +1120,7 @@ def run_sandbox(args: argparse.Namespace) -> int:
         {
             "ok": True,
             "name": args.name or stem,
+            "partLocal": bool(getattr(args, "part_local", False)),
             "build123dVersion": getattr(bd, "__version__", "unknown"),
             "stepPath": step_path,
             "stlPath": stl_path,
@@ -1206,6 +1208,7 @@ def main() -> int:
     parser.add_argument("--stl-tolerance", type=float, default=0.005, help="STL linear tolerance (mm)")
     parser.add_argument("--stl-angular-tolerance", type=float, default=0.1, help="STL angular tolerance (rad)")
     parser.add_argument("--result-json", default="", help="Optional output JSON result path")
+    parser.add_argument("--part-local", action="store_true", help="Preserve part-local coordinates without bed alignment")
     parser.add_argument("--check-only", action="store_true", help="Only run AST security and PARAMS parse")
     args = parser.parse_args()
     return run_sandbox(args)

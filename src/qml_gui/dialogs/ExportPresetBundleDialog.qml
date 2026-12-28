@@ -62,7 +62,7 @@ CxDialog {
 
     function togglePreset(name, checked) {
         var next = {}
-        for (var existing in root.selectedPresets)
+        for (let existing in root.selectedPresets)
             next[existing] = root.selectedPresets[existing]
         next[name] = checked
         root.selectedPresets = next
@@ -72,9 +72,9 @@ CxDialog {
         // Upstream ChooseAll* (index.js:134-171): the master checkbox flips the
         // whole section, rows hidden by the search filter included.
         var next = {}
-        for (var existing in root.selectedPresets)
+        for (let existing in root.selectedPresets)
             next[existing] = root.selectedPresets[existing]
-        for (var i = 0; i < section.names.length; ++i)
+        for (let i = 0; i < section.names.length; ++i)
             next[section.names[i]] = checked
         root.selectedPresets = next
     }
@@ -287,7 +287,7 @@ CxDialog {
                                                 var query = searchField.text.toLowerCase()
                                                 var names = columnRoot.section ? columnRoot.section.names : []
                                                 var out = []
-                                                for (var i = 0; i < names.length; ++i) {
+                                                for (let i = 0; i < names.length; ++i) {
                                                     if (query.length === 0
                                                             || names[i].toLowerCase().indexOf(query) >= 0)
                                                         out.push(names[i])
@@ -320,7 +320,7 @@ CxDialog {
                                                 function syncState() {
                                                     var names = columnRoot.section ? columnRoot.section.names : []
                                                     var checkedCount = 0
-                                                    for (var i = 0; i < names.length; ++i)
+                                                    for (let i = 0; i < names.length; ++i)
                                                         if (root.selectedPresets[names[i]] === true) ++checkedCount
                                                     checkState = checkedCount === 0 ? Qt.Unchecked
                                                                : checkedCount === names.length ? Qt.Checked

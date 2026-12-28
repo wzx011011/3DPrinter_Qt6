@@ -37,6 +37,15 @@ ApplicationWindow {
         }
     }
     CxDialogHost {
+        id: multiViewDialog
+        deferredGate: root.dialogsReady
+        sourceComponent: MultiViewDialog { }
+    }
+    Connections {
+        target: Backend.multiView
+        function onRequested() { multiViewDialog.open() }
+    }
+    CxDialogHost {
         id: vibe3DDialog
         deferredGate: root.dialogsReady
         sourceComponent: Vibe3DDialog { }
@@ -62,7 +71,7 @@ ApplicationWindow {
     }
     // A hidden shell must relinquish its prompt before it can be shown again.
     function declinePendingMcp() {
-        const prompt = mcpApproval.item
+        const prompt = mcpApproval.prompt
         if (prompt && prompt.requestId) {
             const id = prompt.requestId
             prompt.dismiss()
@@ -78,93 +87,107 @@ ApplicationWindow {
             mcpApproval.invoke("present", id, tool, details)
         }
         function onWithdrawn(id) {
-            if (mcpApproval.item && mcpApproval.item.requestId === id)
-                mcpApproval.item.dismiss()
+            if (mcpApproval.prompt && mcpApproval.prompt.requestId === id)
+                mcpApproval.prompt.dismiss()
         }
     }
 
     CxDialogHost {
         id: mcpApproval
         deferredGate: false
-        sourceComponent: CxDialog {
-            id: question
-            objectName: "mcpApprovalDialog"
-            dialogTitle: qsTr("外部助手请求操作")
-            width: Math.min(540, root.width - 2 * Theme.spacingXL)
-            height: Math.min(390, root.height - 2 * Theme.spacingXL)
-            padding: Theme.spacingXL
-            property string requestId: ""
-            property string actionLabel: ""
-            property string details: ""
-            function present(id, tool, description) {
-                requestId = id
-                actionLabel = tool
-                details = description
-                open()
-            }
-            function respond(allow) {
-                if (requestId)
-                    Backend.mcpConfirmation.answer(requestId, allow, root)
-            }
-            function dismiss() {
-                requestId = ""
-                close()
-            }
-            onRejected: respond(false)
-            onClosed: respond(false)
-            onOpened: denyMcp.forceActiveFocus()
+        readonly property ToolConfirmationDialog prompt: item as ToolConfirmationDialog
+        sourceComponent: ToolConfirmationDialog {}
+    }
 
-            ColumnLayout {
-                anchors.fill: parent
-                spacing: Theme.spacingMD
+    component ToolConfirmationDialog: CxDialog {
+        id: question
+        objectName: "mcpApprovalDialog"
+        dialogTitle: qsTr("外部助手请求操作")
+        width: Math.min(540, root.width - 2 * Theme.spacingXL)
+        height: Math.min(390, root.height - 2 * Theme.spacingXL)
+        padding: Theme.spacingXL
+        property string requestId: ""
+        property string actionLabel: ""
+        property string details: ""
+        function present(id, tool, description) {
+            requestId = id
+            actionLabel = tool
+            details = description
+            open()
+        }
+        function respond(allow) {
+            if (requestId)
+                Backend.mcpConfirmation.answer(requestId, allow, root)
+        }
+        function dismiss() {
+            requestId = ""
+            close()
+        }
+        function restoreDenyFocus() {
+            if (requestId && opened && root.active && !activeFocus && !root.popupHoldsFocus)
+                denyMcp.forceActiveFocus()
+        }
+        onRejected: respond(false)
+        onClosed: respond(false)
+        onAboutToShow: denyMcp.focus = true
+        onOpened: denyMcp.forceActiveFocus()
+        // A deferred page focus request can run after the dialog has opened.
+        // Let the new focus settle, then reclaim it if it went to the page.
+        onActiveFocusChanged: {
+            if (opened && !activeFocus)
+                Qt.callLater(question.restoreDenyFocus)
+        }
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: Theme.spacingMD
+            Text {
+                Layout.fillWidth: true
+                text: qsTranslate("ChatSidebar", "需要确认：") + question.actionLabel
+                textFormat: Text.PlainText
+                color: Theme.textPrimary
+                font.pixelSize: Theme.fontSizeLG
+                font.bold: true
+                wrapMode: Text.Wrap
+            }
+            ScrollView {
+                id: detailsView
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                contentWidth: availableWidth
                 Text {
-                    Layout.fillWidth: true
-                    text: qsTranslate("ChatSidebar", "需要确认：") + question.actionLabel
+                    objectName: "mcpApprovalDetails"
+                    width: detailsView.availableWidth
+                    text: question.details
                     textFormat: Text.PlainText
-                    color: Theme.textPrimary
-                    font.pixelSize: Theme.fontSizeLG
-                    font.bold: true
                     wrapMode: Text.Wrap
-                }
-                ScrollView {
-                    id: detailsView
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    clip: true
-                    contentWidth: availableWidth
-                    Text {
-                        objectName: "mcpApprovalDetails"
-                        width: detailsView.availableWidth
-                        text: question.details
-                        textFormat: Text.PlainText
-                        wrapMode: Text.Wrap
-                        color: Theme.textSecondary
-                        font.pixelSize: Theme.fontSizeMD
-                    }
-                }
-                Text {
-                    Layout.fillWidth: true
-                    text: qsTr("只允许本次请求。请核对操作和目标。")
                     color: Theme.textSecondary
-                    font.pixelSize: Theme.fontSizeSM
-                    wrapMode: Text.Wrap
+                    font.pixelSize: Theme.fontSizeMD
                 }
-                RowLayout {
-                    Layout.alignment: Qt.AlignRight
-                    spacing: Theme.spacingMD
-                    CxButton {
-                        id: denyMcp
-                        objectName: "mcpDeny"
-                        text: qsTranslate("ChatSidebar", "拒绝")
-                        cxStyle: CxButton.Style.Secondary
-                        onClicked: question.respond(false)
-                    }
-                    CxButton {
-                        objectName: "mcpAllow"
-                        text: qsTranslate("ChatSidebar", "允许执行")
-                        cxStyle: CxButton.Style.Danger
-                        onClicked: question.respond(true)
-                    }
+            }
+            Text {
+                Layout.fillWidth: true
+                text: qsTr("只允许本次请求。请核对操作和目标。")
+                color: Theme.textSecondary
+                font.pixelSize: Theme.fontSizeSM
+                wrapMode: Text.Wrap
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: Theme.spacingMD
+                CxButton {
+                    id: denyMcp
+                    objectName: "mcpDeny"
+                    text: qsTranslate("ChatSidebar", "拒绝")
+                    cxStyle: CxButton.Style.Secondary
+                    onClicked: question.respond(false)
+                }
+                CxButton {
+                    objectName: "mcpAllow"
+                    text: qsTranslate("ChatSidebar", "允许执行")
+                    cxStyle: CxButton.Style.Danger
+                    onClicked: question.respond(true)
                 }
             }
         }
@@ -203,7 +226,7 @@ ApplicationWindow {
     // page; every plater.preparePageRef call site routes through this.
     function preparePage()
     {
-        return platerLoader.item ? platerLoader.item.preparePageRef : null
+        return platerLoader.workspace ? platerLoader.workspace.preparePageRef : null
     }
 
     Timer {
@@ -371,8 +394,8 @@ ApplicationWindow {
     function groupingApplicable(paths) {
         if (!paths || paths.length < 2)
             return false
-        for (var i = 0; i < paths.length; ++i) {
-            var lower = paths[i].toLowerCase()
+        for (let i = 0; i < paths.length; ++i) {
+            let lower = paths[i].toLowerCase()
             if (lower.endsWith(".3mf") || lower.endsWith(".amf"))
                 return false
         }
@@ -396,7 +419,7 @@ ApplicationWindow {
 
     function guardBusy() {
         return !!root.projectToolId || root.guardSaveInFlight || newProjectDialog.visible
-            || presetGuard.active || (projectImportChoice.item && projectImportChoice.item.visible)
+            || presetGuard.active || projectImportChoice.showing
     }
     function handleGuard(action, path, toolId) {
         if (root.guardBusy())
@@ -688,6 +711,7 @@ ApplicationWindow {
             qsTr("3MF 文件 (*.3mf)"),
             qsTr("STL 文件 (*.stl)"),
             qsTr("OBJ 文件 (*.obj)"),
+            qsTr("GLB (*.glb)"),
             qsTr("STEP 文件 (*.step *.stp)"),
             qsTr("AMF 文件 (*.amf)"),
             qsTr("SVG 文件 (*.svg)"),
@@ -706,8 +730,8 @@ ApplicationWindow {
             if (picked.length === 0)
                 return
             if (picked.length > 1) {
-                var allPaths = []
-                for (var i = 0; i < picked.length; ++i)
+                let allPaths = []
+                for (let i = 0; i < picked.length; ++i)
                     allPaths.push(Backend.urlToLocalPath(picked[i]))
                 root.routeImportSelection(allPaths, false)
                 return
@@ -873,8 +897,8 @@ ApplicationWindow {
     // missing (upstream appends .3mf the same way, Plater.cpp:11546-11547).
     function openGcode3mfExport(allPlates) {
         const editor = Backend.editorViewModel
-        if (!editor || (exportGcode3mfDialog.item && exportGcode3mfDialog.item.visible)
-                || (gcode3mfOverwrite.item && gcode3mfOverwrite.item.visible))
+        if (!editor || exportGcode3mfDialog.showing
+                || gcode3mfOverwrite.showing)
             return
         exportGcode3mfDialog.setProp("exportAll", allPlates)
         exportGcode3mfDialog.setProp("exportIdentity", editor.gcodeExportIdentity(allPlates ? -2 : -1))
@@ -949,7 +973,7 @@ ApplicationWindow {
     Connections {
         target: Backend.editorViewModel
         function onGcode3mfOverwriteRequested(plateIndex, finalPath) {
-            if (!finalPath || (gcode3mfOverwrite.item && gcode3mfOverwrite.item.visible))
+            if (!finalPath || gcode3mfOverwrite.showing)
                 return
             gcode3mfOverwrite.setProp("pendingExport", {
                 plateIndex: plateIndex,
@@ -991,8 +1015,8 @@ ApplicationWindow {
 
     function openAllGcodeExport() {
         const editor = Backend.editorViewModel
-        if (!editor || (exportAllGcodeDialog.item && exportAllGcodeDialog.item.visible)
-                || (batchGcodeOverwrite.item && batchGcodeOverwrite.item.visible))
+        if (!editor || exportAllGcodeDialog.showing
+                || batchGcodeOverwrite.showing)
             return
         exportAllGcodeDialog.setProp("exportIdentity", editor.gcodeExportIdentity(-2))
         exportAllGcodeDialog.open()
@@ -1045,7 +1069,7 @@ ApplicationWindow {
             archivePrompts.settled()
         }
         function onBatchGcodeOverwriteRequested(directory, baseName, files) {
-            if (!files.length || (batchGcodeOverwrite.item && batchGcodeOverwrite.item.visible))
+            if (!files.length || batchGcodeOverwrite.showing)
                 return
             batchGcodeOverwrite.setProp("pendingExport", {
                 directory: directory,
@@ -1067,8 +1091,8 @@ ApplicationWindow {
         }
         function onProjectToolRequested(id, action, path, replace) {
             if (!root.visible || root.guardBusy() || root.pendingGuardAction
-                    || (openProjectDialog.item && openProjectDialog.item.visible)
-                    || (saveProjectAsDialog.item && saveProjectAsDialog.item.visible)
+                    || openProjectDialog.showing
+                    || saveProjectAsDialog.showing
                     || !Backend.claimProjectTool(id, root))
                 return
             if (action !== "save") {
@@ -1240,10 +1264,10 @@ ApplicationWindow {
             if (!drop.hasUrls || !drop.urls.length)
                 return
             var ignoredCount = 0
-            var modelSuffixes = ["3mf", "stl", "obj", "step", "stp", "amf", "svg", "zip", "gcode"]
+            var modelSuffixes = ["3mf", "stl", "obj", "glb", "step", "stp", "amf", "svg", "zip", "gcode"]
             var paths = []
-            for (var i = 0; i < drop.urls.length; ++i) {
-                var rawUrl = drop.urls[i].toString()
+            for (let i = 0; i < drop.urls.length; ++i) {
+                let rawUrl = drop.urls[i].toString()
                 // Local file URLs only (upstream OnDropFiles receives paths);
                 // anything else counts as an unsupported drop.
                 if (rawUrl.indexOf("file:///") !== 0) {
@@ -1253,9 +1277,9 @@ ApplicationWindow {
                 // The pick decodes through the single QML-side decoder
                 // Backend.urlToLocalPath (keeps the root slash, resolves
                 // CJK/spaces/% escapes).
-                var path = Backend.urlToLocalPath(rawUrl)
-                var dot = path.lastIndexOf(".")
-                var suffix = dot >= 0 ? path.substring(dot + 1).toLowerCase() : ""
+                let path = Backend.urlToLocalPath(rawUrl)
+                let dot = path.lastIndexOf(".")
+                let suffix = dot >= 0 ? path.substring(dot + 1).toLowerCase() : ""
                 if (modelSuffixes.indexOf(suffix) >= 0)
                     paths.push(path)
                 else
@@ -1330,7 +1354,7 @@ ApplicationWindow {
         property bool waiting: false
         function begin(paths) {
             if (waiting || archives.length || loose.length || importGroupingDialog.visible
-                    || (fileArchiveDialog.item && fileArchiveDialog.item.visible)) {
+                    || fileArchiveDialog.showing) {
                 Backend.postNotification(qsTranslate("EditorViewModel", "压缩包导入正在进行中"),
                                          qsTr("拖放导入"), Backend.notiWarning)
                 return
@@ -1340,7 +1364,7 @@ ApplicationWindow {
             advance()
         }
         function advance() {
-            if (waiting || importGroupingDialog.visible || (fileArchiveDialog.item && fileArchiveDialog.item.visible))
+            if (waiting || importGroupingDialog.visible || fileArchiveDialog.showing)
                 return
             if (archives.length) {
                 fileArchiveDialog.invoke("openFor", archives.shift())
@@ -1377,8 +1401,8 @@ ApplicationWindow {
         sourceComponent: PreferencesDialog {
             settingsVm: Backend.settingsViewModel
             onClosed: {
-                if (preferencesDialog.returnToAi && aiChatPanelLoader.item)
-                    aiChatPanelLoader.item.focusAssistant()
+                if (preferencesDialog.returnToAi && aiChatPanelLoader.sidebar)
+                    aiChatPanelLoader.sidebar.focusAssistant()
                 preferencesDialog.returnToAi = false
             }
         }
@@ -1560,7 +1584,8 @@ ApplicationWindow {
             if (!bblTopbar.multiMachineEnabled)
                 order = order.filter(function (p) { return p !== Backend.tpMultiDevice })
             var cur = order.indexOf(Backend.currentPage)
-            var prev = order[(cur - 1 + order.length) % order.length]
+            var prev = cur < 0 ? order[order.length - 1]
+                               : order[(cur - 1 + order.length) % order.length]
             Backend.requestSelectTab(prev)
         }
     }
@@ -1758,7 +1783,7 @@ ApplicationWindow {
     // the explicit gate is what keeps the chord semantics uniform.
     readonly property bool textEditHoldFocus: {
         var it = activeFocusItem
-        return !!it && it.cursorPosition !== undefined
+        return it instanceof TextInput || it instanceof TextEdit
     }
 
     // True while a Popup/Dialog owns keyboard focus: an open popup parents
@@ -1865,11 +1890,11 @@ ApplicationWindow {
                 id: bblTopbar
                 // Phase 3: preparePage 现在是 Plater 内部子组件，通过 root.preparePage() 访问
                 // （Plater 延迟构造期间为 null，BBLTopbar 全部消费点已判空）
-                preparePageRef: platerLoader.item ? platerLoader.item.preparePageRef : null
+                preparePageRef: platerLoader.workspace ? platerLoader.workspace.preparePageRef : null
                 // Phase 237 (VIEW-01): preview canvas for the View menu / Ctrl+0..6
                 // active-viewport routing (upstream MainFrame::select_view targets
                 // the current canvas3D, MainFrame.cpp:3455).
-                previewPageRef: platerLoader.item ? platerLoader.item.previewPageRef : null
+                previewPageRef: platerLoader.workspace ? platerLoader.workspace.previewPageRef : null
                 Layout.fillWidth: true
                 Layout.preferredHeight: root.prepareChromeHeight
                 windowVisibility: root.visibility
@@ -1903,7 +1928,7 @@ ApplicationWindow {
                 // 20795). The menu entry is enabled only while the preview is
                 // shown, so the Plater and its Preview page exist here.
                 onExportToolpathsObjRequested: {
-                    const page = platerLoader.item ? platerLoader.item.previewPageRef : null
+                    const page = platerLoader.workspace ? platerLoader.workspace.previewPageRef : null
                     if (page)
                         page.exportToolpathsObj()
                 }
@@ -1936,9 +1961,11 @@ ApplicationWindow {
                     dailyTipDialog.open()
                 }
                 onNetworkTestRequested: topbarNetworkTestDialog.open()
-                onSliceRequested: sliceTopMenuExternal.popup()
                 onSliceSinglePlateRequested: if (Backend.editorViewModel) Backend.editorViewModel.requestSlice()
-                onPrintRequested: printTopMenuExternal.popup()
+                onPrintRequested: {
+                    const p = root.preparePage()
+                    if (p) p.openPrintDialog()
+                }
                 // Phase 237 (VIEW-02): destructive delete-all confirm (upstream
                 // message "All objects will be removed, continue?",
                 // Plater.cpp:11107) routes through the shared ConfirmDialog.
@@ -1970,51 +1997,6 @@ ApplicationWindow {
                     if (bblTopbar.lastTabSwitchToken >= 0) {
                         root.activeTabSwitchToken = bblTopbar.lastTabSwitchToken
                     }
-                }
-            }
-
-            // Slice 下拉菜单（外部 owned by main.qml, BBLTopbar 触发 popup）
-            CxMenu {
-                id: sliceTopMenuExternal
-                CxMenuItem {
-                    text: qsTr("切片当前平板")
-                    enabled: !!Backend.editorViewModel && Backend.editorViewModel.canRequestSlice
-                    onTriggered: if (Backend.editorViewModel) Backend.editorViewModel.requestSlice()
-                }
-                CxMenuItem {
-                    text: qsTr("切片全部平板")
-                    enabled: !!Backend.editorViewModel && Backend.editorViewModel.canSliceAll
-                    onTriggered: if (Backend.editorViewModel) Backend.editorViewModel.requestSliceAll()
-                }
-            }
-
-            // Print 下拉菜单
-            CxMenu {
-                id: printTopMenuExternal
-                CxMenuItem {
-                    text: qsTr("发送打印")
-                    onTriggered: { const p = root.preparePage(); if (p) p.openPrintDialog() }
-                }
-                CxMenuItem {
-                    text: qsTr("导出 G-code")
-                    onTriggered: { const p = root.preparePage(); if (p) p.openExportDialog() }
-                }
-            }
-
-            // Notification center popup（生命周期归 main.qml 管理 — BBLTopbar 仅 emit bellClicked）
-            Popup {
-                id: notificationCenterPopup
-                x: root.width - 340
-                y: 44
-                width: 320
-                height: 420
-                padding: 0
-                closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-                background: Rectangle { color: "transparent"; border.width: 0 }
-
-                NotificationCenter {
-                    anchors.fill: parent
-                    onCloseRequested: notificationCenterPopup.close()
                 }
             }
 
@@ -2080,7 +2062,7 @@ ApplicationWindow {
                         sidebarToggleRequested: root.toggleWorkspaceSidebar
                         previewNotificationHeight: (notificationToasts.visible ? notificationToasts.height : 0)
                                                    + taskStack.reservedHeight
-                        sidebarWidthChanged: function(w) { Backend.requestSetSidebarWidth(w) }
+                        sidebarWidthChangeRequested: function(w) { Backend.requestSetSidebarWidth(w) }
                         rightOverlayWidth: aiChatPanelLoader.visible ? aiChatPanelLoader.width : 0
                         // Phase 4 (Sidebar Dockable) 会在此接 BBLTopbar 折叠按钮；当前默认展开
                         leftPanelVisible: true
@@ -2163,14 +2145,14 @@ ApplicationWindow {
                         anchors.fill: parent
                         active: Backend.currentPage === Backend.tpPreferences && Backend.webEngineEnabled
                         source: Qt.resolvedUrl("panels/ModelLibraryPanel.qml")
-                        onLoaded: {
-                            item.closed.connect(function () {
-                                Backend.requestSelectTab(Backend.tpHome)
-                            })
-                            item.loginRequested.connect(function () {
+                        // The optional WebEngine panel must remain loadable by URL.
+                        Connections {
+                            target: modelLibraryPageLoader.item
+                            function onClosed() { Backend.requestSelectTab(Backend.tpHome) }
+                            function onLoginRequested() {
                                 if (Backend.webEngineEnabled)
                                     crealityLoginLoader.active = true
-                            })
+                            }
                         }
                     }
 
@@ -2230,14 +2212,14 @@ ApplicationWindow {
         ErrorToast {
             id: notificationToasts
             objectName: "notificationToasts"
-            readonly property var preview: Backend.currentPage === Backend.tpPreview && platerLoader.item
-                                           ? platerLoader.item.previewPageRef : null
+            readonly property var preview: Backend.currentPage === Backend.tpPreview && platerLoader.workspace
+                                           ? platerLoader.workspace.previewPageRef : null
             readonly property var assembly: Backend.currentPage === Backend.tp3DEditor
                     && Backend.currentViewMode === Backend.vmAssembleView && platerLoader.workspace
                     ? platerLoader.workspace.assemblePageRef : null
             readonly property var prepare: Backend.currentPage === Backend.tp3DEditor
-                    && Backend.currentViewMode === Backend.vmView3D && platerLoader.item
-                    ? platerLoader.item.preparePageRef : null
+                    && Backend.currentViewMode === Backend.vmView3D && platerLoader.workspace
+                    ? platerLoader.workspace.preparePageRef : null
             readonly property var canvas: preview || assembly || prepare
             rightClearWidth: (aiChatPanelLoader.visible ? aiChatPanelLoader.width : 0)
                              + (canvas ? canvas.toastRightInset : 0)
@@ -2307,6 +2289,7 @@ ApplicationWindow {
         // draggable left-edge handle (clampAiChatWidth), clamped per-window.
         Loader {
             id: aiChatPanelLoader
+            readonly property ChatSidebar sidebar: item as ChatSidebar
             objectName: "aiChatPanelLoader"
             active: root.aiEntryEnabled && root.aiChatOpen
             visible: root.aiChatOpen && status === Loader.Ready
@@ -2318,16 +2301,17 @@ ApplicationWindow {
             z: 50
 
             source: Qt.resolvedUrl("panels/ChatSidebar.qml")
-            onLoaded: {
-                item.focusAssistant()
-                item.closed.connect(root.closeAiChat)
-                item.widthChangeRequested.connect(function (w) { root.aiChatWidth = root.clampAiChatWidth(w) })
-                item.openAiPreferencesRequested.connect(function () {
-                    if (Backend && Backend.settingsViewModel)
+            onLoaded: sidebar?.focusAssistant()
+            Connections {
+                target: aiChatPanelLoader.sidebar
+                function onClosed() { root.closeAiChat() }
+                function onWidthChangeRequested(w) { root.aiChatWidth = root.clampAiChatWidth(w) }
+                function onOpenAiPreferencesRequested() {
+                    if (Backend.settingsViewModel)
                         Backend.settingsViewModel.setPrefCategory(9)
                     preferencesDialog.returnToAi = true
                     preferencesDialog.open()
-                })
+                }
             }
         }
     }
@@ -2352,14 +2336,12 @@ ApplicationWindow {
         anchors.centerIn: parent
         z: 60
         source: Qt.resolvedUrl("dialogs/CrealityLoginDialog.qml")
-        onLoaded: {
-            item.dismissed.connect(function () { crealityLoginLoader.active = false })
-            // Dialog 实例化默认是关闭态，必须显式 open()（onOpened 里启动
-            // OAuth 回调监听并加载登录页）。
-            item.open()
-            // 登录成功后面板页刷新，拾取新 cookie 会话。
-            if (modelLibraryPageLoader.active && modelLibraryPageLoader.item)
-                item.dismissed.connect(function () { modelLibraryPageLoader.item.reloadPage() })
+        onLoaded: (item as CxDialog)?.open()
+        Connections {
+            target: crealityLoginLoader.item
+            function onDismissed() {
+                crealityLoginLoader.active = false
+            }
         }
     }
 
@@ -2419,7 +2401,7 @@ ApplicationWindow {
     CxDialogHost {
         id: editGCodeDialog
         deferredGate: root.dialogsReady
-        readonly property string optionKey: item ? item.optionKey : ""
+        readonly property string optionKey: (item as EditGCodeDialog)?.optionKey ?? ""
         sourceComponent: EditGCodeDialog {
         onGcodeAccepted: function(gcode) {
             // Phase 236 (DLG-02): write the edited text back onto the source
@@ -2969,4 +2951,22 @@ ApplicationWindow {
             }
         }
     }
+
+    // Notification center popup（生命周期归 main.qml 管理 — BBLTopbar 仅 emit bellClicked）
+    Popup {
+        id: notificationCenterPopup
+        x: root.width - 340
+        y: 44
+        width: 320
+        height: 420
+        padding: 0
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        background: Rectangle { color: "transparent"; border.width: 0 }
+
+        NotificationCenter {
+            anchors.fill: parent
+            onCloseRequested: notificationCenterPopup.close()
+        }
+    }
+
 }

@@ -1,0 +1,215 @@
+diff --git a/src/libslic3r/ShortEdgeCollapse.cpp b/src/libslic3r/ShortEdgeCollapse.cpp
+--- a/src/libslic3r/ShortEdgeCollapse.cpp
++++ b/src/libslic3r/ShortEdgeCollapse.cpp
+@@ -9,9 +9,7 @@
+ #include <random>
+ #include <algorithm>
+ #include <vector>
+-#if defined(_MSC_VER) && defined(_M_X64) && !defined(_M_ARM64EC)
+-#include <intrin.h>
+-#endif
++#include "libslic3r/StableRandom.hpp"
+ 
+ namespace Slic3r {
+ 
+@@ -103,25 +101,7 @@
+         float max_edge_len_squared = edge_len * edge_len;
+ 
+         //shuffle the faces and traverse in random order, this MASSIVELY improves the quality of the result
+-#if defined(_MSC_VER) && defined(_M_X64) && !defined(_M_ARM64EC)
+-        // The Win64 2.5.3 release uses forward Fisher-Yates with multiply-high
+-        // range reduction. std::shuffle also permits modulo reduction, which
+-        // changes the collapsed faces and therefore seam visibility even with
+-        // the same seed. Reject the short interval to keep every index uniform.
+-        for (size_t i = 1; i < face_indices.size(); ++i) {
+-            const auto bound = static_cast<unsigned __int64>(i + 1);
+-            unsigned __int64 index;
+-            auto low = _umul128(generator(), bound, &index);
+-            if (low < bound) {
+-                const auto threshold = (0ULL - bound) % bound;
+-                while (low < threshold)
+-                    low = _umul128(generator(), bound, &index);
+-            }
+-            std::swap(face_indices[i], face_indices[index]);
+-        }
+-#else
+-        std::shuffle(face_indices.begin(), face_indices.end(), generator);
+-#endif
++        StableRandom::shuffle(face_indices, generator);
+ 
+         int allowed_face_removals = int(face_indices.size()) - int(target_triangle_count);
+         for (const size_t &face_idx : face_indices) {
+diff --git a/src/libslic3r/FilamentGroup.cpp b/src/libslic3r/FilamentGroup.cpp
+--- a/src/libslic3r/FilamentGroup.cpp
++++ b/src/libslic3r/FilamentGroup.cpp
+@@ -1,3 +1,4 @@
++#include "libslic3r/StableRandom.hpp"
+ #include "FilamentGroup.hpp"
+ #include "FilamentGroupUtils.hpp"
+ #include "GCode/ToolOrderUtils.hpp"
+@@ -757,8 +758,8 @@
+         std::unordered_map<int, std::vector<int>> shuffled_unplaceable_limits;
+         // shuffle the filaments and transfer placeable,unplaceable limits
+         {
+-            std::mt19937 rng(seed);
+-            std::shuffle(l_nodes.begin(), l_nodes.end(), rng);
++            std::mt19937_64 rng(seed);
++            StableRandom::shuffle(l_nodes, rng);
+ 
+             std::unordered_map<int, int>idx_transfer;
+             for (size_t idx = 0; idx < l_nodes.size(); ++idx){
+diff --git a/src/libslic3r/GCode/ToolOrdering.cpp b/src/libslic3r/GCode/ToolOrdering.cpp
+--- a/src/libslic3r/GCode/ToolOrdering.cpp
++++ b/src/libslic3r/GCode/ToolOrdering.cpp
+@@ -1897,6 +1897,11 @@
+                     ret[fidx] = tpu_filaments.count((int)fidx) ? context.machine_info.master_extruder_id : (1 - context.machine_info.master_extruder_id);
+             } else {
+                 FilamentGroup fg(context);
++                // A print must not change nozzle assignments under CPU contention.
++                // Use the solver's restart limit, leaving timed interactive searches intact.
++                ClusteringBudget budget;
++                budget.timeout_ms = 0;
++                fg.set_clustering_budget(budget);
+                 if (!has_multiple_nozzle)
+                     fg.get_custom_seq = get_custom_seq;
+                 ret = fg.calc_filament_group();
+diff --git a/src/libslic3r/GCode.cpp b/src/libslic3r/GCode.cpp
+--- a/src/libslic3r/GCode.cpp
++++ b/src/libslic3r/GCode.cpp
+@@ -1,3 +1,4 @@
++#include "libslic3r/StableRandom.hpp"
+ #include "ArcFitter.hpp"
+ #include <tuple>
+ #include "BoundingBox.hpp"
+@@ -3807,7 +3808,8 @@
+     m_placeholder_parser_integration.parser = print.placeholder_parser();
+     m_placeholder_parser_integration.parser.update_timestamp();
+     m_placeholder_parser_integration.parser.update_user_name();
+-    m_placeholder_parser_integration.context.rng = std::mt19937(std::chrono::high_resolution_clock::now().time_since_epoch().count());
++    m_placeholder_parser_integration.context.rng = std::mt19937(
++        StableRandom::replay_seed().value_or(uint32_t(std::chrono::high_resolution_clock::now().time_since_epoch().count())));
+     // Enable passing global variables between PlaceholderParser invocations.
+     m_placeholder_parser_integration.context.global_config = std::make_unique<DynamicConfig>();
+     print.update_object_placeholders(m_placeholder_parser_integration.parser.config_writable(), ".gcode");
+diff --git a/src/libslic3r/PlaceholderParser.cpp b/src/libslic3r/PlaceholderParser.cpp
+--- a/src/libslic3r/PlaceholderParser.cpp
++++ b/src/libslic3r/PlaceholderParser.cpp
+@@ -1,3 +1,4 @@
++#include "libslic3r/StableRandom.hpp"
+ #include "PlaceholderParser.hpp"
+ #include "Config.hpp"
+ #include "Exception.hpp"
+@@ -718,6 +719,18 @@
+                 return;
+             throw_if_not_numeric(param1);
+             throw_if_not_numeric(param2);
++            if (StableRandom::replay_seed()) {
++                if (param1.type() == TYPE_DOUBLE || param2.type() == TYPE_DOUBLE) {
++                    const double lo = param1.as_d(), hi = param2.as_d();
++                    param1.set_d_lite(std::fma(StableRandom::unit(rng), hi - lo, lo));
++                } else {
++                    const int lo = param1.as_i(), hi = param2.as_i();
++                    if (lo > hi)
++                        param2.throw_exception(L("Invalid range"));
++                    param1.set_i_lite(StableRandom::integer(rng, lo, hi));
++                }
++                return;
++            }
+             if (param1.type() == TYPE_DOUBLE || param2.type() == TYPE_DOUBLE)
+                 param1.set_d_lite(std::uniform_real_distribution<>(param1.as_d(), param2.as_d())(rng));
+             else
+diff --git a/src/libslic3r/Feature/FuzzySkin/FuzzySkin.cpp b/src/libslic3r/Feature/FuzzySkin/FuzzySkin.cpp
+--- a/src/libslic3r/Feature/FuzzySkin/FuzzySkin.cpp
++++ b/src/libslic3r/Feature/FuzzySkin/FuzzySkin.cpp
+@@ -1,3 +1,4 @@
++#include "libslic3r/StableRandom.hpp"
+ #include <libnoise/module/modulebase.h>
+ #include <memory>
+ #include <algorithm>
+@@ -8,7 +9,6 @@
+ #include <cstdlib>
+ #include <optional>
+ #include <random>
+-#include <thread>
+ #include <utility>
+ #include <vector>
+ 
+@@ -34,24 +34,35 @@
+ 
+ namespace Slic3r::Feature::FuzzySkin {
+ 
+-// Produces a random value between 0 and 1. Thread-safe.
+-static double random_value() {
+-    thread_local std::random_device rd;
+-    // Hash thread ID for random number seed if no hardware rng seed is available
+-    thread_local std::mt19937 gen(rd.entropy() > 0 ? rd() : std::hash<std::thread::id>()(std::this_thread::get_id()));
+-    thread_local std::uniform_real_distribution<double> dist(0.0, 1.0);
+-    return dist(gen);
+-}
++// A local stream per path avoids dependence on which TBB worker ran the last
++// perimeter. Without a replay seed each path still receives fresh entropy.
++class PathRandom {
++    std::mt19937 engine;
++public:
++    PathRandom(const Point &first, const Point &last, size_t count, coordf_t z)
++    {
++        if (const auto seed = StableRandom::replay_seed()) {
++            std::seed_seq key{*seed, uint32_t(first.x()), uint32_t(first.y()),
++                uint32_t(last.x()), uint32_t(last.y()), uint32_t(count), uint32_t(scaled<coord_t>(z))};
++            engine.seed(key);
++        } else {
++            thread_local std::mt19937 entropy(std::random_device{}());
++            engine.seed(entropy());
++        }
++    }
++    double operator()() { return StableRandom::unit(engine); }
++};
+ 
+ class UniformNoise: public noise::module::Module {
+     public:
+-        UniformNoise(): Module (GetSourceModuleCount ()) {};
++        explicit UniformNoise(PathRandom &random): Module(0), random_value(random) {}
++        PathRandom &random_value;
+ 
+         virtual int GetSourceModuleCount() const { return 0; }
+         virtual double GetValue(double x, double y, double z) const { return random_value() * 2 - 1; }
+ };
+ 
+-static std::unique_ptr<noise::module::Module> get_noise_module(const FuzzySkinConfig& cfg) {
++static std::unique_ptr<noise::module::Module> get_noise_module(const FuzzySkinConfig& cfg, PathRandom &random) {
+     if (cfg.noise_type == NoiseType::Perlin) {
+         auto perlin_noise = noise::module::Perlin();
+         perlin_noise.SetFrequency(1 / cfg.noise_scale);
+@@ -75,7 +86,7 @@
+         voronoi_noise.SetDisplacement(1.0);
+         return std::make_unique<noise::module::Voronoi>(voronoi_noise);
+     } else {
+-        return std::make_unique<UniformNoise>();
++        return std::make_unique<UniformNoise>(random);
+     }
+ }
+ 
+@@ -313,7 +324,10 @@
+         return;
+     }
+ 
+-    std::unique_ptr<noise::module::Module> noise = get_noise_module(cfg);
++    if (poly.size() < 2)
++        return;
++    PathRandom random_value(poly.front(), poly.back(), poly.size(), slice_z);
++    auto noise = get_noise_module(cfg, random_value);
+ 
+     const double min_dist_between_points = cfg.point_distance * 3. / 4.; // hardcoded: the point distance may vary between 3/4 and 5/4 the supplied value
+     const double range_random_point_dist = cfg.point_distance / 2.;
+@@ -365,7 +379,10 @@
+         return;
+     }
+ 
+-    std::unique_ptr<noise::module::Module> noise = get_noise_module(cfg);
++    if (ext_lines.size() < 2)
++        return;
++    PathRandom random_value(ext_lines.front().p, ext_lines.back().p, ext_lines.size(), slice_z);
++    auto noise = get_noise_module(cfg, random_value);
+ 
+     const double min_dist_between_points = cfg.point_distance * 3. / 4.; // hardcoded: the point distance may vary between 3/4 and 5/4 the supplied value
+     const double range_random_point_dist = cfg.point_distance / 2.;

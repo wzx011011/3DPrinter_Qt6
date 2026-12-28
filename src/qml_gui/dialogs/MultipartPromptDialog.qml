@@ -36,8 +36,10 @@ CxDialog {
         root.close()
     }
 
+    onAboutToShow: root.answered = false
     onOpened: yesButton.forceActiveFocus()
-    onAboutToHide: if (!answered && prompt) prompt.finish(false)
+    onAboutToHide: if (!root.answered && root.prompt) root.prompt.finish(false)
+    Component.onDestruction: if (!root.answered && root.prompt) root.prompt.finish(false)
 
     ColumnLayout {
         id: contentColumn
@@ -61,7 +63,7 @@ CxDialog {
 
         RowLayout {
             Layout.fillWidth: true
-            spacing: 10
+            spacing: Theme.insetMD
             Item { Layout.fillWidth: true }
             CxButton {
                 id: yesButton

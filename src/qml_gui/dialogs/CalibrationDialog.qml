@@ -84,7 +84,7 @@ CxDialog {
         if (rangeSection.visible)
             return rangeStartField.validNumber && rangeEndField.validNumber && rangeStepField.validNumber
         for (let i = 0; i < paramRepeater.count; ++i) {
-            const row = paramRepeater.itemAt(i)
+            const row = paramRepeater.itemAt(i) as CalibrationParamRow
             if (row && row.visible && !row.validNumber)
                 return false
         }
@@ -125,9 +125,9 @@ CxDialog {
         }
         var rows = []
         if (root.calibrationVm && root.calibrationVm.printerPresetWriteSupported) {
-            var n = root.calibrationVm.paramFieldCount()
-            for (var i = 0; i < n; ++i) {
-                var fid = root.calibrationVm.paramFieldId(i)
+            let n = root.calibrationVm.paramFieldCount()
+            for (let i = 0; i < n; ++i) {
+                let fid = root.calibrationVm.paramFieldId(i)
                 rows.push({
                     id: fid,
                     label: root.calibrationVm.paramFieldLabel(i),
@@ -157,8 +157,8 @@ CxDialog {
     function reloadSteps() {
         var arr = []
         if (root.calibrationVm && (root.caliRunning || root.caliDone)) {
-            var n = root.calibrationVm.stepCount()
-            for (var i = 0; i < n; ++i) {
+            let n = root.calibrationVm.stepCount()
+            for (let i = 0; i < n; ++i) {
                 arr.push({
                     title: root.calibrationVm.stepTitle(i),
                     state: root.calibrationVm.stepState(i) // 0 pending / 1 active / 2 done
@@ -248,7 +248,7 @@ CxDialog {
                         spacing: 6
 
                         Rectangle {
-                            width: 16; height: 16; radius: Theme.radiusSM
+                            Layout.preferredWidth: 16; Layout.preferredHeight: 16; radius: Theme.radiusSM
                             color: root._selectedModel === modelChoice.index
                                    ? Theme.accent : "transparent"
                             border.color: Theme.borderInput
@@ -505,7 +505,7 @@ CxDialog {
                     // StaticLine in brand colour (Calibration.cpp:133-134)
                     Rectangle {
                         Layout.fillWidth: true
-                        height: 1
+                        Layout.preferredHeight: 1
                         color: Theme.accent
                     }
 
@@ -543,7 +543,7 @@ CxDialog {
                                 spacing: 8
 
                                 Rectangle {
-                                    width: 8; height: 8; radius: Theme.radiusSM
+                                    Layout.preferredWidth: 8; Layout.preferredHeight: 8; radius: Theme.radiusSM
                                     Layout.alignment: Qt.AlignVCenter
                                     color: stepDelegate.modelData.state >= 1 ? Theme.accent : Theme.borderSubtle
                                 }
@@ -877,43 +877,7 @@ CxDialog {
                 id: paramRepeater
                 model: root._paramRows
 
-                delegate: RowLayout {
-                    id: paramRow
-                    readonly property bool validNumber: paramField.validNumber
-                    required property var modelData
-                    Layout.fillWidth: true
-                    spacing: Theme.spacingMD
-
-                    visible: !paramRow.modelData.isChoice && !paramRow.modelData.isModel
-
-                    Text {
-                        text: paramRow.modelData.label
-                        color: Theme.textPrimary
-                        font.pixelSize: Theme.fontSizeSM
-                        Layout.preferredWidth: 110
-                    }
-
-                    CalibrationNumberField {
-                        id: paramField
-                        Layout.fillWidth: true
-                        value: paramRow.visible && root.calibrationVm
-                               ? root.calibrationVm.calibParam(paramRow.modelData.id).valueOf() : 0
-                        precision: paramRow.modelData.decimals
-                        maxDecimals: 6
-                        onEditingFinished: {
-                            if (root.calibrationVm && validNumber)
-                                root.calibrationVm.setCalibParam(paramRow.modelData.id, parsedValue)
-                        }
-                    }
-
-                    Text {
-                        visible: paramRow.modelData.unit !== ""
-                        text: paramRow.modelData.unit
-                        color: Theme.textTertiary
-                        font.pixelSize: Theme.fontSizeXS
-                        Layout.preferredWidth: 24
-                    }
-                }
+                delegate: CalibrationParamRow {}
             }
 
             // Shaper type choice row (dialect-filtered, Disable excluded).
@@ -972,6 +936,44 @@ CxDialog {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
             }
+        }
+    }
+
+    component CalibrationParamRow: RowLayout {
+        id: paramRow
+        readonly property bool validNumber: paramField.validNumber
+        required property var modelData
+        Layout.fillWidth: true
+        spacing: Theme.spacingMD
+
+        visible: !paramRow.modelData.isChoice && !paramRow.modelData.isModel
+
+        Text {
+            text: paramRow.modelData.label
+            color: Theme.textPrimary
+            font.pixelSize: Theme.fontSizeSM
+            Layout.preferredWidth: 110
+        }
+
+        CalibrationNumberField {
+            id: paramField
+            Layout.fillWidth: true
+            value: paramRow.visible && root.calibrationVm
+                   ? root.calibrationVm.calibParam(paramRow.modelData.id).valueOf() : 0
+            precision: paramRow.modelData.decimals
+            maxDecimals: 6
+            onEditingFinished: {
+                if (root.calibrationVm && validNumber)
+                    root.calibrationVm.setCalibParam(paramRow.modelData.id, parsedValue)
+            }
+        }
+
+        Text {
+            visible: paramRow.modelData.unit !== ""
+            text: paramRow.modelData.unit
+            color: Theme.textTertiary
+            font.pixelSize: Theme.fontSizeXS
+            Layout.preferredWidth: 24
         }
     }
 }

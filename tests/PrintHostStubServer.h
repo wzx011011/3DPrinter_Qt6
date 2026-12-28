@@ -12,6 +12,7 @@
 #include <QHash>
 #include <QHostAddress>
 #include <QList>
+#include <QPointer>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QString>
@@ -38,19 +39,31 @@ public:
   QList<QByteArray> requestBodies;
   bool respondedToUpload = false;
 
-  bool start()
+  StubHttpServer()
   {
-    if (!server_.listen(QHostAddress::LocalHost))
-      return false;
-    connect(&server_, &QTcpServer::newConnection, this, [this]() {
-      QTcpSocket *socket = server_.nextPendingConnection();
-      connect(socket, &QTcpSocket::readyRead, socket, [this, socket]() {
-        buffer_[socket] += socket->readAll();
-        consume(socket);
-      });
+    connect(&server_, &QTcpServer::newConnection, &server_, [this]() {
+      auto *socket = server_.nextPendingConnection();
+      if (!socket)
+        return;
+      // Request state belongs to the connection. The server can destroy a
+      // still-connected socket, which may emit disconnected during teardown.
+      connect(socket, &QTcpSocket::readyRead, &server_,
+              [this, socket, request = QByteArray(), complete = false]() mutable {
+                const QByteArray chunk = socket->readAll();
+                if (complete)
+                  return;
+                request += chunk;
+                complete = consume(socket, request);
+                if (complete)
+                  request.clear();
+              });
       connect(socket, &QTcpSocket::disconnected, socket, &QTcpSocket::deleteLater);
     });
-    return true;
+  }
+
+  bool start()
+  {
+    return server_.listen(QHostAddress::LocalHost);
   }
 
   QString baseUrl() const
@@ -61,9 +74,14 @@ public:
   void close()
   {
     server_.close();
-    for (auto it = buffer_.begin(); it != buffer_.end(); ++it)
-      if (it.key())
-        it.key()->abort();
+    // Pending requests with no bytes yet are also owned by the server.
+    QList<QPointer<QTcpSocket>> sockets;
+    for (auto *socket : server_.findChildren<QTcpSocket *>(Qt::FindDirectChildrenOnly))
+      sockets.push_back(socket);
+    for (const auto &socket : sockets) {
+      if (socket)
+        socket->abort();
+    }
   }
 
 private:
@@ -73,21 +91,19 @@ private:
     return split < 0 ? -1 : split + 4;
   }
 
-  void consume(QTcpSocket *socket)
+  bool consume(QTcpSocket *socket, const QByteArray &buf)
   {
-    const QByteArray &buf = buffer_[socket];
     const int headEnd = headerEnd(buf);
     if (headEnd < 0)
-      return;
+      return false;
     const QByteArray head = buf.left(headEnd);
     int contentLength = 0;
     for (const QByteArray &line : head.split('\n')) {
       if (line.toLower().startsWith("content-length:"))
         contentLength = line.mid(15).trimmed().toInt();
     }
-    const QByteArray body = buf.mid(headEnd);
-    if (body.size() < contentLength)
-      return; // wait for the remaining body chunks
+    if (buf.size() - headEnd < contentLength)
+      return false; // wait for the remaining body chunks
 
     const QList<QByteArray> headLines = head.split('\n');
     const QString requestLine =
@@ -96,14 +112,14 @@ private:
     requestLines.push_back(requestLine);
     requestPaths.push_back(path);
     requestHeads.push_back(head);
-    requestBodies.push_back(body);
+    requestBodies.push_back(buf.mid(headEnd));
 
     bool silent = false;
     for (const QString &candidate : silentPaths)
       if (path.startsWith(candidate))
         silent = true;
     if (silent)
-      return; // keep the connection pending: the caller drives the cancel
+      return true; // keep the connection pending: the caller drives the cancel
 
     const QString routeKey = requestLine.section(' ', 0, 0) + QLatin1Char(' ') + path;
     Response response = routes.value(routeKey, Response{200, QByteArray("{}")});
@@ -117,11 +133,10 @@ private:
     socket->write(out);
     socket->disconnectFromHost();
     respondedToUpload = true;
-    buffer_.remove(socket);
+    return true;
   }
 
   QTcpServer server_;
-  QHash<QTcpSocket *, QByteArray> buffer_;
 };
 
 namespace
@@ -142,26 +157,41 @@ inline QString multiPartBoundary(const QByteArray &head)
   return QString();
 }
 
+inline QByteArray multiPartPartBody(const QByteArray &body, const QByteArray &name)
+{
+  const QByteArray needle = "name=\"" + name + "\"";
+  const int pos = body.indexOf(needle);
+  if (pos < 0)
+    return QByteArray();
+  const int valueStart = body.indexOf("\r\n\r\n", pos);
+  if (valueStart < 0)
+    return QByteArray();
+  const int valueEnd = body.indexOf("\r\n--", valueStart + 4);
+  if (valueEnd < 0)
+    return QByteArray();
+  return body.mid(valueStart + 4, valueEnd - valueStart - 4);
+}
+
 inline QByteArray multiPartFieldValue(const QByteArray &body, const QByteArray &name)
 {
-  // Search `name="<name>"` then skip the CRLFCRLF to the value.
+  // Search `name="<name>"` then inspect the complete part headers up to
+  // CRLFCRLF so `filename="..."` (which follows `name="..."`) is detected.
   const QByteArray needle = "name=\"" + name + "\"";
-  int pos = body.indexOf(needle);
-  while (pos >= 0) {
-    const int valueStart = body.indexOf("\r\n\r\n", pos);
-    if (valueStart < 0)
-      return QByteArray();
-    const int valueEnd = body.indexOf("\r\n--", valueStart + 4);
-    if (valueEnd < 0)
-      return QByteArray();
-    // A file part has an extra filename= in the disposition; text fields
-    // return their raw value, file parts report <file-marker>.
-    const QByteArray disposition = body.mid(pos - 60 > 0 ? pos - 60 : 0, 60 + needle.size());
-    if (disposition.contains("filename=\""))
-      return QByteArray("<file>");
-    return body.mid(valueStart + 4, valueEnd - valueStart - 4);
-  }
-  return QByteArray();
+  const int pos = body.indexOf(needle);
+  if (pos < 0)
+    return QByteArray();
+  const int valueStart = body.indexOf("\r\n\r\n", pos);
+  if (valueStart < 0)
+    return QByteArray();
+  const int valueEnd = body.indexOf("\r\n--", valueStart + 4);
+  if (valueEnd < 0)
+    return QByteArray();
+  const int prevBoundary = body.lastIndexOf("\r\n--", pos);
+  const int headerStart = prevBoundary >= 0 ? prevBoundary + 2 : 0;
+  const QByteArray partHeaders = body.mid(headerStart, valueStart - headerStart);
+  if (partHeaders.contains("filename=\""))
+    return QByteArray("<file>");
+  return body.mid(valueStart + 4, valueEnd - valueStart - 4);
 }
 
 inline bool multiPartHasFilePart(const QByteArray &body, const QByteArray &fieldName,

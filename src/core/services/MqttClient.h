@@ -4,6 +4,7 @@
 #include <QString>
 #include <QStringList>
 #include <QHash>
+#include <atomic>
 #include <functional>
 
 class QTimer;
@@ -121,20 +122,21 @@ private:
     // ── X1: connectionLost 驱动的指数退避自动重连（全部在本对象线程执行） ──
     QTimer *m_reconnectTimer = nullptr;
     int m_reconnectAttempts = 0;
-    bool m_reconnectPending = false;    ///< 掉线后的自动重连在途（初连失败不进入）
-    bool m_userDisconnected = false;    ///< 显式断开期间吞掉 paho 迟到的 lost/failure 回调
+    bool m_reconnectPending = false;
+    bool m_userDisconnected = false;
+    std::atomic<quint64> m_generation{0};
     static constexpr int kMaxReconnectDelayMs = 60 * 1000;
-    /// 指数退避：1s, 2s, 4s, ... 封顶 60s
+    /// Exponential backoff: 1s, 2s, 4s, ... capped at 60s.
     static int reconnectDelayMs(int attempts);
 
-    // 内部：connectToHost / 自动重连共用的实际连接路径（本对象线程）
+    // Internal: shared connect path for connectToHost / auto-reconnect (object thread).
     void openConnection();
-    // 内部：销毁 paho 句柄 + 清订阅表（连接结束/重建前的统一收尾）
+    // Internal: destroy paho handle + clear subscriptions.
     void resetClient();
-    // 内部：UI 线程回调汇聚点（paho 线程回调经 invokeMethod 队列到此处）
-    void handleConnected();
-    void handleConnectFailure(int code);
-    void handleConnectionLost(const QString &cause);
+    // Internal: object-thread callback convergence points (generation-guarded).
+    void handleConnected(quint64 generation);
+    void handleConnectFailure(int code, quint64 generation);
+    void handleConnectionLost(const QString &cause, quint64 generation);
     void scheduleReconnect();
     void attemptReconnect();
 

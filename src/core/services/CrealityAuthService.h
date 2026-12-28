@@ -6,6 +6,7 @@
 
 #include <QObject>
 #include <QString>
+#include <QUrl>
 
 /// CrealityAuthService (feature/cloud-model-library, M2).
 ///
@@ -71,6 +72,12 @@ public:
 
   /// Login page for the embedded web dialog (fixed upstream URL).
   Q_INVOKABLE QString loginUrl() const;
+  /// Strict URL whitelist for in-dialog login navigation (Creality family
+  /// domains or loopback /login callback).
+  Q_INVOKABLE bool isAllowedLoginUrl(const QUrl &url) const;
+  /// Strict exact-domain/subdomain check for third-party OAuth providers
+  /// that should open in the system browser on user link clicks.
+  Q_INVOKABLE bool isThirdPartyOAuthUrl(const QUrl &url) const;
   /// Start the OAuth flow: begin listening on the loopback callback port.
   /// The QML layer opens the web dialog right after calling this.
   Q_INVOKABLE void beginLogin();

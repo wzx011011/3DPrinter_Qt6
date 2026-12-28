@@ -78,6 +78,11 @@ bool OAuthCallbackServer::listening() const
     return server_ && server_->isListening();
 }
 
+quint16 OAuthCallbackServer::serverPort() const
+{
+    return (server_ && server_->isListening()) ? server_->serverPort() : 0;
+}
+
 void OAuthCallbackServer::setSuccessRedirectUrl(const QString &url)
 {
     successRedirectUrl_ = url;

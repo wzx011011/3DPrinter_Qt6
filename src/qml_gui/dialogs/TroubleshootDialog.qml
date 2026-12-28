@@ -86,12 +86,12 @@ CxDialog {
     // GetMONinfo (TroubleshootDialog.cpp:818-903): "WxH-scale%" per monitor,
     // Windows appends TextScaling-N% (:892-900).
     readonly property string monitorsLine: {
-        var screens = Qt.application.screens
+        const screens = Application.screens
         if (!screens || screens.length === 0)
             return "Unknown"
         var parts = []
-        for (var i = 0; i < screens.length; ++i) {
-            var s = screens[i]
+        for (let i = 0; i < screens.length; ++i) {
+            let s = screens[i]
             parts.push(s.width + "x" + s.height + "-"
                        + Math.round(s.devicePixelRatio * 100) + "%")
         }
@@ -122,7 +122,7 @@ CxDialog {
         if (!files || files.length === 0)
             return ""
         var total = 0
-        for (var i = 0; i < files.length; ++i)
+        for (let i = 0; i < files.length; ++i)
             total += files[i].bytes
         var isMb = total >= 1024 * 1024
         var sizeStr = (total / 1024 / (isMb ? 1024 : 1)).toFixed(2) + (isMb ? " MB" : " KB")
@@ -153,7 +153,7 @@ CxDialog {
         // compatible with the selected printer (upstream m_*__act).
         var vendors = psvc.vendors()
         var printersActive = 0
-        for (var i = 0; i < vendors.length; ++i)
+        for (let i = 0; i < vendors.length; ++i)
             printersActive += psvc.printerModelsForVendor(vendors[i]).length
         var printerModel = psvc.selectedPrinterModel()
         function row(category, active) {
@@ -179,7 +179,7 @@ CxDialog {
         var printerModel = psvc.selectedPrinterModel()
         var vendors = psvc.vendors()
         var printerModels = []
-        for (var i = 0; i < vendors.length; ++i)
+        for (let i = 0; i < vendors.length; ++i)
             printerModels = printerModels.concat(psvc.printerModelsForVendor(vendors[i]))
         var overview = {
             printers__act: profileCounts.printers.active,
@@ -242,7 +242,7 @@ CxDialog {
     function collectPackPaths(projectPath) {
         var paths = []
         var files = monitorVm ? monitorVm.diagnosticLogFiles() : []
-        for (var i = 0; i < files.length; ++i)
+        for (let i = 0; i < files.length; ++i)
             paths.push(files[i].path)
         if (projectPath !== "")
             paths.push(projectPath)
@@ -252,7 +252,7 @@ CxDialog {
     function startLogsPack() {
         var paths = []
         var files = monitorVm ? monitorVm.diagnosticLogFiles() : []
-        for (var i = 0; i < files.length; ++i)
+        for (let i = 0; i < files.length; ++i)
             paths.push(files[i].path)
         _packPaths = paths
         _packBaseName = "OWzx_Logs_" + exportTimestamp()
@@ -275,15 +275,18 @@ CxDialog {
         logFiles = monitorVm ? monitorVm.diagnosticLogFiles() : []
     }
 
-    // Clipboard helper (hidden TextInput selection copy, same idiom as
+    // Clipboard helper (hidden TextEdit selection copy, same idiom as
     // SysInfoDialog.copyToClipboard).
+    TextEdit {
+        id: clipboardHelper
+        visible: false
+        textFormat: TextEdit.PlainText
+    }
     function copyToClipboard(text) {
-        var temp = Qt.createQmlObject(
-            'import QtQuick; TextInput { visible: false }', root, "clipboardHelper")
-        temp.text = text
-        temp.selectAll()
-        temp.copy()
-        temp.destroy()
+        clipboardHelper.text = text
+        clipboardHelper.selectAll()
+        clipboardHelper.copy()
+        clipboardHelper.clear()
     }
 
     // GetSysInfoAll 8-line dump (TroubleshootDialog.cpp:371-383).

@@ -1,15 +1,23 @@
 #include "MultipartPrompt.h"
 
+#include <QCoreApplication>
 #include <QEventLoop>
 #include <QThread>
 
 MultipartPrompt::MultipartPrompt(QObject *parent)
     : QObject(parent)
 {
+  if (QCoreApplication *app = QCoreApplication::instance()) {
+    connect(app, &QCoreApplication::aboutToQuit, this, [this]() {
+      shuttingDown_.store(true);
+      cancelPending();
+    });
+  }
 }
 
 MultipartPrompt::~MultipartPrompt()
 {
+  shuttingDown_.store(true);
   cancelPending();
 }
 
@@ -41,8 +49,8 @@ void MultipartPrompt::setPresenterAttached(bool attached)
 
 bool MultipartPrompt::ask(const QString &fileName, int objectCount)
 {
-  if (!presenterAttached_.load())
-    return false;  // headless / no dialog surface: keep objects separate
+  if (shuttingDown_.load() || !presenterAttached_.load())
+    return false;  // teardown / headless / no dialog surface: keep objects separate
   {
     QMutexLocker lock(&mutex_);
     if (state_ == State::Pending)

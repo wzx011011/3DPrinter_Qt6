@@ -86,7 +86,7 @@ Item {
                     && root.editorVm && root.editorVm.selectedSourceObjectIndex >= 0) {
                 // Upstream "V": toggle printable for the selected object/part
                 // (Selection::toggle_instance_printable state lives in the VM).
-                var si = root.editorVm.selectedSourceObjectIndex
+                let si = root.editorVm.selectedSourceObjectIndex
                 root.editorVm.setObjectPrintable(si, !root.editorVm.objectPrintable(si))
                 event.accepted = true
             }
@@ -273,9 +273,9 @@ Item {
             // nudge the selection on the bed plane; Shift steps 1mm instead
             // of 10mm. TransformCommand mergeWith coalesces key repeats.
             if (root.editorVm && root.editorVm.hasSelection) {
-                var step = (mod & Qt.ShiftModifier) ? 1.0 : 10.0
-                var dx = 0.0
-                var dy = 0.0
+                let step = (mod & Qt.ShiftModifier) ? 1.0 : 10.0
+                let dx = 0.0
+                let dy = 0.0
                 if (key === Qt.Key_Left) dx = -step
                 else if (key === Qt.Key_Right) dx = step
                 else if (key === Qt.Key_Up) dy = step
@@ -293,9 +293,9 @@ Item {
             if (key >= Qt.Key_0 && key <= Qt.Key_9
                     && mod === Qt.NoModifier
                     && root.viewport3d.gizmoMode !== GLViewport.GizmoMmuSegmentation) {
-                var digit = key - Qt.Key_0
+                let digit = key - Qt.Key_0
                 if (root.pendingExtruderDigit >= 0) {
-                    var two = root.pendingExtruderDigit * 10 + digit
+                    let two = root.pendingExtruderDigit * 10 + digit
                     if (two >= 1 && two <= 16)
                         root.editorVm.setExtruderForSelectedItems(two)
                     root.pendingExtruderDigit = -1

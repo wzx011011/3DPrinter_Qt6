@@ -155,10 +155,10 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
   // diff-guarded (rebuild only on a real change), so this costs nothing on
   // a steady frame.
   if (rhiPreviewPerfEnabled())
-    fprintf(stderr, "[BED-DIAG] sync bed=(%.1f x %.1f) origin=(%.1f, %.1f) shape=%d show=%d gen %u->%u\n",
+    fprintf(stderr, "[BED-DIAG] sync bed=(%.1f x %.1f) origin=(%.1f, %.1f) shape=%d show=%d gen %lld->%lld\n",
             viewport->m_bedWidth, viewport->m_bedDepth, viewport->m_bedOriginX,
             viewport->m_bedOriginY, viewport->m_bedShapeType, int(viewport->m_showBed),
-            m_sceneGeneration, viewport->m_sceneGeneration);
+            static_cast<long long>(m_sceneGeneration), static_cast<long long>(viewport->m_sceneGeneration));
   m_prepareScene.setBed(viewport->m_bedWidth,
                         viewport->m_bedDepth,
                         viewport->m_bedOriginX,

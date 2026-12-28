@@ -1,0 +1,37 @@
+diff --git a/src/libslic3r/ShortEdgeCollapse.cpp b/src/libslic3r/ShortEdgeCollapse.cpp
+--- a/src/libslic3r/ShortEdgeCollapse.cpp
++++ b/src/libslic3r/ShortEdgeCollapse.cpp
+@@ -10,4 +10,7 @@
+ #include <algorithm>
+ #include <vector>
++#if defined(_MSC_VER) && defined(_M_X64) && !defined(_M_ARM64EC)
++#include <intrin.h>
++#endif
+ 
+ namespace Slic3r {
+@@ -101,6 +104,24 @@
+ 
+         //shuffle the faces and traverse in random order, this MASSIVELY improves the quality of the result
++#if defined(_MSC_VER) && defined(_M_X64) && !defined(_M_ARM64EC)
++        // The Win64 2.5.3 release uses forward Fisher-Yates with multiply-high
++        // range reduction. std::shuffle also permits modulo reduction, which
++        // changes the collapsed faces and therefore seam visibility even with
++        // the same seed. Reject the short interval to keep every index uniform.
++        for (size_t i = 1; i < face_indices.size(); ++i) {
++            const auto bound = static_cast<unsigned __int64>(i + 1);
++            unsigned __int64 index;
++            auto low = _umul128(generator(), bound, &index);
++            if (low < bound) {
++                const auto threshold = (0ULL - bound) % bound;
++                while (low < threshold)
++                    low = _umul128(generator(), bound, &index);
++            }
++            std::swap(face_indices[i], face_indices[index]);
++        }
++#else
+         std::shuffle(face_indices.begin(), face_indices.end(), generator);
++#endif
+-        
++
+         int allowed_face_removals = int(face_indices.size()) - int(target_triangle_count);
+         for (const size_t &face_idx : face_indices) {

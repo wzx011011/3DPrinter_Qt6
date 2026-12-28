@@ -1,6 +1,5 @@
 import QtQuick
 pragma ComponentBehavior: Bound
-import QtQuick.Controls
 import QtQuick.Layouts
 import OWzx
 
@@ -75,6 +74,12 @@ CxDialog {
     property bool _mmEnabled: false
     property bool _sdEnabled: true
     property bool _kpEnabled: false
+    property bool _psdEnabled: true
+
+    function _parseLocaleNumber(raw) {
+        const s = String(raw === undefined || raw === null ? "" : raw).trim().replace(",", ".")
+        return s.length > 0 ? Number(s) : NaN
+    }
 
     function _readDirectSettings() {
         function asBool(v, dflt) {
@@ -84,12 +89,16 @@ CxDialog {
         _mmEnabled = asBool(AppSettings.value("enable_multi_machine", false), false)
         _sdEnabled = asBool(AppSettings.value("enable_speed_dial", true), true)
         _kpEnabled = asBool(AppSettings.value("keep_painting", false), false)
+        _psdEnabled = (typeof Backend !== "undefined" && Backend && Backend.editorViewModel)
+                      ? Backend.editorViewModel.primitiveSizeDialogEnabled() : true
     }
 
     function _commitDirectSettings() {
         AppSettings.setValue("enable_multi_machine", _mmEnabled)
         AppSettings.setValue("enable_speed_dial", _sdEnabled)
         AppSettings.setValue("keep_painting", _kpEnabled)
+        if (typeof Backend !== "undefined" && Backend && Backend.editorViewModel)
+            Backend.editorViewModel.setPrimitiveSizeDialogEnabled(_psdEnabled)
     }
 
     // Same rollback semantics as SettingsViewModel::cancelPreferences: reload
@@ -99,6 +108,14 @@ CxDialog {
     }
 
     onOpened: _readDirectSettings()
+
+    // Closing via Escape or the title-bar X rejects the dialog; roll back any
+    // unapplied draft edits so live UI state never diverges from the store.
+    onRejected: {
+        if (root.settingsVm)
+            root.settingsVm.cancelPreferences()
+        root._rollbackDirectSettings()
+    }
 
     Connections {
         target: Backend
@@ -139,6 +156,7 @@ CxDialog {
                         qsTr("关于")
                     ]
                     delegate: Rectangle {
+                        id: categoryRow
                         required property var modelData
                         required property int index
                         objectName: "preferenceCategory" + index
@@ -167,12 +185,12 @@ CxDialog {
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
                             anchors.left: parent.left; anchors.leftMargin: 12
-                            text: modelData
-                            color: root.settingsVm.prefCategory === index ? Theme.textPrimary : Theme.textSecondary
+                            text: categoryRow.modelData
+                            color: root.settingsVm.prefCategory === categoryRow.index ? Theme.textPrimary : Theme.textSecondary
                             font.pixelSize: Theme.fontSizeLG
-                            font.bold: root.settingsVm.prefCategory === index
+                            font.bold: root.settingsVm.prefCategory === categoryRow.index
                         }
-                        TapHandler { onTapped: root.settingsVm.setPrefCategory(index) }
+                        TapHandler { onTapped: root.settingsVm.setPrefCategory(categoryRow.index) }
                     }
                 }
             }
@@ -276,10 +294,8 @@ CxDialog {
                         spacing: 16
                         Text { text: qsTr("添加原始体时询问尺寸"); color: Theme.textSecondary; font.pixelSize: Theme.fontSizeMD; Layout.preferredWidth: 180 }
                         CxSwitch {
-                            checked: Backend.editorViewModel
-                                     ? Backend.editorViewModel.primitiveSizeDialogEnabled() : true
-                            onToggled: if (Backend.editorViewModel)
-                                           Backend.editorViewModel.setPrimitiveSizeDialogEnabled(checked)
+                            checked: root._psdEnabled
+                            onToggled: root._psdEnabled = checked
                         }
                     }
 
@@ -404,7 +420,9 @@ CxDialog {
                             Layout.preferredWidth: 100
                             text: Number(root.settingsVm.stepLinearDeflection).toFixed(3)
                             onEditingFinished: {
-                                root.settingsVm.setStepLinearDeflection(Number(text))
+                                const v = root._parseLocaleNumber(text)
+                                if (isFinite(v))
+                                    root.settingsVm.setStepLinearDeflection(v)
                                 text = Qt.binding(function() { return Number(root.settingsVm.stepLinearDeflection).toFixed(3) })
                             }
                         }
@@ -417,7 +435,9 @@ CxDialog {
                             Layout.preferredWidth: 100
                             text: Number(root.settingsVm.stepAngleDeflection).toFixed(2)
                             onEditingFinished: {
-                                root.settingsVm.setStepAngleDeflection(Number(text))
+                                const v = root._parseLocaleNumber(text)
+                                if (isFinite(v))
+                                    root.settingsVm.setStepAngleDeflection(v)
                                 text = Qt.binding(function() { return Number(root.settingsVm.stepAngleDeflection).toFixed(2) })
                             }
                         }
@@ -847,12 +867,13 @@ CxDialog {
                             Text {
                                 text: qsTr("%1 快捷键").arg(groupSection.modelData.name)
                                 color: Theme.textMuted; font.pixelSize: Theme.fontSizeSM; font.bold: true
-                                Layout.topMargin: index === 0 ? 0 : 8
+                                Layout.topMargin: groupSection.index === 0 ? 0 : 8
                             }
 
                             Repeater {
                                 model: shortcutsCatalog.shortcutsForGroup(groupSection.modelData.id)
                                 delegate: Rectangle {
+                                    id: settingsRow
                                     required property var modelData
                                     required property int index
                                     Layout.fillWidth: true; height: 26; radius: Theme.radiusSM
@@ -863,7 +884,7 @@ CxDialog {
                                         spacing: 16
                                         Text {
                                             width: 180; elide: Text.ElideRight
-                                            text: modelData.key
+                                            text: settingsRow.modelData.key
                                             // UI-review fix (2026-12-19): chrome
                                             // tokens + a hardcoded "monospace" in
                                             // the content area — content text uses
@@ -874,7 +895,7 @@ CxDialog {
                                             anchors.verticalCenter: parent.verticalCenter
                                         }
                                         Text {
-                                            text: modelData.desc
+                                            text: settingsRow.modelData.desc
                                             color: Theme.textPrimary; font.pixelSize: Theme.fontSizeSM
                                             anchors.verticalCenter: parent.verticalCenter
                                         }
@@ -1030,7 +1051,7 @@ CxDialog {
                             Layout.preferredWidth: 160
                             model: root.cameraDragActions
                             currentIndex: root.settingsVm.leftMouseDragAction
-                            onActivated: root.settingsVm.setLeftMouseDragAction(index)
+                            onActivated: index => root.settingsVm.setLeftMouseDragAction(index)
                         }
                     }
                     RowLayout {
@@ -1042,7 +1063,7 @@ CxDialog {
                             Layout.preferredWidth: 160
                             model: root.cameraDragActions
                             currentIndex: root.settingsVm.middleMouseDragAction
-                            onActivated: root.settingsVm.setMiddleMouseDragAction(index)
+                            onActivated: index => root.settingsVm.setMiddleMouseDragAction(index)
                         }
                     }
                     RowLayout {
@@ -1054,7 +1075,7 @@ CxDialog {
                             Layout.preferredWidth: 160
                             model: root.cameraDragActions
                             currentIndex: root.settingsVm.rightMouseDragAction
-                            onActivated: root.settingsVm.setRightMouseDragAction(index)
+                            onActivated: index => root.settingsVm.setRightMouseDragAction(index)
                         }
                     }
                     RowLayout {
@@ -1658,7 +1679,7 @@ CxDialog {
                     Rectangle {
                         Layout.fillWidth: true
                         Layout.preferredWidth: 500
-                        height: 1
+                        Layout.preferredHeight: 1
                         color: Theme.borderSubtle
                     }
 
@@ -1678,7 +1699,7 @@ CxDialog {
                         RowLayout {
                             spacing: 8
                             Rectangle {
-                                width: 8; height: 8; radius: 4
+                                Layout.preferredWidth: 8; Layout.preferredHeight: 8; radius: 4
                                 color: cadEnvRow.cadStatus.available ? Theme.statusSuccess : Theme.statusWarning
                             }
                             Text {
@@ -1790,6 +1811,7 @@ CxDialog {
                             root._mmEnabled = false
                             root._sdEnabled = true
                             root._kpEnabled = false
+                            root._psdEnabled = true
                         }
                     }
                     CxButton {

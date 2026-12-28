@@ -277,15 +277,18 @@ private:
 
 struct UploadWriter : PreviewUploadStream {
   template<class T>
-  void push_back(const T &instance)
+  void append(const T &instance, int move)
   {
     static_assert(std::is_trivially_copyable_v<T>);
     if (bytes.size() > std::numeric_limits<quint32>::max() - sizeof(T))
       throw std::length_error("Preview stream exceeds QRhi buffer capacity");
     int layer = int(std::max(0.f, instance.layer));
     if (layers.empty() || layers.back().layer != layer)
-      layers.push_back({layer, count, 0});
-    ++layers.back().instanceCount;
+      layers.push_back({layer, count, 0, move});
+    auto &run = layers.back();
+    if (run.moveBase >= 0)
+      run.moveBase = std::min(run.moveBase, move < 0 ? -1 : move - int(run.instanceCount));
+    ++run.instanceCount;
     ++count;
     bytes.append(reinterpret_cast<const char *>(&instance), sizeof(T));
   }
@@ -300,15 +303,30 @@ Output buildInstances(const std::vector<PreviewSegment> &segments, const Preview
   const bool stealth = pkg && !pkg->layerTimesStealth.isEmpty();
   Output out;
   if constexpr (std::is_same_v<Output, UploadWriters>) {
-    // Reserve only a bounded initial block for mixed travel-heavy files.
-    constexpr size_t initial = 1u << 20;
-    out.extrusions.bytes.reserve(std::min(segments.size(), initial) * sizeof(GpuToolpathInstance));
-    out.lines.bytes.reserve(std::min(segments.size() / 4, initial) * sizeof(GpuPreviewLineInstance));
+    if (cancelled->load(std::memory_order_relaxed))
+      return {};
+    // The parser already counted each kind. These are upper bounds because
+    // degenerate segments are omitted. Never infer counts from file size.
+    const auto count = [&](int kind) { return size_t(std::max(0, pkg->kindCounts[kind])); };
+    const auto reserve = [&](UploadWriter &stream, size_t n, size_t stride) {
+      if (n <= segments.size() && n <= std::numeric_limits<quint32>::max() / stride)
+        stream.bytes.reserve(qsizetype(n * stride));
+    };
+    reserve(out.extrusions, count(PreviewKindExtrude), sizeof(GpuToolpathInstance));
+    reserve(out.lines, count(PreviewKindTravel) + count(PreviewKindWipe), sizeof(GpuPreviewLineInstance));
+    reserve(out.markers, count(PreviewKindRetract) + count(PreviewKindUnretract)
+            + count(PreviewKindSeam) + count(PreviewKindToolChange), sizeof(GpuPreviewMarkerInstance));
   } else {
     out.extrusions.reserve(segments.size());
     out.lines.reserve(segments.size() / 4);
     out.markers.reserve(segments.size() / 16);
   }
+  const auto emitInstance = [](auto &stream, const auto &instance, int move) {
+    if constexpr (std::is_same_v<Output, UploadWriters>)
+      stream.append(instance, move);
+    else
+      stream.push_back(instance);
+  };
   size_t index = 0;
 
   for (const PreviewSegment &seg : segments)
@@ -344,7 +362,7 @@ Output buildInstances(const std::vector<PreviewSegment> &segments, const Preview
       if (stealth)
         inst.layerTimeStealth = pkg->layerTimesStealth.at(
             qBound(0, seg.layer, int(pkg->layerTimesStealth.size()) - 1));
-      out.extrusions.push_back(inst);
+      emitInstance(out.extrusions, inst, seg.move);
       continue;
     }
 
@@ -367,7 +385,7 @@ Output buildInstances(const std::vector<PreviewSegment> &segments, const Preview
       m.move = float(seg.move);
       m.kind = float(seg.kind);
       m.extruderId = float(seg.extruder_id);
-      out.markers.push_back(m);
+      emitInstance(out.markers, m, seg.move);
       continue;
     }
 
@@ -391,7 +409,7 @@ Output buildInstances(const std::vector<PreviewSegment> &segments, const Preview
         l.colorPrint = colorPrint.resolve(seg);
       l.layer = float(seg.layer);
       l.move = float(seg.move);
-      out.lines.push_back(l);
+      emitInstance(out.lines, l, seg.move);
     }
     // Everything else (zero-length travels, no-op kinds) drops: it drew an
     // invisible degenerate line before and stays invisible now.
@@ -484,44 +502,29 @@ std::vector<PreviewLayerRange> buildPreviewLayerRanges(
 }
 
 std::vector<PreviewInstanceDrawRange> queryPreviewInstanceDrawRanges(
-    const std::vector<PreviewLayerRange> &table, int layerLow, int layerHigh)
+    const std::vector<PreviewLayerRange> &table, int layerLow, int layerHigh, int moveEnd)
 {
   std::vector<PreviewInstanceDrawRange> ranges;
-  if (table.empty() || layerLow > layerHigh)
+  if (moveEnd <= 0 || layerLow > layerHigh)
     return ranges;
 
-  std::vector<const PreviewLayerRange *> visible;
-  visible.reserve(table.size());
-  for (const PreviewLayerRange &run : table)
+  // The upload writer emits consecutive instance runs even for interleaved
+  // layers. Preserve submission order and merge only adjacent visible spans.
+  // Sparse streams may overdraw within the cursor layer. The shader keeps
+  // the exact per-move predicate, including duplicate move IDs.
+  for (const auto &run : table)
   {
-    if (run.layer >= layerLow && run.layer <= layerHigh)
-      visible.push_back(&run);
-  }
-  if (visible.empty())
-    return ranges;
-
-  // Sort by instance start so memory-contiguous runs merge into one exact
-  // [firstInstance, instanceCount] sub-range (the monotonic emission case);
-  // fragmented layouts draw a handful of exact ranges instead.
-  std::sort(visible.begin(), visible.end(),
-            [](const PreviewLayerRange *a, const PreviewLayerRange *b) {
-              return a->firstInstance < b->firstInstance;
-            });
-
-  PreviewInstanceDrawRange current{visible.front()->firstInstance,
-                                   visible.front()->instanceCount};
-  for (size_t i = 1; i < visible.size(); ++i)
-  {
-    const PreviewLayerRange *run = visible[i];
-    if (run->firstInstance == current.firstInstance + current.instanceCount)
-    {
-      current.instanceCount += run->instanceCount;
+    if (run.layer < layerLow || run.layer > layerHigh || run.moveBase >= moveEnd)
       continue;
-    }
-    ranges.push_back(current);
-    current = PreviewInstanceDrawRange{run->firstInstance, run->instanceCount};
+    const auto count = run.moveBase < 0 ? run.instanceCount
+        : std::min(run.instanceCount, std::uint32_t(moveEnd - run.moveBase));
+    if (!count)
+      continue;
+    if (!ranges.empty() && ranges.back().firstInstance + ranges.back().instanceCount == run.firstInstance)
+      ranges.back().instanceCount += count;
+    else
+      ranges.push_back({run.firstInstance, count});
   }
-  ranges.push_back(current);
   return ranges;
 }
 

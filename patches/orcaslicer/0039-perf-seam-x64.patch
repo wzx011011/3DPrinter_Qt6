@@ -1,0 +1,128 @@
+diff --git a/src/libslic3r/GCode/SeamPlacer.cpp b/src/libslic3r/GCode/SeamPlacer.cpp
+index e7dbd59..8d83703 100644
+--- a/src/libslic3r/GCode/SeamPlacer.cpp
++++ b/src/libslic3r/GCode/SeamPlacer.cpp
+@@ -40,6 +40,9 @@
+ #include <utility>
+ #if defined(__ARM_NEON) || defined(__aarch64__)
+ #include <arm_neon.h>
++#elif defined(_MSC_VER) && defined(_M_X64) && !defined(_M_ARM64EC)
++#include <emmintrin.h>
++#define SLIC3R_SEAM_BVH4_SSE2
+ #endif
+ #if defined(_MSC_VER)
+ #include <intrin.h>
+@@ -511,6 +514,12 @@ public:
+     uint32_t best_rank = std::numeric_limits<uint32_t>::max();
+     bool     found = false;
+ 
++#ifdef SLIC3R_SEAM_BVH4_SSE2
++    const __m128 v_ox = _mm_set1_ps(ox), v_oy = _mm_set1_ps(oy), v_oz = _mm_set1_ps(oz);
++    const __m128 v_zero = _mm_setzero_ps();
++    const __m128i v_empty = _mm_set1_epi32(-1);
++#endif
++
+     auto test_leaf_packets = [&](uint32_t pkt_first, uint32_t pkt_cnt) {
+       const uint32_t pkt_end = pkt_first + pkt_cnt;
+ #if defined(__ARM_NEON) || defined(__aarch64__)
+@@ -524,6 +533,15 @@ public:
+       const float32x4_t v_rel_tol = vdupq_n_f32(1e-3f);
+       const float32x4_t v_abs_tol = vdupq_n_f32(1e-5f);
+       const uint32x4_t  v_sign_mask = vdupq_n_u32(0x80000000u);
++#elif defined(SLIC3R_SEAM_BVH4_SSE2)
++      const __m128 v_dx = _mm_set1_ps(dx), v_dy = _mm_set1_ps(dy), v_dz = _mm_set1_ps(dz);
++      const __m128 v_eps_det = _mm_set1_ps(1e-12f);
++      const __m128 v_rel_tol = _mm_set1_ps(1e-3f);
++      const __m128 v_abs_tol = _mm_set1_ps(1e-5f);
++      const __m128 v_sign_mask = _mm_set1_ps(-0.0f);
++      auto dot3 = [](__m128 ax, __m128 ay, __m128 az, __m128 bx, __m128 by, __m128 bz) {
++        return _mm_add_ps(_mm_add_ps(_mm_mul_ps(ax, bx), _mm_mul_ps(ay, by)), _mm_mul_ps(az, bz));
++      };
+ #endif
+       for (uint32_t pi = pkt_first; pi < pkt_end; ++pi) {
+         const TriPacket4 &pkt = m_packets4[pi];
+@@ -573,6 +591,49 @@ public:
+         uint32_t lane_m[4];
+         vst1q_u32(lane_m, m);
+         cand_mask = (lane_m[0] ? 1u : 0u) | (lane_m[1] ? 2u : 0u) | (lane_m[2] ? 4u : 0u) | (lane_m[3] ? 8u : 0u);
++#elif defined(SLIC3R_SEAM_BVH4_SSE2)
++        const __m128 e1x = _mm_loadu_ps(pkt.e1x), e1y = _mm_loadu_ps(pkt.e1y), e1z = _mm_loadu_ps(pkt.e1z);
++        const __m128 e2x = _mm_loadu_ps(pkt.e2x), e2y = _mm_loadu_ps(pkt.e2y), e2z = _mm_loadu_ps(pkt.e2z);
++        // pvec = cross(dir, e2)
++        const __m128 px = _mm_sub_ps(_mm_mul_ps(v_dy, e2z), _mm_mul_ps(v_dz, e2y));
++        const __m128 py = _mm_sub_ps(_mm_mul_ps(v_dz, e2x), _mm_mul_ps(v_dx, e2z));
++        const __m128 pz = _mm_sub_ps(_mm_mul_ps(v_dx, e2y), _mm_mul_ps(v_dy, e2x));
++        const __m128 det = dot3(e1x, e1y, e1z, px, py, pz);
++        const __m128 adet = _mm_andnot_ps(v_sign_mask, det);
++        const __m128 sign = _mm_and_ps(_mm_cmplt_ps(det, v_zero), v_sign_mask);
++        const __m128 tol = _mm_add_ps(_mm_mul_ps(adet, v_rel_tol), v_abs_tol);
++        const __m128 neg_tol = _mm_xor_ps(tol, v_sign_mask);
++        const __m128 limit = _mm_add_ps(adet, tol);
++
++        const __m128 tx = _mm_sub_ps(v_ox, _mm_loadu_ps(pkt.v0x));
++        const __m128 ty = _mm_sub_ps(v_oy, _mm_loadu_ps(pkt.v0y));
++        const __m128 tz = _mm_sub_ps(v_oz, _mm_loadu_ps(pkt.v0z));
++        const __m128 su = _mm_xor_ps(dot3(tx, ty, tz, px, py, pz), sign);
++
++        // Clear the scalar rejection predicates so unordered comparisons keep their lanes.
++        const __m128i indices = _mm_loadu_si128(reinterpret_cast<const __m128i *>(pkt.tri_idx));
++        const __m128 empty = _mm_castsi128_ps(_mm_cmpeq_epi32(indices, v_empty));
++        __m128 reject = _mm_or_ps(empty, _mm_cmple_ps(adet, v_eps_det));
++        reject = _mm_or_ps(reject, _mm_or_ps(_mm_cmplt_ps(su, neg_tol), _mm_cmpgt_ps(su, limit)));
++        if (_mm_movemask_ps(reject) == 0xF)
++          continue;
++
++        // qvec = cross(tvec, e1)
++        const __m128 qx = _mm_sub_ps(_mm_mul_ps(ty, e1z), _mm_mul_ps(tz, e1y));
++        const __m128 qy = _mm_sub_ps(_mm_mul_ps(tz, e1x), _mm_mul_ps(tx, e1z));
++        const __m128 qz = _mm_sub_ps(_mm_mul_ps(tx, e1y), _mm_mul_ps(ty, e1x));
++        const __m128 sv = _mm_xor_ps(dot3(v_dx, v_dy, v_dz, qx, qy, qz), sign);
++        reject = _mm_or_ps(reject, _mm_or_ps(_mm_cmplt_ps(sv, neg_tol), _mm_cmpgt_ps(_mm_add_ps(su, sv), limit)));
++        if (_mm_movemask_ps(reject) == 0xF)
++          continue;
++
++        const __m128 st = _mm_xor_ps(dot3(e2x, e2y, e2z, qx, qy, qz), sign);
++        reject = _mm_or_ps(reject, _mm_cmplt_ps(st, neg_tol));
++        if (found) {
++          const __m128 max_st = _mm_add_ps(_mm_mul_ps(_mm_set1_ps(min_t_f), adet), tol);
++          reject = _mm_or_ps(reject, _mm_cmpgt_ps(st, max_st));
++        }
++        cand_mask = 0xFu ^ static_cast<uint32_t>(_mm_movemask_ps(reject));
+ #else
+         for (int k = 0; k < 4; ++k) {
+           if (pkt.tri_idx[k] == 0xFFFFFFFFu)
+@@ -646,6 +707,9 @@ public:
+     const float32x4_t v_iz = vdupq_n_f32(iz);
+     const float32x4_t v_zero = vdupq_n_f32(0.0f);
+     const float32x4_t v_neg_eps = vdupq_n_f32(-1e-4f);
++#elif defined(SLIC3R_SEAM_BVH4_SSE2)
++    const __m128 v_ix = _mm_set1_ps(ix), v_iy = _mm_set1_ps(iy), v_iz = _mm_set1_ps(iz);
++    const __m128 v_neg_eps = _mm_set1_ps(-1e-4f);
+ #endif
+ 
+     for (;;) {
+@@ -679,6 +743,24 @@ public:
+       uint32_t ok_arr[4];
+       vst1q_u32(ok_arr, ok);
+       hit_mask = (ok_arr[0] ? 1u : 0u) | (ok_arr[1] ? 2u : 0u) | (ok_arr[2] ? 4u : 0u) | (ok_arr[3] ? 8u : 0u);
++#elif defined(SLIC3R_SEAM_BVH4_SSE2)
++      __m128 tmin = _mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(x_near), v_ox), v_ix);
++      __m128 tmax = _mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(x_far), v_ox), v_ix);
++      const __m128 tymin = _mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(y_near), v_oy), v_iy);
++      const __m128 tymax = _mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(y_far), v_oy), v_iy);
++      // MAXPS/MINPS return the second operand on ties and unordered inputs.
++      tmin = _mm_max_ps(tymin, tmin);
++      tmax = _mm_min_ps(tymax, tmax);
++      const __m128 tzmin = _mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(z_near), v_oz), v_iz);
++      const __m128 tzmax = _mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(z_far), v_oz), v_iz);
++      tmin = _mm_max_ps(tzmin, tmin);
++      tmax = _mm_min_ps(tzmax, tmax);
++      const __m128 ok = _mm_and_ps(_mm_and_ps(_mm_cmple_ps(tmin, tmax), _mm_cmplt_ps(tmin, _mm_set1_ps(min_t_f))),
++                                   _mm_cmpgt_ps(tmax, v_neg_eps));
++      const __m128i counts = _mm_loadu_si128(reinterpret_cast<const __m128i *>(node.count));
++      const __m128 empty = _mm_castsi128_ps(_mm_cmpeq_epi32(counts, v_empty));
++      hit_mask = static_cast<uint32_t>(_mm_movemask_ps(_mm_andnot_ps(empty, ok)));
++      _mm_storeu_ps(t_enter, _mm_max_ps(tmin, v_zero));
+ #else
+       for (int k = 0; k < 4; ++k) {
+         if (node.count[k] == 0xFFFFFFFFu)

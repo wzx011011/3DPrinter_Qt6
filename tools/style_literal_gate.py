@@ -40,7 +40,7 @@ QML_ROOT = os.path.join(REPO_ROOT, "src", "qml_gui")
 ALLOWLIST = os.path.join(REPO_ROOT, "docs", "style-baseline", "allowed.json")
 
 # Theme.qml holds the literal definitions by design.
-FILE_EXEMPT = {os.path.join("src", "qml_gui", "Theme.qml")}
+FILE_EXEMPT = {"src/qml_gui/Theme.qml"}
 
 SPACING_SCALE = {2, 4, 6, 8, 12, 16, 24}
 RADIUS_SCALE = {2, 4, 6, 8, 12, 16, 24}
@@ -114,7 +114,7 @@ def collect():
             if not name.endswith(".qml"):
                 continue
             full = os.path.join(dirpath, name)
-            rel = os.path.relpath(full, REPO_ROOT)
+            rel = os.path.relpath(full, REPO_ROOT).replace("\\", "/")
             if rel in FILE_EXEMPT:
                 continue
             for cat, n in scan_file(rel).items():

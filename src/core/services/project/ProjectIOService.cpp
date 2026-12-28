@@ -187,13 +187,14 @@ namespace
 
   // Extensions considered importable models inside an archive (upstream
   // FileArchiveDialog.cpp:218 regex ".*[.](stl|obj|amf|3mf|step|stp)",
-  // std::regex::icase). Compared lower-case, dot included.
+  // std::regex::icase), extended for GLB geometry.
   bool isArchiveModelEntry(const QString &name)
   {
     const QString lowered = name.toLower();
     return lowered.endsWith(QStringLiteral(".stl")) || lowered.endsWith(QStringLiteral(".obj")) ||
            lowered.endsWith(QStringLiteral(".3mf")) || lowered.endsWith(QStringLiteral(".amf")) ||
-           lowered.endsWith(QStringLiteral(".step")) || lowered.endsWith(QStringLiteral(".stp"));
+           lowered.endsWith(QStringLiteral(".glb")) || lowered.endsWith(QStringLiteral(".step")) ||
+           lowered.endsWith(QStringLiteral(".stp"));
   }
 
   QByteArray extractZipEntry(const QString &archivePath, const QString &entryName, qint64 maxSize)
@@ -682,13 +683,7 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
                   bedType = int(opt->getInt());
                 if (auto *opt = plate->config.option("print_sequence"))
                   printSeq = uiPrintSequenceIndexForUpstream(int(opt->getInt()));
-                // Phase 97 fix (THUMBRT-01): spiral_mode is coBool; ConfigOptionBool
-                // does NOT override getInt (only ConfigOptionEnum/Int do, Config.hpp),
-                // so getInt() throws "Calling ConfigOption::getInt on a non-int
-                // ConfigOption". Read via the typed Bool accessor instead. This is
-                // the read-side mirror of the write-side spiral_mode fix at ~5159.
-                if (auto *opt = plate->config.option<Slic3r::ConfigOptionBool>("spiral_mode"))
-                  spiral = (opt->value ? 1 : 0);
+                spiral = int(OWzx::PartPlate::spiralModeFromConfig(plate->config));
               }
               pendingBedType.append(bedType);
               pendingPrintSeq.append(printSeq);
@@ -1066,16 +1061,7 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
               for (int objIdx : plateObjs[pi])
                 p->addInstance(objIdx, 0);
             }
-            // v3.0 Phase 18 (D-12): restore locked + bed-type/print-seq/spiral captured
-            // from PlateData so multi-plate state round-trips.
-            if (pi < receiver->pendingPlateLocked_.size()) p->setLocked(receiver->pendingPlateLocked_[pi]);
-            if (pi < receiver->pendingPlateBedType_.size()) p->setBedType(receiver->pendingPlateBedType_[pi]);
-            if (pi < receiver->pendingPlatePrintSeq_.size()) {
-              const int printSequence = receiver->pendingPlatePrintSeq_[pi];
-              p->setPrintSequence(printSequence);
-              syncPlatePrintSequenceConfig(p->config(), printSequence);
-            }
-            if (pi < receiver->pendingPlateSpiral_.size()) p->setSpiralMode(receiver->pendingPlateSpiral_[pi]);
+            receiver->restorePlateOptions(*p, pi);
             // v3.2 Phase 31 (FMAP-02) + v4.5 Phase 107 (FMAP-02): restore
             // filament maps + mode (the mode was migrated in the read block).
             if (pi < receiver->pendingPlateFilamentMaps_.size()) {
@@ -1605,7 +1591,7 @@ bool ProjectService::replaceAllOnPlateWithFiles(int plateIndex, const QStringLis
   const QSet<QString> supportedSuffixes = {
       QStringLiteral("3mf"), QStringLiteral("stl"), QStringLiteral("obj"),
       QStringLiteral("step"), QStringLiteral("stp"), QStringLiteral("amf"),
-      QStringLiteral("drc"), QStringLiteral("svg")};  // upstream pattern_drop (Plater.cpp:17321)
+      QStringLiteral("drc"), QStringLiteral("glb"), QStringLiteral("svg")};  // upstream pattern_drop (Plater.cpp:17321)
   QList<Slic3r::Model> importedModels;
   importedModels.reserve(filePaths.size());
   for (const QString &pathValue : filePaths) {

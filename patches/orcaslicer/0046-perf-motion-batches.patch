@@ -1,0 +1,70 @@
+diff --git a/src/libslic3r/GCode/GCodeProcessor.cpp b/src/libslic3r/GCode/GCodeProcessor.cpp
+--- a/src/libslic3r/GCode/GCodeProcessor.cpp
++++ b/src/libslic3r/GCode/GCodeProcessor.cpp
+@@ -5901,9 +5901,15 @@
+         // free to start from rest.
+         curr.safe_feedrate = use_junction_deviation ? 0.0f : block.feedrate_profile.cruise;
+ 
++        // The limits can change at the next command (e.g. M205). Within
++        // this block the safe-speed and junction passes use the same limits.
++        std::array<float, 4> jerk_limits;
+         if (!use_junction_deviation) {
++            const auto mode = static_cast<PrintEstimatedStatistics::ETimeMode>(i);
++            jerk_limits = { get_axis_max_jerk(mode, X), get_axis_max_jerk(mode, Y),
++                            get_axis_max_jerk(mode, Z), get_axis_max_jerk(mode, E) };
+             for (unsigned char a = X; a <= E; ++a) {
+-                float axis_max_jerk = get_axis_max_jerk(static_cast<PrintEstimatedStatistics::ETimeMode>(i), static_cast<Axis>(a));
++                const float axis_max_jerk = jerk_limits[a];
+                 if (curr.abs_axis_feedrate[a] > axis_max_jerk)
+                     curr.safe_feedrate = std::min(curr.safe_feedrate, axis_max_jerk);
+             }
+@@ -5934,12 +5940,11 @@
+                     Vec3f entry_v = block.feedrate_profile.cruise * (curr.enter_direction);
+                     Vec3f jerk_v = entry_v - exit_v;
+                     jerk_v = Vec3f(abs(jerk_v.x()), abs(jerk_v.y()), abs(jerk_v.z()));
+-                    Vec3f max_xyz_jerk_v = get_xyz_max_jerk(static_cast<PrintEstimatedStatistics::ETimeMode>(i));
+ 
+                     for (size_t i = 0; i < 3; i++)
+                     {
+-                        if (jerk_v[i] > max_xyz_jerk_v[i]) {
+-                            v_factor *= max_xyz_jerk_v[i] / jerk_v[i];
++                        if (jerk_v[i] > jerk_limits[i]) {
++                            v_factor *= jerk_limits[i] / jerk_v[i];
+                             jerk_v *= v_factor;
+                             limited = true;
+                         }
+@@ -5976,7 +5981,7 @@
+                             std::max(-v_exit, v_entry));
+ 
+ 
+-                    float axis_max_jerk = get_axis_max_jerk(static_cast<PrintEstimatedStatistics::ETimeMode>(i), static_cast<Axis>(a));
++                    const float axis_max_jerk = jerk_limits[E];
+                     if (jerk > axis_max_jerk) {
+                         v_factor *= axis_max_jerk / jerk;
+                         limited = true;
+@@ -8494,6 +8499,12 @@
+                     actual_speed_moves[kept] = std::move(actual_speed_moves[j]);
+         }
+         group_start = i + 1;
++    }
++    // With no insertions the ID map is the identity, including the Z
++    // corrector's offset. Feedrates (including seams) are already assigned.
++    if (inserted_actual_speed_moves_count == 0) {
++        actual_speed_moves.clear();
++        return;
+     }
+     actual_speed_moves.erase(actual_speed_moves.begin() + kept, actual_speed_moves.end());
+ 
+@@ -8539,6 +8550,12 @@
+     std::reverse(m_actual_speed_id_map.begin(), m_actual_speed_id_map.end());
+     for (size_t i = 0; i < static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Count); ++i) {
+         for (GCodeProcessor::TimeBlock& block : m_time_processor.machines[i].blocks) {
++            // Normally the planner retains only blocks after this batch.
++            // VG1 and the second time mode can also retain earlier IDs.
++            if (block.move_id > m_actual_speed_id_map.back().first) {
++                block.move_id += static_cast<unsigned int>(inserted_actual_speed_moves_count);
++                continue;
++            }
+             auto it = std::lower_bound(m_actual_speed_id_map.begin(), m_actual_speed_id_map.end(), block.move_id,
+                                        [](const std::pair<unsigned int, unsigned int>& entry, unsigned int id) { return entry.first < id; });
+             block.move_id = (it != m_actual_speed_id_map.end() && it->first == block.move_id) ?

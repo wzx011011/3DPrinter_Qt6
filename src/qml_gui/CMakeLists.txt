@@ -56,6 +56,7 @@ qt_add_qml_module(owzx_qml
     # qmltyperegistrar only processes the module target's own metatypes.
     SOURCES
         BackendContext.h
+        BackendTypes.h
         BackendContext.cpp
         BackendContextAi.cpp
         BackendContextUpdate.cpp
@@ -92,6 +93,7 @@ qt_add_qml_module(owzx_qml
         panels/vibe/VibeTools.qml
         dialogs/AiEngineDialog.qml
         dialogs/Vibe3DDialog.qml
+        dialogs/MultiViewDialog.qml
         # AI chat transcript cards: ChatSidebar delegates each row through a
         # DelegateChooser on the "kind" role, instantiating exactly one of
         # these per row (formerly six hidden card subtrees per row).

@@ -75,8 +75,10 @@ private:
   };
 
   // Wires the digest credentials on the NAM for the session (no-op without
-  // a user; the request itself never carries an auth header).
-  void wireDigestAuth(QNetworkAccessManager *nam, PrintHostUploadHandle *handle) const;
+  // a user; the request itself never carries an auth header). Returns the
+  // auth context object so handle-less test() calls can dispose of it on
+  // completion.
+  QObject *wireDigestAuth(QNetworkAccessManager *nam, PrintHostUploadHandle *handle) const;
   // connect (:516-563): GET api/v1/printer/status, the body err code
   // decides (0 -> rrf, 1 -> wrong password, 2 -> no resources); a transport
   // failure retries once for the DSF probe.
@@ -153,6 +155,12 @@ private:
                   const QStringList &commands, const QList<bool> &waitForOk,
                   const QList<int> &delayBeforeEntryMs,
                   const std::function<void(bool, const QString &)> &onDone) const;
+  void runConsoleBytes(const QString &consoleHost, const QString &port,
+                       const QVector<QByteArray> &payloads,
+                       const QList<bool> &waitForOk,
+                       const QList<bool> &appendNewline,
+                       const QList<int> &delayBeforeEntryMs,
+                       const std::function<void(bool, const QString &)> &onDone) const;
 };
 
 // ── ElegooLink ─────────────────────────────────────────────────────────────

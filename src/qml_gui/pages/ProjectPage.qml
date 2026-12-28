@@ -1,6 +1,7 @@
 import QtQuick
 pragma ComponentBehavior: Bound
 import QtQuick.Controls
+import QtQuick.Controls.impl as ControlsImpl
 import QtQuick.Layouts
 import QtQuick.Dialogs
 import OWzx
@@ -42,7 +43,7 @@ Item {
         // ProjectViewModel::refreshFileTree; empty until something loads.
         var arr = []
         var n = projectVm.fileTreeCount()
-        for (var i = 0; i < n; ++i)
+        for (let i = 0; i < n; ++i)
             arr.push({ name: projectVm.fileTreeName(i), isDir: projectVm.fileTreeIsDir(i), depth: projectVm.fileTreeDepth(i) })
         _fileTree = arr
     }
@@ -70,7 +71,7 @@ Item {
         id: importModelDlg
         objectName: "projectPageImportModelDialog"
         title: qsTr("导入模型")
-        nameFilters: [qsTr("模型 (*.stl *.3mf *.obj *.amf *.step *.stp)"), qsTr("所有文件 (*)")]
+        nameFilters: [qsTr("模型 (*.stl *.3mf *.obj *.glb *.amf *.step *.stp)"), qsTr("所有文件 (*)")]
         onAccepted: {
             if (root.editorVm)
                 root.editorVm.loadFile(Backend.urlToLocalPath(currentFile))
@@ -322,11 +323,21 @@ Item {
                 // project). Per-file size / triangle-count stats need a
                 // ProjectViewModel API that does not exist yet — the panel
                 // does not fake them (zero-fake-data contract).
-                CxEmptyState {
+                Column {
                     anchors.centerIn: parent
                     visible: root.projectVm.selectedFile === "" && !root._selectedTreeEntry
-                    glyph: "📋"
-                    title: qsTr("选择文件查看详情")
+                    spacing: Theme.spacingMD
+
+                    ControlsImpl.IconImage {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: Theme.fontSizeDisplayXL
+                        height: width
+                        source: "qrc:/qml/assets/icons/clipboard.svg"
+                        color: Theme.textDisabled
+                    }
+                    CxEmptyState {
+                        title: qsTr("选择文件查看详情")
+                    }
                 }
 
                 ColumnLayout {
@@ -346,7 +357,7 @@ Item {
                     }
 
                     Rectangle {
-                        Layout.fillWidth: true; height: 1; color: Theme.borderSubtle
+                        Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.borderSubtle
                     }
 
                     Repeater {
@@ -358,17 +369,18 @@ Item {
                             [qsTr("所属项目"), root.projectVm.currentProjectPath || qsTr("未保存")]
                         ] : []
                         delegate: RowLayout {
+                            id: detailRow
                             required property var modelData
                             Layout.fillWidth: true
                             spacing: Theme.spacingMD
                             Text {
-                                text: modelData[0]
+                                text: detailRow.modelData[0]
                                 color: Theme.textDisabled
                                 font.pixelSize: Theme.fontSizeSM
                                 Layout.preferredWidth: 80
                             }
                             Text {
-                                text: String(modelData[1])
+                                text: String(detailRow.modelData[1])
                                 color: Theme.textSecondary
                                 font.pixelSize: Theme.fontSizeSM
                                 elide: Text.ElideMiddle
@@ -451,7 +463,7 @@ Item {
         }
 
         Rectangle {
-            Layout.fillWidth: true; height: 28; clip: true; color: Theme.bgPanel; radius: Theme.radiusXL; border.width: 1; border.color: Theme.borderSubtle
+            Layout.fillWidth: true; Layout.preferredHeight: 28; clip: true; color: Theme.bgPanel; radius: Theme.radiusXL; border.width: 1; border.color: Theme.borderSubtle
             Text {
                 objectName: "projectBottomPathText"
                 anchors.verticalCenter: parent.verticalCenter

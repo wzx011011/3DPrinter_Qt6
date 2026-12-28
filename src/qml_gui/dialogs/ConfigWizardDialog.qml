@@ -357,6 +357,12 @@ CxDialog {
         }
     }
 
+    function parsePositiveDiameter(raw) {
+        const s = String(raw === undefined || raw === null ? "" : raw).trim().replace(",", ".")
+        const v = s.length > 0 ? Number(s) : NaN
+        return (isFinite(v) && v > 0) ? v : NaN
+    }
+
     function finishWizard() {
         if (!configVm || !browsing) return
         const printers = []
@@ -370,11 +376,13 @@ CxDialog {
         // ConfigWizard.cpp:1243-1260/1275-1292/1365-1392).
         if (!entryTier && customWanted) {
             root.creationError = ""
-            const nozzle = isNaN(parseFloat(nozzleDiameter)) ? 0.5 : parseFloat(nozzleDiameter)
+            const parsedNozzle = parsePositiveDiameter(nozzleDiameter)
+            const nozzle = isNaN(parsedNozzle) ? 0.5 : parsedNozzle
+            const parsedFilament = parsePositiveDiameter(filamentDiameter)
             const values = {
                 "gcode_flavor": gcodeFlavorValues[gcodeFlavorIndex] || "marlin",
                 "nozzle_diameter": nozzle,
-                "filament_diameter": isNaN(parseFloat(filamentDiameter)) ? 3.0 : parseFloat(filamentDiameter)
+                "filament_diameter": isNaN(parsedFilament) ? 3.0 : parsedFilament
             }
             // set_extrusion_width analog (ConfigWizard.cpp:1380-1392): each
             // width = dmr * nozzle / 0.4, written as an absolute value.
@@ -1074,14 +1082,19 @@ CxDialog {
                         leftPadding: 4
                         rightPadding: 4
                         text: root.nozzleDiameter
-                        // KILL_FOCUS validation: invalid input falls back to 0.5
-                        // (focus_event, ConfigWizard.cpp:1285-1305).
+                        // KILL_FOCUS validation: invalid or non-positive input
+                        // falls back to previous valid diameter (focus_event,
+                        // ConfigWizard.cpp:1285-1305).
                         onActiveFocusChanged: {
                             if (!activeFocus) {
-                                if (isNaN(parseFloat(text)))
+                                const v = root.parsePositiveDiameter(text)
+                                if (isNaN(v)) {
                                     text = root.nozzleDiameter
-                                else
-                                    root.nozzleDiameter = text
+                                } else {
+                                    const normalized = text.trim().replace(",", ".")
+                                    root.nozzleDiameter = normalized
+                                    text = normalized
+                                }
                             }
                         }
                     }
@@ -1125,13 +1138,17 @@ CxDialog {
                         leftPadding: 4
                         rightPadding: 4
                         text: root.filamentDiameter
-                        // Invalid input falls back to 3.0.
+                        // Invalid or non-positive input falls back to previous valid diameter.
                         onActiveFocusChanged: {
                             if (!activeFocus) {
-                                if (isNaN(parseFloat(text)))
+                                const v = root.parsePositiveDiameter(text)
+                                if (isNaN(v)) {
                                     text = root.filamentDiameter
-                                else
-                                    root.filamentDiameter = text
+                                } else {
+                                    const normalized = text.trim().replace(",", ".")
+                                    root.filamentDiameter = normalized
+                                    text = normalized
+                                }
                             }
                         }
                     }

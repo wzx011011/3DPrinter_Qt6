@@ -1274,12 +1274,7 @@ bool ProjectService::loadProjectGuarded(const QString &filePath, bool recovery,
               bedType = int(opt->getInt());
             if (auto *opt = plate->config.option("print_sequence"))
               printSeq = uiPrintSequenceIndexForUpstream(int(opt->getInt()));
-            // Phase 97 fix (THUMBRT-01): spiral_mode is coBool; getInt() throws on
-            // ConfigOptionBool (it does NOT override getInt). Read via the typed
-            // Bool accessor instead. (Mirrors the loadFile read at ~608 and the
-            // write-side fix at ~5159.)
-            if (auto *opt = plate->config.option<Slic3r::ConfigOptionBool>("spiral_mode"))
-              spiral = (opt->value ? 1 : 0);
+            spiral = int(OWzx::PartPlate::spiralModeFromConfig(plate->config));
           }
           result.pendingBedType.append(bedType);
           result.pendingPrintSeq.append(printSeq);
@@ -1576,78 +1571,7 @@ bool ProjectService::loadProjectGuarded(const QString &filePath, bool recovery,
               p->clearInstances();
               for (const auto &[oi, ii] : result.loadedMembers[pi])
                 p->addInstance(oi, ii);
-              // v3.0 Phase 18 (D-12): restore locked + bed-type/print-seq/spiral.
-              if (pi < receiver->pendingPlateLocked_.size()) p->setLocked(receiver->pendingPlateLocked_[pi]);
-              if (pi < receiver->pendingPlateBedType_.size()) {
-                p->setBedType(receiver->pendingPlateBedType_[pi]);
-                // v5.16 (PLATE-01) + BT-DEFAULT-01: this rebuilt plate starts
-                // with an empty config - sync the key so slicing consumes the
-                // bed type. Upstream set_bed_type(btDefault) ERASES the key
-                // (PartPlate.cpp:314-317): btDefault means "unset" and the
-                // slice falls back to the preset default (btPC). Writing the
-                // raw 0 made every restored project carry
-                // curr_bed_type=btDefault, which GCode::get_bed_temp_key
-                // cannot resolve ("" -> null-deref SIGSEGV at export).
-                const int restoredBedType = receiver->pendingPlateBedType_[pi];
-                if (restoredBedType == int(Slic3r::BedType::btDefault))
-                  p->config().erase("curr_bed_type");
-                else if (auto *opt = p->config().option("curr_bed_type", true))
-                  opt->setInt(restoredBedType);
-              }
-              if (pi < receiver->pendingPlatePrintSeq_.size()) {
-                const int printSequence = receiver->pendingPlatePrintSeq_[pi];
-                p->setPrintSequence(printSequence);
-                syncPlatePrintSequenceConfig(p->config(), printSequence);
-              }
-              if (pi < receiver->pendingPlateSpiral_.size()) {
-                p->setSpiralMode(receiver->pendingPlateSpiral_[pi]);
-                // v5.16 (PLATE-02): mirror the spiral field into config
-                // (typed Bool accessor — setInt throws on coBool).
-                if (auto *opt = p->config().option<Slic3r::ConfigOptionBool>("spiral_mode", true))
-                  opt->value = (receiver->pendingPlateSpiral_[pi] != 0);
-              }
-              // v5.16 (PLATE-03): restore filament print sequences (field +
-              // config; upstream reconstructs other-layers by splitting the
-              // flattened ints into N equal per-range orders).
-              if (pi < receiver->pendingPlateFirstLayerSeq_.size()) {
-                const QList<int> &firstSeq = receiver->pendingPlateFirstLayerSeq_[pi];
-                p->setFirstLayerSeqChoice(firstSeq.isEmpty() ? 0 : 1);
-                p->setFirstLayerSeqOrder(std::vector<int>(firstSeq.begin(), firstSeq.end()));
-                if (firstSeq.isEmpty()) {
-                  p->config().erase("first_layer_print_sequence");
-                } else if (auto *opt = p->config().option<Slic3r::ConfigOptionInts>("first_layer_print_sequence", true)) {
-                  const auto &o = p->firstLayerSeqOrder();
-                  opt->values.assign(o.begin(), o.end());
-                }
-              }
-              if (pi < receiver->pendingPlateOtherLayersSeq_.size()) {
-                const QList<int> &otherSeq = receiver->pendingPlateOtherLayersSeq_[pi];
-                const int nums = (pi < receiver->pendingPlateOtherLayersSeqNums_.size())
-                                     ? receiver->pendingPlateOtherLayersSeqNums_[pi] : 0;
-                if (otherSeq.isEmpty() || nums <= 0) {
-                  p->setOtherLayersSeqChoice(0);
-                  p->setOtherLayersSeqEntries({});
-                  p->config().erase("other_layers_print_sequence");
-                  p->config().erase("other_layers_print_sequence_nums");
-                } else {
-                  p->setOtherLayersSeqChoice(1);
-                  std::vector<OWzx::LayerSeqEntry> entries;
-                  const int perEntry = qMax(1, int(otherSeq.size()) / nums);
-                  for (int e = 0; e < nums; ++e) {
-                    OWzx::LayerSeqEntry entry;
-                    entry.beginLayer = 2;
-                    entry.endLayer = 100;
-                    for (int k = 0; k < perEntry; ++k) {
-                      const int idx = e * perEntry + k;
-                      if (idx < otherSeq.size())
-                        entry.extruderOrder.push_back(otherSeq[idx]);
-                    }
-                    entries.push_back(std::move(entry));
-                  }
-                  p->setOtherLayersSeqEntries(std::move(entries));
-                  syncPlateOtherLayersSeqConfig(p);
-                }
-              }
+              receiver->restorePlateOptions(*p, pi);
               // v3.2 Phase 31 (FMAP-02): restore filament maps + mode (Manual).
               if (pi < receiver->pendingPlateFilamentMaps_.size()) {
                 const QList<int> &fm = receiver->pendingPlateFilamentMaps_[pi];
@@ -1875,15 +1799,7 @@ bool ProjectService::loadProjectGuarded(const QString &filePath, bool recovery,
       else if (auto *opt = cfg.option("curr_bed_type", true))
         opt->setInt(pp->bedType());
       syncPlatePrintSequenceConfig(cfg, pp->printSequence());
-      if (auto *opt = cfg.option<Slic3r::ConfigOptionBool>("spiral_mode", true))
-        opt->value = (pp->spiralMode() != 0);
-      if (pp->firstLayerSeqChoice() == 0) {
-        cfg.erase("first_layer_print_sequence");
-      } else if (auto *opt = cfg.option<Slic3r::ConfigOptionInts>("first_layer_print_sequence", true)) {
-        const auto &o = pp->firstLayerSeqOrder();
-        opt->values.assign(o.begin(), o.end());
-      }
-      syncPlateOtherLayersSeqConfig(pp);
+      writePlateLayerSequences(cfg, *pp);
     }
     pp->clearInstances();
 

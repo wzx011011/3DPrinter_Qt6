@@ -21,10 +21,12 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
+#include <QNetworkProxy>
 #include <QSignalSpy>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QUrl>
 #include <QtTest>
 
 #include <libslic3r/PrintConfig.hpp>
@@ -147,6 +149,7 @@ private slots:
   void octoprintTestReportsHttpErrorWithBody();
   void octoprintUploadMultipartFieldsAuthAndPreTest();
   void octoprintUploadProgressAndCancel();
+  void loopbackStubDisconnectsPendingRequestOnDestruction();
   void repetierGetPrintersRosterAndErrors();
   void repetierUploadFormFields();
   void obicoGetPrintersRosterAndBearerAuth();
@@ -169,6 +172,11 @@ private slots:
   void elegooLinkOctoCcAndCc2Paths();
   void simplyPrintTokenInfoAndTempUpload();
   void threeDPrinterOsCheckSessionUploadAndQuickPrint();
+  // Batch 1 F1B regressions: Flashforge raw bytes, queue sync-fail safety,
+  // and Digest auth isolation across hosts on a shared NAM.
+  void flashforgeSerialPreservesRawBytesOver12KB();
+  void uploadQueueSyncFailureQueuesNextAndCancelsSafely();
+  void digestAuthDoesNotLeakAcrossHostsOnSharedNam();
 };
 
 // ── Batch-C loopback stub helpers (local to this TU so the shared
@@ -980,6 +988,7 @@ void PrintHostServiceTests::octoprintUploadProgressAndCancel()
   bool finished = false;
   bool errored = false;
   bool cancelled = false;
+  int cancelledCallbacks = 0;
   auto progressCb = [&](int percent) {
     lastPercent = percent;
     if (percent >= 1 && !cancelled) {
@@ -1002,14 +1011,39 @@ void PrintHostServiceTests::octoprintUploadProgressAndCancel()
                                loop.quit();
                              },
                              [&] {
+                               ++cancelledCallbacks;
                                loop.quit();
                              }});
   loop.exec();
   QVERIFY2(cancelled, "the upload must have reached progress before the cancel");
   QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
   QVERIFY(handle.isNull());
+  QCOMPARE(cancelledCallbacks, 1);
   QVERIFY2(!finished, "a cancelled upload must never report finished");
   QVERIFY2(!errored, "a cancelled upload must never report an error");
+}
+
+void PrintHostServiceTests::loopbackStubDisconnectsPendingRequestOnDestruction()
+{
+  QTcpSocket peer;
+  peer.setProxy(QNetworkProxy(QNetworkProxy::NoProxy));
+  {
+    StubHttpServer stub;
+    QVERIFY(stub.start());
+    stub.silentPaths.push_back(QStringLiteral("/pending"));
+    const auto port = quint16(QUrl(stub.baseUrl()).port());
+    peer.connectToHost(QHostAddress::LocalHost, port);
+    QTRY_COMPARE_WITH_TIMEOUT(peer.state(), QAbstractSocket::ConnectedState, 5000);
+
+    const QByteArray request = "POST /pending HTTP/1.1\r\n"
+                               "Host: localhost\r\nContent-Length: 4\r\n\r\ndata";
+    QCOMPARE(peer.write(request), qint64(request.size()));
+    QTRY_COMPARE_WITH_TIMEOUT(stub.requestPaths, QStringList{QStringLiteral("/pending")}, 5000);
+    QCOMPARE(stub.requestBodies, QList<QByteArray>{QByteArray("data")});
+    QVERIFY(!stub.respondedToUpload);
+    QCOMPARE(peer.state(), QAbstractSocket::ConnectedState);
+  } // The server still owns the connected socket when it is destroyed.
+  QTRY_COMPARE_WITH_TIMEOUT(peer.state(), QAbstractSocket::UnconnectedState, 5000);
 }
 
 void PrintHostServiceTests::repetierGetPrintersRosterAndErrors()
@@ -1042,6 +1076,7 @@ void PrintHostServiceTests::repetierGetPrintersRosterAndErrors()
     QCOMPARE(roster, (QStringList{QStringLiteral("prusa-i3"), QStringLiteral("voron")}));
     // X-Api-Key auth (Repetier.cpp:187).
     const int idx = stub.requestPaths.indexOf(QStringLiteral("/printer/list"));
+    QVERIFY(idx >= 0);
     QVERIFY2(stub.requestHeads.at(idx).contains("X-Api-Key: r-key"),
              "the roster GET carries the api key");
   }
@@ -1286,6 +1321,7 @@ void PrintHostServiceTests::obicoGetPrintersRosterAndBearerAuth()
   QCOMPARE(roster, (QStringList{QStringLiteral("Alpha [7]")}));
   // Bearer auth (Obico.cpp:54).
   const int idx = stub.requestPaths.indexOf(QStringLiteral("/api/v1/printers/"));
+  QVERIFY(idx >= 0);
   QVERIFY2(stub.requestHeads.at(idx).contains("Authorization: Bearer o-key"),
            "the roster GET carries the bearer token");
   // The body error field propagates verbatim (:137-139).
@@ -1589,6 +1625,7 @@ void PrintHostServiceTests::moonrakerTestUploadAndJsonStartPrint()
     QVERIFY(outcome.ok);
     QCOMPARE(outcome.message, QStringLiteral("Connection to Moonraker is working correctly."));
     const int idx = stub.requestPaths.indexOf(QStringLiteral("/server/info"));
+    QVERIFY(idx >= 0);
     QVERIFY2(stub.requestHeads.at(idx).contains("X-Api-Key: mk-key"),
              "the probe carries the optional api key");
   }
@@ -1738,6 +1775,7 @@ void PrintHostServiceTests::moonrakerTestUploadAndJsonStartPrint()
     QVERIFY2(finished, qPrintable(errorText));
     const int uploadIdx =
         stub.requestPaths.indexOf(QStringLiteral("/server/files/upload"));
+    QVERIFY(uploadIdx >= 0);
     QCOMPARE(multiPartFieldValue(stub.requestBodies.at(uploadIdx), "print"),
              QByteArray("false"));
     QCOMPARE(stub.requestPaths.count(QStringLiteral("/printer/print/start")), 0);
@@ -1811,6 +1849,7 @@ void PrintHostServiceTests::prusaLinkPostPutAndAuthModes()
     QVERIFY2(outcome.ok, qPrintable(outcome.message));
     QCOMPARE(outcome.message, QStringLiteral("Connection to PrusaLink is working correctly."));
     const int versionIdx = stub.requestPaths.indexOf(QStringLiteral("/api/version"));
+    QVERIFY(versionIdx >= 0);
     QVERIFY2(stub.requestHeads.at(versionIdx).contains("X-Api-Key: pl-key"),
              "the probe carries the api key");
 
@@ -1839,6 +1878,7 @@ void PrintHostServiceTests::prusaLinkPostPutAndAuthModes()
     QVERIFY2(finished, qPrintable(errorText));
     const int uploadIdx =
         stub.requestPaths.indexOf(QStringLiteral("/api/files/local"));
+    QVERIFY(uploadIdx >= 0);
     QVERIFY2(stub.requestHeads.at(uploadIdx).contains("X-Api-Key: pl-key"),
              "the POST carries the api key");
     const QByteArray body = stub.requestBodies.at(uploadIdx);
@@ -2045,6 +2085,7 @@ void PrintHostServiceTests::prusaConnectToPrintToQueueFields()
   loop2.exec();
   QVERIFY2(finished, qPrintable(errorText));
   int uploadIdx = stub.requestPaths.indexOf(QStringLiteral("/api/files/local"));
+  QVERIFY(uploadIdx >= 0);
   QByteArray body = stub.requestBodies.at(uploadIdx);
   QCOMPARE(multiPartFieldValue(body, "to_print"), QByteArray("True"));
   QVERIFY(multiPartFieldValue(body, "to_queue").isEmpty());
@@ -2081,6 +2122,7 @@ void PrintHostServiceTests::prusaConnectToPrintToQueueFields()
   loop3.exec();
   QVERIFY2(finished, qPrintable(errorText));
   uploadIdx = stub.requestPaths.indexOf(QStringLiteral("/api/files/local"));
+  QVERIFY(uploadIdx >= 0);
   body = stub.requestBodies.at(uploadIdx);
   QCOMPARE(multiPartFieldValue(body, "to_queue"), QByteArray("True"));
   QVERIFY(multiPartFieldValue(body, "to_print").isEmpty());
@@ -2146,6 +2188,7 @@ void PrintHostServiceTests::duetRrfDsfAndSimulationFlows()
     }
     QVERIFY2(uploadIdx >= 0, "the RRF upload must hit rr_upload");
     QVERIFY2(gcodeIdx > uploadIdx, "the M32 start must follow the upload");
+    QVERIFY(stub.requestHeads.at(uploadIdx).toLower().contains("content-type: application/x-www-form-urlencoded"));
     QVERIFY2(stub.requestBodies.at(uploadIdx) == QByteArray("DUET-RRF-BODY"),
              "the rr_upload body is the raw file content (:76)");
     // The M32 gcode query names the target path (:246-250).
@@ -2411,6 +2454,7 @@ void PrintHostServiceTests::astroBoxTestAndUploadMultipart()
   loop2.exec();
   QVERIFY2(finished, qPrintable(errorText));
   const int idx = stub.requestPaths.indexOf(QStringLiteral("/api/files/local"));
+  QVERIFY(idx >= 0);
   QVERIFY2(stub.requestHeads.at(idx).contains("X-Api-Key: ab-key"),
            "the upload carries the X-Api-Key (:154-161)");
   const QByteArray body = stub.requestBodies.at(idx);
@@ -2477,6 +2521,7 @@ void PrintHostServiceTests::crealityPrintProbeUploadAndWebsocketStart()
     QVERIFY2(outcome.ok, qPrintable(outcome.message));
     QCOMPARE(outcome.message, QStringLiteral("Connected to CrealityPrint successfully!"));
     const int infoIdx = stub.requestPaths.indexOf(QStringLiteral("/info"));
+    QVERIFY(infoIdx >= 0);
     QVERIFY2(stub.requestHeads.at(infoIdx).contains("Authorization: Bearer cp-key"),
              "the probe carries the Bearer token (:81-87)");
 
@@ -2584,6 +2629,7 @@ void PrintHostServiceTests::crealityPrintProbeUploadAndWebsocketStart()
     loop.exec();
     QVERIFY2(finished, qPrintable(errorText));
     const int uploadIdx = stub.requestPaths.indexOf(QStringLiteral("/upload/job.gco"));
+    QVERIFY(uploadIdx >= 0);
     QCOMPARE(multiPartFieldValue(stub.requestBodies.at(uploadIdx), "path"),
              QByteArray("")); // the parent of a bare filename is empty
     // The printer answers with an EMPTY list: the re-ask loop (:404-435)
@@ -2837,9 +2883,11 @@ void PrintHostServiceTests::esp3dUploadAndCommandStart()
            "the upload sets keep-alive (:66)");
   QVERIFY2(!stub.requestHeads.at(uploadIdx).contains("X-Api-Key"),
            "ESP3D sends no auth headers");
-  QVERIFY2(multiPartFieldValue(stub.requestBodies.at(uploadIdx), "file")
+  QVERIFY2(multiPartPartBody(stub.requestBodies.at(uploadIdx), "file")
                == QByteArray("ESP3D-BODY"),
            "the upload body is the file content");
+  QCOMPARE(multiPartFieldValue(stub.requestBodies.at(uploadIdx), "file"),
+           QByteArray("<file>"));
 
   // A plain upload (no action) sends no M23/M24 (:70-76).
   stub.requestPaths.clear();
@@ -3472,21 +3520,19 @@ void PrintHostServiceTests::flashforgeLocalApiAndSerialConsole()
                           [] {}});
     loop.exec();
     QVERIFY2(finished, qPrintable(errorText));
-    // 4 connect commands + M28 + chunk + M29 + M23. Wire parity (upstream
-    // Flashforge.cpp:415/:463 + TCPConsole transmit_newline): the connect
-    // texts and ~M29 carry their own "\r\n" and the console appends "\n", so
-    // each yields one real line plus one empty echo line; ~M28 and ~M23 are
-    // bare upstream (no CRLF), and the raw chunk rides one line.
-    QTRY_COMPARE_WITH_TIMEOUT(console.commands.size(), 13, 8000);
+    // 4 connect commands + M28 + raw data chunk (no trailing newline injected)
+    // followed immediately by ~M29 + M23. Connect texts and ~M29 carry their
+    // own "\r\n" and the console appends "\n", so FF-DATA concatenates directly
+    // before ~M29 on the wire.
+    QTRY_COMPARE_WITH_TIMEOUT(console.commands.size(), 12, 8000);
     QStringList stripped;
     for (const QString &command : console.commands)
       if (!command.trimmed().isEmpty())
         stripped.push_back(command.trimmed());
-    QCOMPARE(stripped.size(), 8);
-    QCOMPARE(stripped.at(4), QStringLiteral("~M28 7 0:/user/ffs.gcode"));
-    QCOMPARE(stripped.at(5), QStringLiteral("FF-DATA"));
-    QCOMPARE(stripped.at(6), QStringLiteral("~M29"));
-    QCOMPARE(stripped.at(7), QStringLiteral("~M23 0:/user/ffs.gcode"));
+    QCOMPARE(stripped.size(), 7);
+    QCOMPARE(stripped.mid(4), QStringList({QStringLiteral("~M28 7 0:/user/ffs.gcode"),
+                                           QStringLiteral("FF-DATA~M29"),
+                                           QStringLiteral("~M23 0:/user/ffs.gcode")}));
 
     // PostActionNone: no M23 follows the save (:499-500).
     auto nonEmptyCount = [&console]() {
@@ -3518,14 +3564,12 @@ void PrintHostServiceTests::flashforgeLocalApiAndSerialConsole()
                                [] {}});
     loop2.exec();
     QVERIFY2(finished2, qPrintable(errorText2));
-    QTRY_COMPARE_WITH_TIMEOUT(nonEmptyCount(), countBefore + 7, 8000);
-    // ~M29 carries its own "\r\n" so an empty echo line trails it on the
-    // raw record; the save command itself is the last non-empty entry.
+    QTRY_COMPARE_WITH_TIMEOUT(nonEmptyCount(), countBefore + 6, 8000);
     QString lastNonEmpty;
     for (const QString &command : console.commands)
       if (!command.trimmed().isEmpty())
         lastNonEmpty = command.trimmed();
-    QCOMPARE(lastNonEmpty, QStringLiteral("~M29"));
+    QCOMPARE(lastNonEmpty, QStringLiteral("FF-DATA~M29"));
   }
 }
 
@@ -4063,6 +4107,259 @@ void PrintHostServiceTests::threeDPrinterOsCheckSessionUploadAndQuickPrint()
   loop2.exec();
   QVERIFY(!finished2);
   QCOMPARE(errorText2, QStringLiteral("quota"));
+}
+
+void PrintHostServiceTests::flashforgeSerialPreservesRawBytesOver12KB()
+{
+  // Raw byte-recording TCP peer for Flashforge serial upload: replies "ok\n"
+  // to command lines (~M601/~M115/~M650/~M119/~M28/~M29) and captures the
+  // exact raw bytes transmitted between ~M28 and ~M29.
+  QTcpServer server;
+  QVERIFY(server.listen(QHostAddress::LocalHost));
+  QByteArray uploadConnectionBytes;
+  int connectionIndex = 0;
+  QObject::connect(&server, &QTcpServer::newConnection, &server, [&]() {
+    QTcpSocket *socket = server.nextPendingConnection();
+    const int connId = ++connectionIndex;
+    QObject::connect(socket, &QTcpSocket::readyRead, socket,
+                     [socket, connId, &uploadConnectionBytes,
+                      inData = false, m28Expected = 0, receivedData = 0,
+                      lineBuf = QByteArray{}]() mutable {
+                       const QByteArray chunk = socket->readAll();
+                       if (connId == 2)
+                         uploadConnectionBytes += chunk;
+                       lineBuf += chunk;
+                       while (!lineBuf.isEmpty()) {
+                         if (inData) {
+                           const int need = m28Expected - receivedData;
+                           const int take = qMin(need, int(lineBuf.size()));
+                           receivedData += take;
+                           lineBuf.remove(0, take);
+                           if (receivedData >= m28Expected)
+                             inData = false;
+                           continue;
+                         }
+                         const int nl = lineBuf.indexOf('\n');
+                         if (nl < 0)
+                           break;
+                         const QByteArray line = lineBuf.left(nl).trimmed();
+                         lineBuf.remove(0, nl + 1);
+                         if (line.startsWith("~M28 ")) {
+                           const QList<QByteArray> parts = line.split(' ');
+                           if (parts.size() >= 2) {
+                             m28Expected = parts.at(1).toInt();
+                             receivedData = 0;
+                             inData = (m28Expected > 0);
+                           }
+                         }
+                         if (!line.isEmpty())
+                           socket->write("ok\n");
+                       }
+                     });
+    QObject::connect(socket, &QTcpSocket::disconnected, socket, &QTcpSocket::deleteLater);
+  });
+
+  // Build >12KB G-code containing multi-byte UTF-8 comments spanning multiple
+  // 4096-byte chunks.
+  QByteArray expectedGcode;
+  const QByteArray utf8Line = QByteArray("; UTF-8 comment ")
+      + QString::fromUtf8("切片测试模型-中文注释").toUtf8()
+      + QByteArray(" G1 X123.456 Y78.901 E0.12345\n");
+  while (expectedGcode.size() < 13500)
+    expectedGcode += utf8Line;
+  QVERIFY(expectedGcode.size() > 12288);
+
+  QTemporaryDir tempDir;
+  QVERIFY(tempDir.isValid());
+  const QString source = tempDir.filePath(QStringLiteral("utf8_large.gcode"));
+  {
+    QFile f(source);
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    QCOMPARE(f.write(expectedGcode), qint64(expectedGcode.size()));
+  }
+
+  QNetworkAccessManager nam;
+  OWzx::PrintHostConfig config;
+  config.url = QStringLiteral("127.0.0.1");
+  TestFlashforgeHostClient client(config);
+  client.consolePortValue = QString::number(server.serverPort());
+
+  OWzx::PrintHostUploadRequest req;
+  req.sourcePath = source;
+  req.uploadPath = QStringLiteral("utf8_large.gcode");
+  req.postAction = PostActionNone;
+
+  QEventLoop loop;
+  bool finished = false;
+  QString errorText;
+  QTimer::singleShot(15000, &loop, &QEventLoop::quit);
+  client.upload(&nam, req,
+                PrintHostUploadCallbacks{
+                    [](int) {},
+                    [&] {
+                      finished = true;
+                      loop.quit();
+                    },
+                    [&](const QString &e) {
+                      errorText = e;
+                      loop.quit();
+                    },
+                    [] {}});
+  loop.exec();
+  QVERIFY2(finished, qPrintable(errorText));
+
+  const QByteArray expectedHeader =
+      QByteArray("~M28 ") + QByteArray::number(expectedGcode.size())
+      + QByteArray(" 0:/user/utf8_large.gcode\n");
+  const QByteArray expectedTrailer = QByteArray("~M29\r\n\n");
+  QVERIFY2(uploadConnectionBytes.startsWith(expectedHeader),
+           uploadConnectionBytes.left(80).constData());
+  QVERIFY2(uploadConnectionBytes.endsWith(expectedTrailer),
+           uploadConnectionBytes.right(40).constData());
+  const QByteArray actualPayload = uploadConnectionBytes.mid(
+      expectedHeader.size(),
+      uploadConnectionBytes.size() - expectedHeader.size() - expectedTrailer.size());
+  QCOMPARE(actualPayload.size(), expectedGcode.size());
+  QCOMPARE(actualPayload, expectedGcode);
+}
+
+void PrintHostServiceTests::uploadQueueSyncFailureQueuesNextAndCancelsSafely()
+{
+  StubHttpServer stub;
+  QVERIFY(stub.start());
+  stub.routes.insert(QStringLiteral("GET /api/version"),
+                     StubHttpServer::Response{200,
+                                              QByteArray("{\"api\":\"0.1\",\"text\":\"OctoPrint 1.9\"}")});
+  stub.silentPaths.push_back(QStringLiteral("/api/files/local"));
+
+  QTemporaryDir tempDir;
+  QVERIFY(tempDir.isValid());
+  const QString source = tempDir.filePath(QStringLiteral("queued.gcode"));
+  {
+    QFile f(source);
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write("G1 X10\n");
+  }
+
+  QNetworkAccessManager nam;
+  PrintHostUploadQueue queue;
+  queue.setNetworkAccessManager(&nam);
+  QSignalSpy failedSpy(&queue, &PrintHostUploadQueue::jobFailed);
+  QSignalSpy cancelledSpy(&queue, &PrintHostUploadQueue::jobCancelled);
+
+  // Case A: standalone sync failure leaves queue idle with no dangling handle.
+  PrintHostJob syncFailJob;
+  syncFailJob.hostType = PrintHostType::SimplyPrint;
+  syncFailJob.config.apiKey = QString();
+  syncFailJob.upload.sourcePath = source;
+  syncFailJob.upload.uploadPath = QStringLiteral("job1.gcode");
+
+  const int job1 = queue.enqueue(syncFailJob);
+  QCOMPARE(failedSpy.count(), 1);
+  QCOMPARE(failedSpy.first().first().toInt(), job1);
+  QVERIFY(!queue.hasActiveJobs());
+
+  // Case B: jobA (slow) is active while jobB (sync-fail) and jobC (slow) are
+  // queued behind it. Cancelling jobA triggers startNext() -> jobB fails
+  // synchronously inside upload() -> recursive startNext() starts jobC ->
+  // jobB's upload() returns and must NOT overwrite jobC's active handle.
+  PrintHostJob slowJob;
+  slowJob.hostType = PrintHostType::OctoPrint;
+  slowJob.config.url = stub.baseUrl();
+  slowJob.config.apiKey = QStringLiteral("key");
+  slowJob.upload.sourcePath = source;
+  slowJob.upload.uploadPath = QStringLiteral("jobA.gcode");
+
+  PrintHostJob slowJobC = slowJob;
+  slowJobC.upload.uploadPath = QStringLiteral("jobC.gcode");
+
+  const int jobA = queue.enqueue(slowJob);
+  const int jobB = queue.enqueue(syncFailJob);
+  const int jobC = queue.enqueue(slowJobC);
+
+  QTRY_VERIFY_WITH_TIMEOUT(stub.requestPaths.count(QStringLiteral("/api/files/local")) >= 1, 5000);
+  queue.cancel(jobA);
+  QTRY_COMPARE_WITH_TIMEOUT(cancelledSpy.count(), 1, 5000);
+  QCOMPARE(cancelledSpy.first().first().toInt(), jobA);
+  QTRY_COMPARE_WITH_TIMEOUT(failedSpy.count(), 2, 5000);
+  QCOMPARE(failedSpy.at(1).first().toInt(), jobB);
+
+  // jobC must now be active and genuinely cancellable through m_activeHandle.
+  QTRY_VERIFY_WITH_TIMEOUT(stub.requestPaths.count(QStringLiteral("/api/files/local")) >= 2, 5000);
+  queue.cancel(jobC);
+  QTRY_COMPARE_WITH_TIMEOUT(cancelledSpy.count(), 2, 5000);
+  QCOMPARE(cancelledSpy.at(1).first().toInt(), jobC);
+  QVERIFY(!queue.hasActiveJobs());
+  stub.close();
+}
+
+void PrintHostServiceTests::digestAuthDoesNotLeakAcrossHostsOnSharedNam()
+{
+  // Host A: PrusaLink with Digest auth enabled.
+  PrefixHttpServer hostA;
+  hostA.digestAuth = true;
+  hostA.routes.insert(QStringLiteral("GET /api/version"),
+                      {200, QByteArray("{\"api\":\"0.1\",\"text\":\"PrusaLink 0.7\"}")});
+  QVERIFY(hostA.start());
+
+  // Host B: Unrelated host returning 401 Digest challenge; records any
+  // Authorization header received.
+  QTcpServer hostB;
+  QVERIFY(hostB.listen(QHostAddress::LocalHost));
+  QList<QByteArray> hostBHeads;
+  QObject::connect(&hostB, &QTcpServer::newConnection, &hostB, [&]() {
+    QTcpSocket *socket = hostB.nextPendingConnection();
+    QObject::connect(socket, &QTcpSocket::readyRead, socket,
+                     [socket, &hostBHeads, buf = QByteArray{}]() mutable {
+                       buf += socket->readAll();
+                       const int end = buf.indexOf("\r\n\r\n");
+                       if (end < 0)
+                         return;
+                       hostBHeads.push_back(buf.left(end + 4));
+                       buf.clear();
+                       socket->write(
+                           "HTTP/1.1 401 Unauthorized\r\n"
+                           "WWW-Authenticate: Digest realm=\"other-host\", qop=\"auth\", "
+                           "nonce=\"deadbeef\", opaque=\"cafebabe\"\r\n"
+                           "Content-Length: 0\r\n"
+                           "Connection: close\r\n\r\n");
+                       socket->disconnectFromHost();
+                     });
+    QObject::connect(socket, &QTcpSocket::disconnected, socket, &QTcpSocket::deleteLater);
+  });
+
+  QNetworkAccessManager sharedNam;
+  OWzx::PrintHostConfig config;
+  config.url = hostA.baseUrl();
+  config.user = QStringLiteral("maker");
+  config.password = QStringLiteral("top-secret-pw");
+  PrusaLinkHostClient client(config);
+
+  QEventLoop testLoop;
+  PrintHostTestOutcome outcome;
+  QTimer::singleShot(5000, &testLoop, &QEventLoop::quit);
+  client.test(&sharedNam, [&](const PrintHostTestOutcome &o) {
+    outcome = o;
+    testLoop.quit();
+  });
+  testLoop.exec();
+  QVERIFY2(outcome.ok, qPrintable(outcome.message));
+  QCoreApplication::processEvents();
+
+  // Now send a plain GET on the SAME shared NAM to Host B.
+  QNetworkRequest reqB(QUrl(QStringLiteral("http://127.0.0.1:%1/probe").arg(hostB.serverPort())));
+  QNetworkReply *replyB = sharedNam.get(reqB);
+  QEventLoop loopB;
+  QTimer::singleShot(5000, &loopB, &QEventLoop::quit);
+  QObject::connect(replyB, &QNetworkReply::finished, &loopB, &QEventLoop::quit);
+  loopB.exec();
+  replyB->deleteLater();
+
+  QVERIFY(!hostBHeads.isEmpty());
+  for (const QByteArray &head : hostBHeads) {
+    QVERIFY2(!head.toLower().contains("authorization:"),
+             "Host A digest credentials must not leak to Host B on shared NAM");
+  }
 }
 
 QTEST_MAIN(PrintHostServiceTests)

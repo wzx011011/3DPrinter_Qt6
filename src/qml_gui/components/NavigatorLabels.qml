@@ -61,7 +61,7 @@ Item {
         anchors.bottomMargin: 20 + (root.viewport ? root.viewport.navigatorBottomOffset : 0)
         width: 30
         height: 61
-        radius: 15
+        radius: width / 2
         color: Theme.isDark ? Theme.tipGlassBg : Theme.bgPanel
         border.width: 1
         border.color: Theme.isDark ? Theme.tipGlassBorder : Theme.borderSubtle
@@ -78,7 +78,7 @@ Item {
                 Rectangle {
                     anchors.fill: parent
                     anchors.margins: 2
-                    radius: 13
+                    radius: width / 2
                     color: navViewMenuMouse.pressed ? Theme.bgPressed
                          : navViewMenuMouse.containsMouse ? Theme.bgHover
                          : "transparent"
@@ -142,7 +142,7 @@ Item {
                 Rectangle {
                     anchors.fill: parent
                     anchors.margins: 2
-                    radius: 13
+                    radius: width / 2
                     color: navFitMouse.pressed ? Theme.bgPressed
                          : navFitMouse.containsMouse ? Theme.bgHover
                          : "transparent"

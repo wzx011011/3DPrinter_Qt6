@@ -78,8 +78,11 @@ private:
     int m_videoStreamIdx = -1;
     int m_width = 0;
     int m_height = 0;
+    int m_swsWidth = 0;
+    int m_swsHeight = 0;
+    int m_swsPixFmt = -1;
 
-    // FFmpeg 上下文（线程内使用）
+    // FFmpeg contexts (worker thread only)
     AVFormatContext *m_fmtCtx = nullptr;
     AVCodecContext *m_decCtx = nullptr;
     AVFrame *m_frame = nullptr;
@@ -87,6 +90,7 @@ private:
     SwsContext *m_swsCtx = nullptr;
     uint8_t *m_rgbBuffer = nullptr;
 
+    bool ensureScaler(int width, int height, int pixFmt);
     bool openStream();
     void closeStream();
     bool decodeFrame();

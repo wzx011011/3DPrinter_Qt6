@@ -76,6 +76,5 @@ private:
   void dispatch(const HttpResponse &response, const Callback &callback);
 
   QNetworkAccessManager *manager_ = nullptr;
-  bool ownsManager_ = false;
   int transferTimeoutMs_ = 15000;
 };

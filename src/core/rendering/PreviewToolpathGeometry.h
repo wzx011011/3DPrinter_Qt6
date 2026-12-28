@@ -6,6 +6,7 @@
 
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 #include "core/rendering/SceneRenderStore.h"
@@ -170,6 +171,9 @@ struct PreviewLayerRange
   int layer = 0;
   std::uint32_t firstInstance = 0;
   std::uint32_t instanceCount = 0;
+  // For instance i within this run, move >= moveBase + i. A negative
+  // value disables prefix culling for legacy or non-monotonic input.
+  int moveBase = -1;
 };
 
 // Byte arrays own the exact QRhi upload payload. The worker also builds
@@ -193,8 +197,7 @@ struct PreviewInstanceDrawRange
 
 // Build the layer -> contiguous-instance-runs table from the per-instance
 // layer values. Runs are maximal same-layer instance spans; unsorted input
-// is tolerated (runs are emitted in first-appearance order and the query
-// sorts by layer). Multi-plate packages carry one plate's layers per table.
+// is tolerated. Runs remain in instance order, including interleaved layers.
 std::vector<PreviewLayerRange> buildPreviewLayerRanges(
     const std::uint32_t *layers, std::size_t count);
 std::vector<PreviewLayerRange> buildPreviewLayerRanges(
@@ -206,14 +209,12 @@ std::vector<PreviewLayerRange> buildPreviewLayerRanges(
 std::vector<PreviewLayerRange> buildPreviewLayerRanges(
     const std::vector<GpuPreviewMarkerInstance> &instances);
 
-// Resolve [layerLow, layerHigh] into instanced draw ranges: runs whose layer
-// falls in the (inclusive) window are sorted by layer and MERGED whenever
-// they are memory-contiguous, so the monotonic case (segments emitted in
-// layer order) yields one exact [firstInstance, instanceCount] sub-range and
-// fragmented cases yield a handful of exact ranges. Empty when no instance
-// matches (or either bound is empty).
+// Merge contiguous runs in the inclusive layer window, in upload order.
+// Where available, moveBase conservatively excludes instances at or beyond
+// moveEnd. The shader still tests the exact move for sparse or repeated IDs.
 std::vector<PreviewInstanceDrawRange> queryPreviewInstanceDrawRanges(
-    const std::vector<PreviewLayerRange> &table, int layerLow, int layerHigh);
+    const std::vector<PreviewLayerRange> &table, int layerLow, int layerHigh,
+    int moveEnd = std::numeric_limits<int>::max());
 
 // ── PreviewBlock UBO packing ──
 inline constexpr std::uint32_t kPreviewUboBytes =

@@ -20,6 +20,7 @@ const char kSettingsGroup[] = "Devices/Lan";
 const char kSettingsLastIp[] = "Devices/LanLastIp";
 constexpr int kMoonrakerDefaultPort = 7125;
 constexpr int kMoonrakerPollMs = 3000;
+constexpr int kMoonrakerControlTimeoutMs = 5000;
 constexpr int kLegacyWsPort = 9999;
 } // namespace
 
@@ -28,7 +29,6 @@ constexpr int kLegacyWsPort = 9999;
 MoonrakerDeviceService::MoonrakerDeviceService(QObject *parent)
     : IDeviceDataPlane(parent),
       mdns_(new MdnsDiscovery(this)),
-      probe_(new LanDeviceProbe(this)),
       manager_(new QNetworkAccessManager(this)),
       moonrakerPoller_(new QTimer(this))
 {
@@ -43,6 +43,7 @@ MoonrakerDeviceService::MoonrakerDeviceService(QObject *parent)
     connect(mdns_, &MdnsDiscovery::scanningChanged, this, [this]() {
         if (scanning_ != mdns_->scanning()) {
             scanning_ = mdns_->scanning();
+            emit scanningChanged();
             emit devicesChanged();
         }
     });
@@ -546,9 +547,26 @@ void MoonrakerDeviceService::onBambuDeviceFound(const QVariantMap &device)
     touch();
 }
 
+MoonrakerDeviceService::Device *MoonrakerDeviceService::findBambuTarget()
+{
+    if (!bambuConnectedSerial_.isEmpty()) {
+        for (Device &dev : devices_) {
+            if (dev.isBambu && dev.serial == bambuConnectedSerial_)
+                return &dev;
+        }
+    }
+    if (!bambuConnectedIp_.isEmpty()) {
+        for (Device &dev : devices_) {
+            if (dev.isBambu && dev.ip == bambuConnectedIp_)
+                return &dev;
+        }
+    }
+    return nullptr;
+}
+
 void MoonrakerDeviceService::onBambuConnectionStateChanged(int state)
 {
-    Device *dev = selected();
+    Device *dev = findBambuTarget();
     if (!dev || !dev->isBambu)
         return;
     switch (owzx::MqttClient::ConnectionState(state)) {
@@ -607,9 +625,9 @@ void MoonrakerDeviceService::applyBambuTelemetryMap(Device &dev,
 
 void MoonrakerDeviceService::onBambuTelemetry(const QVariantMap &telemetry)
 {
-    Device *dev = selected();
+    Device *dev = findBambuTarget();
     if (!dev || !dev->isBambu)
-        return; // 遥测只归属当前连接（= 选中）的 Bambu 设备
+        return;
     applyBambuTelemetryMap(*dev, telemetry);
     touch();
 }
@@ -693,8 +711,11 @@ void MoonrakerDeviceService::selectDevice(int filteredIndex)
     filesReply_.clear();
     if (ws_ || moonrakerPoller_->isActive())
         closeStatusChannel();
-    if (selected() && selected()->isBambu && bambuClient_)
+    if (selected() && selected()->isBambu && bambuClient_) {
+        bambuConnectedIp_.clear();
+        bambuConnectedSerial_.clear();
         bambuClient_->disconnectFromDevice();
+    }
     selectedIndex_ = real;
     QSettings settings;
     settings.setValue(QLatin1String(kSettingsLastIp), devices_.at(real).ip);
@@ -883,6 +904,8 @@ void MoonrakerDeviceService::connectDevice(int filteredIndex)
         const QString code = dev->accessCode;
         const int port = dev->mqttPort > 0 ? dev->mqttPort : 8883;
         dev->status = QStringLiteral("connecting");
+        bambuConnectedIp_ = ip;
+        bambuConnectedSerial_ = serial;
         touch();
         ensureBambuClient()->connectToDevice(ip, serial, code, port);
         return;
@@ -897,10 +920,11 @@ void MoonrakerDeviceService::disconnectDevice(int filteredIndex)
         return;
     if (canCancelSendPrint() && uploadTargetIp_ == devices_.at(real).ip)
         cancelSendPrint();
-    // Bambu 通道是单连接共享：只有断开当前选中（= 已连接）的 Bambu 设备才
-    // 拆通道；其余仅翻记录状态（共享通道仍属于选中设备）
-    if (real == selectedIndex_ && devices_.at(real).isBambu && bambuClient_)
+    if (real == selectedIndex_ && devices_.at(real).isBambu && bambuClient_) {
+        bambuConnectedIp_.clear();
+        bambuConnectedSerial_.clear();
         bambuClient_->disconnectFromDevice();
+    }
     if (real == selectedIndex_) {
         filesReply_.clear();
         closeStatusChannel();
@@ -1121,9 +1145,9 @@ void MoonrakerDeviceService::pausePrint(int filteredIndex)
         return;
     }
     if (dev.isMoonraker) {
-        QNetworkReply *reply = manager_->post(
-            QNetworkRequest(QUrl(moonrakerBase(dev) + QStringLiteral("/printer/print/pause"))),
-            QByteArray());
+        QNetworkRequest req{QUrl(moonrakerBase(dev) + QStringLiteral("/printer/print/pause"))};
+        req.setTransferTimeout(kMoonrakerControlTimeoutMs);
+        QNetworkReply *reply = manager_->post(req, QByteArray());
         connect(reply, &QNetworkReply::finished, reply, &QNetworkReply::deleteLater);
         return;
     }
@@ -1146,9 +1170,9 @@ void MoonrakerDeviceService::resumePrint(int filteredIndex)
         return;
     }
     if (dev.isMoonraker) {
-        QNetworkReply *reply = manager_->post(
-            QNetworkRequest(QUrl(moonrakerBase(dev) + QStringLiteral("/printer/print/resume"))),
-            QByteArray());
+        QNetworkRequest req{QUrl(moonrakerBase(dev) + QStringLiteral("/printer/print/resume"))};
+        req.setTransferTimeout(kMoonrakerControlTimeoutMs);
+        QNetworkReply *reply = manager_->post(req, QByteArray());
         connect(reply, &QNetworkReply::finished, reply, &QNetworkReply::deleteLater);
         return;
     }
@@ -1171,9 +1195,9 @@ void MoonrakerDeviceService::stopPrint(int filteredIndex)
         return;
     }
     if (dev.isMoonraker) {
-        QNetworkReply *reply = manager_->post(
-            QNetworkRequest(QUrl(moonrakerBase(dev) + QStringLiteral("/printer/print/cancel"))),
-            QByteArray());
+        QNetworkRequest req{QUrl(moonrakerBase(dev) + QStringLiteral("/printer/print/cancel"))};
+        req.setTransferTimeout(kMoonrakerControlTimeoutMs);
+        QNetworkReply *reply = manager_->post(req, QByteArray());
         connect(reply, &QNetworkReply::finished, reply, &QNetworkReply::deleteLater);
         return;
     }
@@ -1236,10 +1260,13 @@ bool MoonrakerDeviceService::uploadAndStart(int filteredIndex, const QString &gc
                                 ? (dev.moonrakerPort > 0 ? dev.moonrakerPort
                                                          : kMoonrakerDefaultPort)
                                 : dev.httpPort);
+    const QString legacyScheme =
+        (dev.secure && portsOverrideHttp_ <= 0) ? QStringLiteral("https")
+                                                : QStringLiteral("http");
     QUrl url = dev.isMoonraker
                    ? QUrl(moonrakerBase(dev) + QStringLiteral("/server/files/upload"))
-                   : QUrl(QStringLiteral("http://%1:%2/upload/%3")
-                              .arg(dev.ip)
+                   : QUrl(QStringLiteral("%1://%2:%3/upload/%4")
+                              .arg(legacyScheme, dev.ip)
                               .arg(port)
                               .arg(QString::fromUtf8(QUrl::toPercentEncoding(fileName))));
 
@@ -1255,7 +1282,13 @@ bool MoonrakerDeviceService::uploadAndStart(int filteredIndex, const QString &gc
 
     QNetworkRequest request{url};
     request.setTransferTimeout();
+    if (!dev.isMoonraker && legacyScheme == QLatin1String("https"))
+        request.setSslConfiguration(LanDeviceProbe::lenientTlsConfiguration());
     QNetworkReply *reply = manager_->post(request, multi);
+    if (!dev.isMoonraker && legacyScheme == QLatin1String("https")) {
+        connect(reply, &QNetworkReply::sslErrors, reply,
+                [reply](const QList<QSslError> &errors) { reply->ignoreSslErrors(errors); });
+    }
     // C4: the multipart (and the G-code QFile it owns) must die with the
     // reply, otherwise every send leaks it and keeps the file handle open.
     multi->setParent(reply);
@@ -1604,6 +1637,7 @@ void MoonrakerDeviceService::printDeviceFile(const QString &fileName)
         QNetworkRequest req{
             QUrl(moonrakerBase(*dev) + QStringLiteral("/printer/print/start?filename=")
                  + QString::fromUtf8(QUrl::toPercentEncoding(fileName)))};
+        req.setTransferTimeout(kMoonrakerControlTimeoutMs);
         QNetworkReply *reply = manager_->post(req, QByteArray());
         connect(reply, &QNetworkReply::finished, reply, &QNetworkReply::deleteLater);
         return;
@@ -1625,6 +1659,7 @@ void MoonrakerDeviceService::deleteDeviceFile(const QString &fileName)
         QNetworkRequest req{
             QUrl(moonrakerBase(*dev) + QStringLiteral("/server/files/delete?path=gcodes/")
                  + QString::fromUtf8(QUrl::toPercentEncoding(fileName)))};
+        req.setTransferTimeout(kMoonrakerControlTimeoutMs);
         QNetworkReply *reply = manager_->deleteResource(req);
         connect(reply, &QNetworkReply::finished, reply, &QNetworkReply::deleteLater);
         return;

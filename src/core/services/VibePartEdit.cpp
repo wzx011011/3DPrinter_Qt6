@@ -90,6 +90,8 @@ private:
 
 void appendMesh(indexed_triangle_set &out, const PartFrame &part)
 {
+  if (!part.mesh)
+    return;
   const Eigen::Map<const Eigen::Matrix4d> matrix(part.matrix.data());
   const auto offset = int(out.vertices.size());
   const auto &its = part.mesh->its;
@@ -125,7 +127,7 @@ PartTarget capturePart(ProjectService *p, int obj, int vol)
   t.revision = p->projectStateFingerprint();
   for (int i = 0; i < p->objectVolumeCount(obj); ++i) {
     auto *v = at(p, obj, i);
-    if (!v || !v->is_model_part())
+    if (!v || !v->is_model_part() || !v->mesh_ptr() || v->mesh().empty())
       continue;
     auto transform = v->get_transformation().get_matrix();
     PartFrame frame{v->mesh_ptr(), {}};

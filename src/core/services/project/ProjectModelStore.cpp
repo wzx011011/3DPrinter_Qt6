@@ -1353,11 +1353,6 @@ QByteArray ProjectService::meshData() const
       memcpy(p, &indexCount, sizeof(int32_t));
       p += sizeof(int32_t);
 
-      float *outVerts = reinterpret_cast<float *>(p);
-      p += static_cast<ptrdiff_t>(vcount) * 3 * static_cast<ptrdiff_t>(sizeof(float));
-      uint32_t *outIndices = reinterpret_cast<uint32_t *>(p);
-      p += static_cast<ptrdiff_t>(job.faceCount) * 3 * static_cast<ptrdiff_t>(sizeof(uint32_t));
-
       // Translate-only instance: exact world box from the slic3r-frame local
       // box + translation (two corner points, no per-vertex second transform).
       Slic3r::Vec3d lmin = Slic3r::Vec3d::Constant(std::numeric_limits<double>::max());
@@ -1370,9 +1365,9 @@ QByteArray ProjectService::meshData() const
         const Slic3r::Vec3d local = (*job.volMat) * Slic3r::Vec3d(
             (double)lv.x(), (double)lv.y(), (double)lv.z());
         // ...then the slic3r->GL AXES-ROT (same mapping as the legacy bake).
-        outVerts[vi * 3 + 0] = (float)local.x();
-        outVerts[vi * 3 + 1] = (float)local.z();
-        outVerts[vi * 3 + 2] = -(float)local.y();
+        const float xyz[] = {float(local.x()), float(local.z()), -float(local.y())};
+        memcpy(p, xyz, sizeof(xyz));
+        p += sizeof(xyz);
 
         if (job.instTranslateOnly)
         {
@@ -1420,7 +1415,6 @@ QByteArray ProjectService::meshData() const
       // Indices: filter invalid faces, swap winding for left-handed volume
       // transforms (v2 swapped the soup vertex ORDER; v3 swaps the corner
       // order of the emitted triple — same triangle orientation).
-      uint32_t *out = outIndices;
       for (const auto &face : its.indices)
       {
         const int idx0 = face(0);
@@ -1432,18 +1426,11 @@ QByteArray ProjectService::meshData() const
         {
           continue;
         }
-        if (job.localLeftHanded)
-        {
-          *out++ = uint32_t(idx0);
-          *out++ = uint32_t(idx2);
-          *out++ = uint32_t(idx1);
-        }
-        else
-        {
-          *out++ = uint32_t(idx0);
-          *out++ = uint32_t(idx1);
-          *out++ = uint32_t(idx2);
-        }
+        const uint32_t triangle[] = {uint32_t(idx0),
+                                     uint32_t(job.localLeftHanded ? idx2 : idx1),
+                                     uint32_t(job.localLeftHanded ? idx1 : idx2)};
+        memcpy(p, triangle, sizeof(triangle));
+        p += sizeof(triangle);
       }
     }
 

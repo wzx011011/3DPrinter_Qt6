@@ -463,7 +463,8 @@ void RhiViewportRenderer::render(QRhiCommandBuffer *cb)
   auto *target = m_previewPasses.prepare(rhi(), renderTarget(),
       renderTarget()->sampleCount() > 1 ? resolveTexture() : colorTexture(),
       depthStencilBuffer(), previewEntry, std::min(m_layerMin, m_layerMax),
-      std::max(m_layerMin, m_layerMax));
+      std::max(m_layerMin, m_layerMax), m_moveEnd,
+      m_previewSnapshot ? &m_previewSnapshot->viewState : nullptr);
   if (previewEntry && m_previewSnapshot && m_previewTargetFailed != (target == nullptr)) {
     m_previewTargetFailed = !target;
     const auto geometry = m_previewSnapshot->geometryRevision;

@@ -1,8 +1,8 @@
 import QtQuick
 pragma ComponentBehavior: Bound
 import QtQuick.Controls
+import QtQuick.Controls.impl as ControlsImpl
 import QtQuick.Layouts
-import QtQuick.Dialogs
 import OWzx
 
 Item {
@@ -21,6 +21,7 @@ Item {
     // mirrors the persisted ProjectViewModel recentProjects (upstream
     // app_config "recent_projects"). Empty until a project is opened.
     property var _recentProjects: []
+    readonly property url recentProjectIcon: "qrc:/qml/assets/icons/printer.svg"
 
     Component.onCompleted: {
         // Use Q_INVOKABLE accessors - never touch QVariantList to avoid Qt6 V4 VariantAssociationObject crash
@@ -35,7 +36,7 @@ Item {
     function reloadRecentProjects() {
         var arr = []
         var n = homeVm.recentProjectCount()
-        for (var i = 0; i < n; ++i)
+        for (let i = 0; i < n; ++i)
             arr.push({ name: homeVm.recentProjectName(i), date: homeVm.recentProjectDate(i), path: homeVm.recentProjectPath(i) })
         _recentProjects = arr
     }
@@ -100,8 +101,8 @@ Item {
                 Layout.fillWidth: true
                 echoMode: TextInput.Password
                 placeholderText: qsTr("输入密码")
-                Keys.onReturnPressed: doLogin()
-                Keys.onEnterPressed: doLogin()
+                Keys.onReturnPressed: loginDialog.doLogin()
+                Keys.onEnterPressed: loginDialog.doLogin()
             }
 
             // Error message
@@ -137,7 +138,7 @@ Item {
                 CxButton {
                     text: qsTr("登录")
                     highlighted: true
-                    onClicked: doLogin()
+                    onClicked: loginDialog.doLogin()
                 }
             }
         }
@@ -192,7 +193,7 @@ Item {
                 return
             }
             var filled = true
-            for (var i = 0; i < 6; ++i) {
+            for (let i = 0; i < 6; ++i) {
                 if (pinCells[i].text === "")
                     filled = false
             }
@@ -201,7 +202,7 @@ Item {
 
         function pinCode() {
             var s = ""
-            for (var i = 0; i < pinCells.length; ++i)
+            for (let i = 0; i < pinCells.length; ++i)
                 s += pinCells[i].text
             return s
         }
@@ -416,7 +417,7 @@ Item {
             bindState = 0
             bindError = ""
             bindDeviceName.text = ""
-            for (var i = 0; i < pinCells.length; ++i)
+            for (let i = 0; i < pinCells.length; ++i)
                 pinCells[i].text = ""
             refreshPinComplete()
             if (pinCells.length > 0)
@@ -631,6 +632,7 @@ Item {
                 Repeater {
                     model: root.homeVm.cloudBoundDeviceCount
                     delegate: Rectangle {
+                        id: heroItem
                         required property int index
                         width: 180; height: 64; radius: Theme.radiusXL
                         color: Theme.bgPanel
@@ -645,7 +647,7 @@ Item {
                             Rectangle {
                                 Layout.preferredWidth: 8; Layout.preferredHeight: 8; radius: Theme.radiusSM
                                 color: {
-                                    var d = root.homeVm.cloudBoundDeviceAt(index)
+                                    var d = root.homeVm.cloudBoundDeviceAt(heroItem.index)
                                     return d.online ? Theme.accent : Theme.borderActive
                                 }
                             }
@@ -654,7 +656,7 @@ Item {
                                 spacing: Theme.spacingXXS
                                 Text {
                                     text: {
-                                        var d = root.homeVm.cloudBoundDeviceAt(index)
+                                        var d = root.homeVm.cloudBoundDeviceAt(heroItem.index)
                                         return d.name || ""
                                     }
                                     color: Theme.textPrimary
@@ -663,7 +665,7 @@ Item {
                                 }
                                 Text {
                                     text: {
-                                        var d = root.homeVm.cloudBoundDeviceAt(index)
+                                        var d = root.homeVm.cloudBoundDeviceAt(heroItem.index)
                                         return d.sn || ""
                                     }
                                     color: Theme.textTertiary
@@ -689,7 +691,7 @@ Item {
                                     cursorShape: Qt.PointingHandCursor
                                     onClicked: {
                                         // Phase 171 (CL-01): confirm before unbinding (was firing immediately).
-                                        root._pendingUnbindIndex = index
+                                        root._pendingUnbindIndex = heroItem.index
                                         unbindConfirm.open()
                                     }
                                 }
@@ -961,16 +963,30 @@ Item {
             clip: true
             contentWidth: availableWidth
             contentHeight: Math.max(availableHeight, recentFlow.implicitHeight)
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            ScrollBar.vertical.policy: recentRepeater.count > 0
+                                       && recentFlow.implicitHeight > recentScroll.availableHeight
+                                       ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
 
             // Phase 241 (PAGE-01): honest empty state — the persisted recent
             // list starts empty on a fresh install (no fabricated entries).
             // Phase 172 (P2): shared empty-state component.
-            CxEmptyState {
-                visible: root._recentProjects.length === 0
-                glyph: "🖨"
-                title: qsTr("暂无最近项目")
-                message: qsTr("打开或保存一个项目后将显示在这里")
+            Column {
                 anchors.centerIn: parent
+                visible: root._recentProjects.length === 0
+                spacing: Theme.spacingMD
+
+                ControlsImpl.IconImage {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: Theme.fontSizeDisplayXL
+                    height: width
+                    source: root.recentProjectIcon
+                    color: Theme.textDisabled
+                }
+                CxEmptyState {
+                    title: qsTr("暂无最近项目")
+                    message: qsTr("打开或保存一个项目后将显示在这里")
+                }
             }
             Flow {
                 id: recentFlow
@@ -998,8 +1014,19 @@ Item {
                             anchors.top: parent.top
                             anchors.margins: Theme.spacingLG
                             spacing: Theme.spacingXS
-                            Rectangle { width: parent.width; height: 92; radius: Theme.radiusXL; color: Theme.bgElevated
-                                Text { anchors.centerIn: parent; text: "🖨"; font.pixelSize: Theme.fontSizeDisplayXL; color: Theme.textDisabled }
+                            Rectangle {
+                                width: parent.width
+                                height: 92
+                                radius: Theme.radiusXL
+                                color: Theme.bgElevated
+
+                                ControlsImpl.IconImage {
+                                    anchors.centerIn: parent
+                                    width: Theme.fontSizeDisplayXL
+                                    height: width
+                                    source: root.recentProjectIcon
+                                    color: Theme.textDisabled
+                                }
                             }
                             Text { text: recentCard.modelData.name || (qsTr("项目 ") + (recentCard.index + 1)); color: Theme.textPrimary; font.pixelSize: Theme.fontSizeMD; font.bold: true; elide: Text.ElideRight; width: parent.width }
                             Text { text: recentCard.modelData.date || "—"; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeXS }
@@ -1036,9 +1063,9 @@ Item {
                     // Phase 241 (PAGE-01): every quick action is wired to a
                     // real handler. The dead ModelMall entry (model mall out
                     // of scope per REQUIREMENTS) was removed.
-                    { icon: "📂", title: qsTr("打开项目"),   sub: qsTr("打开已有 3MF/STL 文件"), action: "open" },
-                    { icon: "➕", title: qsTr("新建项目"),   sub: qsTr("从空白开始创建"),        action: "new" },
-                    { icon: "🔧", title: qsTr("校准"),       sub: qsTr("打印机校准向导"),        action: "calibration" }
+                    { icon: "qrc:/qml/assets/icons/topbar_file.svg", title: qsTr("打开项目"), sub: qsTr("打开已有 3MF/STL 文件"), action: "open" },
+                    { icon: "qrc:/qml/assets/icons/plus.svg", title: qsTr("新建项目"), sub: qsTr("从空白开始创建"), action: "new" },
+                    { icon: "qrc:/qml/assets/icons/settings.svg", title: qsTr("校准"), sub: qsTr("打印机校准向导"), action: "calibration" }
                 ]
                 delegate: Rectangle {
                     id: quickCard
@@ -1059,7 +1086,13 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         anchors.margins: Theme.spacingLG
                         spacing: Theme.spacingSM
-                        Text { text: quickCard.modelData.icon; font.pixelSize: Theme.fontSizeDisplay; horizontalAlignment: Text.AlignHCenter; width: parent.width }
+                        ControlsImpl.IconImage {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: Theme.fontSizeDisplay
+                            height: width
+                            source: quickCard.modelData.icon
+                            color: Theme.textSecondary
+                        }
                         Text { text: quickCard.modelData.title; color: Theme.textPrimary; font.pixelSize: Theme.fontSize13; font.bold: true; horizontalAlignment: Text.AlignHCenter; width: parent.width; wrapMode: Text.Wrap }
                         Text { text: quickCard.modelData.sub; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeXS; horizontalAlignment: Text.AlignHCenter; width: parent.width; wrapMode: Text.Wrap }
                     }

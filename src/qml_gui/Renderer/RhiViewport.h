@@ -964,6 +964,7 @@ public:
   // ── PLATEICONS-GL (see the plateIconStates Q_PROPERTY above) ─────────────
   QVariantList plateIconStates() const { return m_plateIconStates; }
   void setPlateIconStates(const QVariantList &states);
+  void setPlateControlsVisible(bool visible);
   QVariantMap plateIconHover() const { return m_plateIconHover; }
   // S6: darkTheme Q_PROPERTY accessors — window onto the shared ThemeState.
   bool darkTheme() const { return ThemeState::instance().isDark(); }
@@ -1810,6 +1811,7 @@ private:
   // them in synchronize() and draws them depth-tested on the bed plane
   // (upstream render_icons, PartPlate.cpp:1128-1230).
   QVariantList m_plateIconStates;
+  bool m_plateControlsVisible = true;
   QImage m_plateIconAtlas;
   QByteArray m_plateIconQuadBytes;
   quint32 m_plateIconQuadCount = 0;

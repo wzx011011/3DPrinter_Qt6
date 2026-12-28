@@ -5,13 +5,41 @@
 
 #include "MeshRaycaster.h"
 
-#include <cassert>
+#include <cmath>
+#include <stdexcept>
 
 namespace OWzx {
+namespace {
+std::shared_ptr<const indexed_triangle_set>
+checkedMesh(std::shared_ptr<const indexed_triangle_set> mesh)
+{
+  // Validate once, before either AABBMesh or its_face_normals reads a vertex.
+  if (!mesh || mesh->vertices.empty() || mesh->indices.empty())
+    throw std::invalid_argument("MeshRaycaster requires a non-empty mesh");
+  for (const auto &vertex : mesh->vertices)
+    if (!vertex.allFinite())
+      throw std::invalid_argument("MeshRaycaster requires finite vertices");
+  for (const auto &face : mesh->indices)
+    for (int i = 0; i < 3; ++i)
+      if (static_cast<size_t>(face(i)) >= mesh->vertices.size())
+        throw std::invalid_argument("MeshRaycaster triangle index out of range");
+  return mesh;
+}
+
+bool normalizeRay(const Slic3r::Vec3d &origin, const Slic3r::Vec3d &direction,
+                  Slic3r::Vec3d &unit)
+{
+  const double length = direction.norm();
+  if (!origin.allFinite() || !std::isfinite(length) || length <= 0)
+    return false;
+  unit = direction / length;
+  return true;
+}
+} // namespace
 
 MeshRaycaster::MeshRaycaster(std::shared_ptr<const indexed_triangle_set> its,
                              bool calculate_epsilon)
-    : m_its(std::move(its))
+    : m_its(checkedMesh(std::move(its)))
     // AABBMesh builds the BVH once here (AABBMesh.cpp:14-31 init()). The
     // calculate_epsilon flag mirrors upstream MeshUtils.hpp:166
     // (`m_emesh(*m_mesh, true)`): true => derive the ray-triangle epsilon
@@ -21,11 +49,6 @@ MeshRaycaster::MeshRaycaster(std::shared_ptr<const indexed_triangle_set> its,
     // MeshUtils.hpp:167 `m_normals(its_face_normals(m_mesh->its))`.
     , m_normals(Slic3r::its_face_normals(*m_its))
 {
-  // The Phase 112 accessor guarantees non-empty ITS (vertices+indices both
-  // populated), and the shared_ptr is non-null. Assert the invariant here so
-  // a misuse fails loudly instead of building an empty BVH.
-  assert(m_its && "MeshRaycaster requires a non-null ITS");
-  assert(!m_its->indices.empty() && "MeshRaycaster requires a non-empty triangle set");
 }
 
 MeshRaycasterHit MeshRaycaster::rayCast(const Slic3r::Vec3d &rayOrigin,
@@ -41,7 +64,9 @@ MeshRaycasterHit MeshRaycaster::rayCast(const Slic3r::Vec3d &rayOrigin,
   // is_approx(dir.norm(), 1.) at entry (AABBMesh.cpp:154). Normalize
   // defensively so callers (including SceneRaycaster's inverse-transformed
   // mesh-local dir under non-uniform scale) never trip the Debug assert.
-  const Slic3r::Vec3d normalizedDir = rayDir.normalized();
+  Slic3r::Vec3d normalizedDir;
+  if (!normalizeRay(rayOrigin, rayDir, normalizedDir))
+    return {};
   const Slic3r::AABBMesh::hit_result result = m_emesh.query_ray_hit(rayOrigin, normalizedDir);
 
   MeshRaycasterHit out;
@@ -64,7 +89,9 @@ std::vector<MeshRaycasterHit> MeshRaycaster::rayCastAll(
   // Mirror upstream unproject_on_mesh's query_ray_hits (MeshUtils.cpp:456):
   // every intersection along the ray, sorted near -> far by AABBMesh.
   std::vector<MeshRaycasterHit> out;
-  const Slic3r::Vec3d normalizedDir = rayDir.normalized();
+  Slic3r::Vec3d normalizedDir;
+  if (!normalizeRay(rayOrigin, rayDir, normalizedDir))
+    return {};
   const std::vector<Slic3r::AABBMesh::hit_result> results =
       m_emesh.query_ray_hits(rayOrigin, normalizedDir);
   out.reserve(results.size());

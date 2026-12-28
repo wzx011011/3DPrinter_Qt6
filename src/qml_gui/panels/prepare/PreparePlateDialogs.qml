@@ -11,32 +11,115 @@ Item {
     // through the config viewmodel (pure presentation pass-through).
     property var configVm: null
 
+    // The Flow keeps each hit rectangle fixed. Only the inner chip follows
+    // the cursor, so hit testing at release works across wrapped rows too.
+    component SequenceStrip: Flow {
+        id: strip
+        required property var order
+        required property var colors
+        signal reordered(var values)
+        spacing: 6
+        Layout.fillWidth: true
+        Layout.preferredHeight: implicitHeight
+
+        function dropAt(source, point) {
+            for (let i = 0; i < pills.count; ++i) {
+                const target = pills.itemAt(i)
+                if (!target || i === source || point.x < target.x || point.x >= target.x + target.width
+                        || point.y < target.y || point.y >= target.y + target.height)
+                    continue
+                const next = strip.order.slice()
+                next[source] = strip.order[i]
+                next[i] = strip.order[source]
+                strip.reordered(next)
+                return
+            }
+        }
+
+        Repeater {
+            id: pills
+            model: strip.order
+            delegate: Item {
+                id: cell
+                required property int index
+                required property int modelData
+                objectName: strip.objectName + "Slot" + cell.index
+                width: row.implicitWidth + 12
+                height: 28
+                z: dragArea.pressed ? 1 : 0
+                Rectangle {
+                    anchors.fill: parent
+                    radius: Theme.radiusMD
+                    color: Theme.bgElevated
+                    border.color: dragArea.pressed ? Theme.accent : Theme.borderSubtle
+                    transform: Translate {
+                        x: dragArea.pressed ? dragArea.mouseX - dragArea.origin.x : 0
+                        y: dragArea.pressed ? dragArea.mouseY - dragArea.origin.y : 0
+                    }
+                    RowLayout {
+                        id: row
+                        anchors.centerIn: parent
+                        spacing: Theme.spacingXS
+                        Rectangle {
+                            Layout.preferredWidth: 18
+                            Layout.preferredHeight: 18
+                            radius: Theme.radiusLG
+                            color: strip.colors[cell.modelData - 1] || Theme.accent
+                            border.width: 1
+                            border.color: Theme.borderSubtle
+                        }
+                        Text {
+                            text: String(cell.modelData)
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontSizeXS
+                            font.bold: true
+                        }
+                        Text {
+                            text: "›"
+                            color: Theme.textDisabled
+                            visible: cell.index < pills.count - 1
+                        }
+                    }
+                }
+                MouseArea {
+                    id: dragArea
+                    anchors.fill: parent
+                    preventStealing: true
+                    cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                    property point origin
+                    onPressed: mouse => origin = Qt.point(mouse.x, mouse.y)
+                    onReleased: mouse => strip.dropAt(cell.index, mapToItem(strip, mouse.x, mouse.y))
+                }
+            }
+        }
+    }
+
     function openRename(parentItem, plateIndex, currentName) {
-        var dialog = plateRenameDialog.createObject(parentItem, {
+        const dialog = plateRenameDialog.createObject(parentItem, {
             plateIndex: plateIndex,
             currentName: currentName
         })
         if (dialog)
-            dialog.open()
+            (dialog as CxDialog)?.open()
     }
 
     function openSettings(parentItem, plateIndex) {
         if (!root.editorVm || plateIndex < 0)
             return
-        var dialog = plateSettingsDialogComp.createObject(parentItem, {
+        const dialog = plateSettingsDialogComp.createObject(parentItem, {
             plateIndex: plateIndex,
             plateName: root.editorVm.plateName(plateIndex)
         })
         if (dialog)
-            dialog.open()
+            (dialog as CxDialog)?.open()
     }
 
     function openObjectGridDialog(parentItem) {
         if (!root.editorVm || !root.editorVm.hasSelection)
             return
-        var dialog = objectGridDialogComp.createObject(parentItem)
+        const dialog = objectGridDialogComp.createObject(parentItem)
         if (dialog)
-            dialog.open()
+            (dialog as CxDialog)?.open()
     }
 
     Component {
@@ -107,7 +190,21 @@ Item {
             objectName: "plateSettingsDialog"
             required property int plateIndex
             property string plateName: ""
-            property int extruderCount: root.editorVm ? root.editorVm.plateExtruderCount(settingsDlg.plateIndex) : 1
+            property var firstOrder: []
+            property var ranges: []
+            function refreshOrders() {
+                if (!root.editorVm)
+                    return
+                firstOrder = root.editorVm.plateFirstLayerSeqOrder(plateIndex)
+                const rows = []
+                const count = root.editorVm.plateOtherLayersSeqCount(plateIndex)
+                for (let i = 0; i < count; ++i) {
+                    rows.push({ begin: root.editorVm.plateOtherLayersSeqBegin(plateIndex, i),
+                                end: root.editorVm.plateOtherLayersSeqEnd(plateIndex, i),
+                                order: root.editorVm.plateOtherLayersSeqOrder(plateIndex, i) })
+                }
+                ranges = rows
+            }
             dialogTitle: settingsDlg.plateName.length > 0
                 ? qsTr("平板设置") + " — " + settingsDlg.plateName : qsTr("平板设置")
             width: 420
@@ -117,7 +214,7 @@ Item {
                 Overlay.overlay ? Overlay.overlay.height - 48 : 760)
 
             // 挤出机颜色数组（对齐上游 DragCanvas extruder colors）
-            property var extruderColors: [Theme.statusError, Theme.accentDark, Theme.extruderPalette[0], Theme.statusWarning]
+            readonly property var extruderColors: root.editorVm?.mmuExtruderColors ?? Theme.extruderPalette
 
             CxScrollView {
                 id: settingsScroll
@@ -269,7 +366,8 @@ Item {
                                 Layout.fillWidth: true
                                 model: [qsTr("自动"), qsTr("自定义")]
                                 onActivated: function(index) {
-                                    if (root.editorVm) root.editorVm.setPlateFirstLayerSeqChoice(settingsDlg.plateIndex, index)
+                                    if (root.editorVm && root.editorVm.setPlateFirstLayerSeqChoice(settingsDlg.plateIndex, index))
+                                        settingsDlg.refreshOrders()
                                 }
                             }
                         }
@@ -282,135 +380,14 @@ Item {
                             visible: firstLayerSeqChoiceCombo.currentIndex === 1
                         }
 
-                        // DragCanvas-style 拖拽排序挤出机列表
-                        Rectangle {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: firstLayerCanvas.height + 8
-                            radius: Theme.radiusMD
-                            color: Theme.bgElevated
+                        SequenceStrip {
+                            objectName: "plateFirstOrder"
                             visible: firstLayerSeqChoiceCombo.currentIndex === 1
-                            property var dragData: null
-
-                            // 初始化顺序（首次显示时从 ViewModel 加载）
-                            property var seqOrder: {
-                                if (!visible || !root.editorVm) return []
-                                var order = root.editorVm.plateFirstLayerSeqOrder(settingsDlg.plateIndex)
-                                // order 为空时生成默认顺序 1..N
-                                if (!order || order.length === 0) {
-                                    order = []
-                                    for (var i = 1; i <= settingsDlg.extruderCount; i++) order.push(i)
-                                }
-                                return order
-                            }
-
-                            onSeqOrderChanged: {
-                                // 持久化到 ViewModel
-                                if (visible && root.editorVm && seqOrder.length > 0)
-                                    root.editorVm.setPlateFirstLayerSeqOrder(settingsDlg.plateIndex, seqOrder)
-                            }
-
-                            // 拖拽完成后交换顺序
-                            function swapItems(fromIdx, toIdx) {
-                                var arr = seqOrder.slice()
-                                var tmp = arr[fromIdx]
-                                arr[fromIdx] = arr[toIdx]
-                                arr[toIdx] = tmp
-                                seqOrder = arr
-                            }
-
-                            Flow {
-                                id: firstLayerCanvas
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                anchors.top: parent.top
-                                anchors.margins: 4
-                                spacing: 6
-
-                                Repeater {
-                                    id: firstLayerSeqRepeater
-                                    model: firstLayerCanvas.parent.seqOrder
-
-                                    delegate: Item {
-                                        required property var modelData
-                                        required property int index
-                                        width: pillRow.implicitWidth + 12
-                                        height: 28
-                                        property int seqIndex: index
-
-                                        // 拖拽源
-                                        Drag.active: pillDragMA.drag.active
-                                        Drag.hotSpot.x: width / 2
-                                        Drag.hotSpot.y: height / 2
-                                        Drag.keys: ["first-layer-seq"]
-
-                                        RowLayout {
-                                            id: pillRow
-                                            anchors.centerIn: parent
-                                            spacing: 4
-
-                                            // 挤出机颜色圆
-                                            Rectangle {
-                                                width: 18; height: 18; radius: Theme.radiusLG
-                                                color: settingsDlg.extruderColors[(modelData - 1) % 4]
-                                                border.width: 1
-                                                border.color: parent.parent.pillDropArea.containsDrag ? "white" : "transparent"
-                                            }
-                                            Text {
-                                                text: qsTr("%1").arg(modelData)
-                                                color: Theme.textOnAccent
-                                                font.pixelSize: Theme.fontSizeXS
-                                                font.bold: true
-                                                Layout.alignment: Qt.AlignVCenter
-                                            }
-                                            // 箭头（非最后一个时显示）
-                                            Text {
-                                                text: "›"
-                                                color: Theme.textDisabled
-                                                font.pixelSize: Theme.fontSizeLG
-                                                visible: seqIndex < firstLayerSeqRepeater.count - 1
-                                            }
-                                        }
-
-                                        // 拖拽视觉反馈
-                                        Rectangle {
-                                            anchors.fill: parent
-                                            radius: Theme.radiusMD
-                                            color: "transparent"
-                                            border.width: 2
-                                            border.color: pillDropArea.containsDrag ? Theme.accent : (pillDragMA.containsMouse ? Theme.borderActive : "transparent")
-                                            opacity: pillDragMA.drag.active ? 0.3 : (pillDropArea.containsDrag ? 0.15 : 0)
-                                        }
-
-                                        // 拖拽目标区域
-                                        DropArea {
-                                            id: pillDropArea
-                                            anchors.fill: parent
-                                            keys: ["first-layer-seq"]
-                                            onDropped: function(drop) {
-                                                if (drop.source !== pillRow.parent && drop.source.seqIndex !== undefined) {
-                                                    firstLayerCanvas.parent.swapItems(drop.source.seqIndex, seqIndex)
-                                                }
-                                                drop.accepted = true
-                                            }
-                                        }
-
-                                        // 拖拽手势
-                                        MouseArea {
-                                            id: pillDragMA
-                                            anchors.fill: parent
-                                            cursorShape: Qt.OpenHandCursor
-                                            drag.target: parent
-                                            drag.axis: Drag.XAndYAxis
-                                            hoverEnabled: true
-                                            onReleased: function() {
-                                                // 释放时复位位置
-                                                parent.x = 0
-                                                parent.y = 0
-                                                parent.Drag.drop()
-                                            }
-                                        }
-                                    }
-                                }
+                            order: settingsDlg.firstOrder
+                            colors: settingsDlg.extruderColors
+                            onReordered: values => {
+                                if (root.editorVm?.setPlateFirstLayerSeqOrder(settingsDlg.plateIndex, values))
+                                    settingsDlg.firstOrder = values
                             }
                         }
                     }
@@ -446,7 +423,8 @@ Item {
                                 Layout.preferredWidth: 100
                                 model: [qsTr("自动"), qsTr("自定义")]
                                 onActivated: function(index) {
-                                    if (root.editorVm) root.editorVm.setPlateOtherLayersSeqChoice(settingsDlg.plateIndex, index)
+                                    if (root.editorVm && root.editorVm.setPlateOtherLayersSeqChoice(settingsDlg.plateIndex, index))
+                                        settingsDlg.refreshOrders()
                                 }
                             }
                         }
@@ -468,16 +446,25 @@ Item {
 
                             Repeater {
                                 id: otherLayersSeqRepeater
-                                model: otherLayersSeqChoiceCombo.currentIndex === 1
-                                        ? (root.editorVm ? root.editorVm.plateOtherLayersSeqCount(settingsDlg.plateIndex) : 0) : 0
+                                model: otherLayersSeqChoiceCombo.currentIndex === 1 ? settingsDlg.ranges : []
                                 delegate: Rectangle {
+                                    id: rangeEntry
+                                    required property var modelData
                                     required property int index
+                                    function commitRange() {
+                                        const start = Math.max(2, parseInt(beginField.text, 10) || 2)
+                                        const end = Math.max(start, parseInt(endField.text, 10) || start)
+                                        beginField.text = String(start)
+                                        endField.text = String(end)
+                                        if ((start !== modelData.begin || end !== modelData.end)
+                                                && root.editorVm?.setPlateOtherLayersSeqRange(settingsDlg.plateIndex, index, start, end))
+                                            settingsDlg.refreshOrders()
+                                    }
                                     Layout.fillWidth: true
                                     Layout.preferredHeight: seqEntryCol.implicitHeight + 8
                                     radius: Theme.radiusMD
                                     color: Theme.bgElevated
                                     border.color: Theme.borderSubtle
-                                    property int entryIndex: index
 
                                     ColumnLayout {
                                         id: seqEntryCol
@@ -496,16 +483,11 @@ Item {
                                             CxTextField {
                                                 id: beginField
                                                 Layout.preferredWidth: 50
-                                                text: root.editorVm ? root.editorVm.plateOtherLayersSeqBegin(settingsDlg.plateIndex, delegateModel.entryIndex) : 2
+                                                objectName: "plateRangeBegin" + rangeEntry.index
+                                                text: String(rangeEntry.modelData.begin)
                                                 font.pixelSize: Theme.fontSizeXS
                                                 horizontalAlignment: TextInput.AlignHCenter
-                                                onEditingFinished: {
-                                                    var v = parseInt(text, 10)
-                                                    if (isNaN(v) || v < 2) v = 2
-                                                    if (root.editorVm)
-                                                        root.editorVm.setPlateOtherLayersSeqRange(settingsDlg.plateIndex, delegateModel.entryIndex, v,
-                                                            parseInt(endField.text, 10) || v)
-                                                }
+                                                onEditingFinished: rangeEntry.commitRange()
                                             }
                                             Text {
                                                 text: "–"
@@ -520,16 +502,11 @@ Item {
                                             CxTextField {
                                                 id: endField
                                                 Layout.preferredWidth: 50
-                                                text: root.editorVm ? root.editorVm.plateOtherLayersSeqEnd(settingsDlg.plateIndex, delegateModel.entryIndex) : 100
+                                                objectName: "plateRangeEnd" + rangeEntry.index
+                                                text: String(rangeEntry.modelData.end)
                                                 font.pixelSize: Theme.fontSizeXS
                                                 horizontalAlignment: TextInput.AlignHCenter
-                                                onEditingFinished: {
-                                                    var v = parseInt(text, 10)
-                                                    var bv = parseInt(beginField.text, 10) || 2
-                                                    if (isNaN(v) || v < bv) v = bv
-                                                    if (root.editorVm)
-                                                        root.editorVm.setPlateOtherLayersSeqRange(settingsDlg.plateIndex, delegateModel.entryIndex, bv, v)
-                                                }
+                                                onEditingFinished: rangeEntry.commitRange()
                                             }
 
                                             Item { Layout.fillWidth: true }
@@ -544,128 +521,19 @@ Item {
                                                 iconSource: "qrc:/qml/assets/icons/x.svg"
                                                 toolTipText: qsTr("删除此范围")
                                                 onClicked: {
-                                                    if (root.editorVm) root.editorVm.removePlateOtherLayersSeqEntry(settingsDlg.plateIndex, delegateModel.entryIndex)
+                                                    if (root.editorVm?.removePlateOtherLayersSeqEntry(settingsDlg.plateIndex, rangeEntry.index))
+                                                        settingsDlg.refreshOrders()
                                                 }
                                             }
                                         }
 
-                                        // DragCanvas-style 拖拽排序挤出机顺序
-                                        Rectangle {
-                                            Layout.fillWidth: true
-                                            Layout.preferredHeight: otherLayerCanvas.height + 6
-                                            radius: Theme.radiusSM
-                                            color: Theme.bgSurface
-                                            property int entryIdx: delegateModel.entryIndex
-
-                                            // 从 ViewModel 加载此 entry 的挤出机顺序
-                                            property var seqOrder: {
-                                                if (!root.editorVm) return []
-                                                var order = root.editorVm.plateOtherLayersSeqOrder(settingsDlg.plateIndex, entryIdx)
-                                                if (!order || order.length === 0) {
-                                                    order = []
-                                                    for (var i = 1; i <= settingsDlg.extruderCount; i++) order.push(i)
-                                                }
-                                                return order
-                                            }
-
-                                            onSeqOrderChanged: {
-                                                if (root.editorVm && seqOrder.length > 0)
-                                                    root.editorVm.setPlateOtherLayersSeqOrder(settingsDlg.plateIndex, entryIdx, seqOrder)
-                                            }
-
-                                            function swapItems(fromIdx, toIdx) {
-                                                var arr = seqOrder.slice()
-                                                var tmp = arr[fromIdx]
-                                                arr[fromIdx] = arr[toIdx]
-                                                arr[toIdx] = tmp
-                                                seqOrder = arr
-                                            }
-
-                                            Flow {
-                                                id: otherLayerCanvas
-                                                anchors.left: parent.left
-                                                anchors.right: parent.right
-                                                anchors.top: parent.top
-                                                anchors.margins: Theme.spacingXS
-                                                spacing: 4
-
-                                                Repeater {
-                                                    model: otherLayerCanvas.parent.seqOrder
-
-                                                    delegate: Item {
-                                                        required property var modelData
-                                                        required property int index
-                                                        width: pillOLRow.implicitWidth + 10
-                                                        height: 24
-                                                        property int seqIndex: index
-
-                                                        Drag.active: pillOLDragMA.drag.active
-                                                        Drag.hotSpot.x: width / 2
-                                                        Drag.hotSpot.y: height / 2
-                                                        Drag.keys: ["other-layer-seq-" + otherLayerCanvas.parent.entryIdx]
-
-                                                        RowLayout {
-                                                            id: pillOLRow
-                                                            anchors.centerIn: parent
-                                                            spacing: Theme.spacingXS
-
-                                                            Rectangle {
-                                                                width: 16; height: 16; radius: Theme.radiusLG
-                                                                color: settingsDlg.extruderColors[(modelData - 1) % 4]
-                                                                border.width: 1
-                                                                border.color: parent.parent.pillOLDrop.containsDrag ? "white" : "transparent"
-                                                            }
-                                                            Text {
-                                                                text: qsTr("%1").arg(modelData)
-                                                                color: Theme.textOnAccent
-                                                                font.pixelSize: Theme.fontSizeXS
-                                                                font.bold: true
-                                                                Layout.alignment: Qt.AlignVCenter
-                                                            }
-                                                            Text {
-                                                                text: "›"
-                                                                color: Theme.textDisabled
-                                                                font.pixelSize: Theme.fontSizeMD
-                                                                visible: seqIndex < (otherLayerCanvas.parent.seqOrder.length - 1)
-                                                            }
-                                                        }
-
-                                                        Rectangle {
-                                                            anchors.fill: parent
-                                                            radius: Theme.radiusMD
-                                                            color: "transparent"
-                                                            border.width: 1
-                                                            border.color: pillOLDrop.containsDrag ? Theme.accent : (pillOLDragMA.containsMouse ? Theme.borderActive : "transparent")
-                                                            opacity: pillOLDragMA.drag.active ? 0.3 : (pillOLDrop.containsDrag ? 0.15 : 0)
-                                                        }
-
-                                                        DropArea {
-                                                            id: pillOLDrop
-                                                            anchors.fill: parent
-                                                            keys: ["other-layer-seq-" + otherLayerCanvas.parent.entryIdx]
-                                                            onDropped: function(drop) {
-                                                                if (drop.source !== pillOLRow.parent && drop.source.seqIndex !== undefined) {
-                                                                    otherLayerCanvas.parent.swapItems(drop.source.seqIndex, seqIndex)
-                                                                }
-                                                                drop.accepted = true
-                                                            }
-                                                        }
-
-                                                        MouseArea {
-                                                            id: pillOLDragMA
-                                                            anchors.fill: parent
-                                                            cursorShape: Qt.OpenHandCursor
-                                                            drag.target: parent
-                                                            drag.axis: Drag.XAndYAxis
-                                                            hoverEnabled: true
-                                                            onReleased: function() {
-                                                                parent.x = 0
-                                                                parent.y = 0
-                                                                parent.Drag.drop()
-                                                            }
-                                                        }
-                                                    }
-                                                }
+                                        SequenceStrip {
+                                            objectName: "plateRangeOrder" + rangeEntry.index
+                                            order: rangeEntry.modelData.order
+                                            colors: settingsDlg.extruderColors
+                                            onReordered: values => {
+                                                if (root.editorVm?.setPlateOtherLayersSeqOrder(settingsDlg.plateIndex, rangeEntry.index, values))
+                                                    settingsDlg.refreshOrders()
                                             }
                                         }
                                     }
@@ -682,15 +550,16 @@ Item {
                                     compact: true
                                     cxStyle: CxButton.Style.Secondary
                                     onClicked: {
-                                        var count = root.editorVm ? root.editorVm.plateOtherLayersSeqCount(settingsDlg.plateIndex) : 0
-                                        var beginL = 2
-                                        var endL = 100
+                                        const count = settingsDlg.ranges.length
+                                        let beginL = 2
+                                        let endL = 100
                                         // 推断下一个范围的起始层
                                         if (count > 0) {
                                             beginL = (root.editorVm.plateOtherLayersSeqEnd(settingsDlg.plateIndex, count - 1) || 99) + 1
                                             endL = beginL + 100
                                         }
-                                        if (root.editorVm) root.editorVm.addPlateOtherLayersSeqEntry(settingsDlg.plateIndex, beginL, endL)
+                                        if (root.editorVm?.addPlateOtherLayersSeqEntry(settingsDlg.plateIndex, beginL, endL))
+                                            settingsDlg.refreshOrders()
                                     }
                                 }
                             }
@@ -727,6 +596,7 @@ Item {
                     firstLayerSeqChoiceCombo.currentIndex = root.editorVm.plateFirstLayerSeqChoice(settingsDlg.plateIndex)
                     otherLayersSeqChoiceCombo.currentIndex = root.editorVm.plateOtherLayersSeqChoice(settingsDlg.plateIndex)
                 }
+                settingsDlg.refreshOrders()
                 psNameField.forceActiveFocus()
             }
             onClosed: destroy()

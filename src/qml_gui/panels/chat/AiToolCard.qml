@@ -72,8 +72,8 @@ Rectangle {
 
             Rectangle {
                 id: toolStatusDot
-                width: Theme.spacingSM
-                height: Theme.spacingSM
+                Layout.preferredWidth: Theme.spacingSM
+                Layout.preferredHeight: Theme.spacingSM
                 radius: Theme.radiusXS
                 color: toolCard.statusColor
                 // 呼吸动画只在参数仍在流式生成时运行。

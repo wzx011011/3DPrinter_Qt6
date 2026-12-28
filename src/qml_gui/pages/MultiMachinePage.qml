@@ -1595,7 +1595,7 @@ Item {
                     cxStyle: CxButton.Style.Secondary
                     onClicked: {
                         sendToDeviceDialog.close()
-                        Backend.requestSelectTab(Backend.tpMonitor)
+                        Backend.requestSelectTab(Backend.tpDevice)
                     }
                 }
             }

@@ -28,11 +28,22 @@
 
 #ifdef HAS_LIBSLIC3R
 #include <libslic3r/FilamentMixer.hpp>
+#include <libslic3r/Fill/Fill.hpp>
+#include <libslic3r/Fill/FillBase.hpp>
+#include <libslic3r/Layer.hpp>
+#include <tbb/global_control.h>
+#include <libslic3r/Model.hpp>
+#include <libslic3r/Print.hpp>
+#include <libslic3r/TriangleMeshSlicer.hpp>
 #include <libslic3r/Exception.hpp>
 #include <libslic3r/ExPolygon.hpp>
 #include <libslic3r/MultiMaterialSegmentation.hpp>
 #include <libslic3r/GCodeReader.hpp>
 #include <libslic3r/TriangleSelector.hpp>
+#include <libslic3r/ShortEdgeCollapse.hpp>
+#include <libslic3r/TriangleSetSampling.hpp>
+#include "../third_party/OrcaSlicer/tests/filament_group/fg_test_evaluator.hpp"
+#include <libslic3r/GCode/SeamPlacer.hpp>
 #include <libslic3r/Flow.hpp>
 #include <libslic3r/miniz_extension.hpp>  // multi-nozzle batch A: slice_info.config zip read
 #endif
@@ -258,6 +269,12 @@ private slots:
   void test_slice_affecting_bed_change_marks_current_result_stale();
   void test_import_invalidates_slice_output_and_preview_payload();
   void test_previous_gcode_reuse_marks_reused_result_and_refreshes_preview();
+  void crowdedTreeSupportIsIndependentOfWorkerCount();
+  void equalGridAnchorsKeepCompatibleOrder();
+  void nozzleAssignmentReplaysLargeFlushSearch();
+  void seamVisibilityFaceOrder();
+  void seamVisibilityBvhPreservesNearDegenerateHits();
+  void seamVisibilityIgnoresSinglePartOrigin();
   // v2.5.3 precise seam (B3): a PRECISE_SEAM_CENTER modifier really shifts
   // the engine seam into the modifier footprint (real SeamPlacer), and a
   // center-hugging modifier that never reaches a perimeter surfaces the
@@ -335,6 +352,8 @@ private slots:
   void mixedSublayerInterleavedObjects();
   void mixedSublayerPerPartAndVariableHeight();
   void paintedRegionErrorsTranslated();
+  void randomInfillRotationReplaysLayerOrder();
+  void sliceIntersectionRoundsHalfUnitAfterSeparateMultiply();
   void mixedSublayerFailureAndRecovery();
   void mixedSublayerPlateIsolation();
   void mixedSublayerGradientWarning();
@@ -368,7 +387,8 @@ private:
   /// v2.5.3 precise seam helper: configure + slice + return the gcode text
   /// (macros-safe member; plain QVERIFY lambdas cannot return QString).
   PreciseSeamSliceOutcome sliceAndReadGcode(SliceService &slice, ProjectService &project,
-                                            const char *job, QList<QString> *warnings);
+                                            const char *job, QList<QString> *warnings,
+                                            bool centerOnBed = true);
   /// Return whether the model was successfully arranged into the valid bed area.
   /// Upstream multi-plate arrange can still report bed_idx==-1, so callers may skip.
   bool ensureModelOnBed(ProjectService &project) const;
@@ -4331,13 +4351,14 @@ void E2EWorkflowTests::test_import_invalidates_slice_output_and_preview_payload(
 // cannot live inside a QString-returning helper.
 PreciseSeamSliceOutcome E2EWorkflowTests::sliceAndReadGcode(
     SliceService &slice, ProjectService &project,
-    const char *job, QList<QString> *warnings)
+    const char *job, QList<QString> *warnings, bool centerOnBed)
 {
   PreciseSeamSliceOutcome out;
   QSignalSpy finishedSpy(&slice, &SliceService::sliceFinished);
   QSignalSpy failedSpy(&slice, &SliceService::sliceFailed);
   QSignalSpy warningSpy(&slice, &SliceService::sliceStepWarning);
-  ensureModelOnBed(project);
+  if (centerOnBed)
+    ensureModelOnBed(project);
   slice.startSlice(QLatin1String(job));
   const qint64 deadline = QDateTime::currentMSecsSinceEpoch() + 120000;
   while (finishedSpy.count() == 0 && failedSpy.count() == 0
@@ -4464,6 +4485,240 @@ static QList<QVector3D> extractExternalPerimeterSeams(const QString &gcodeText)
   return seams;
 }
 
+void E2EWorkflowTests::seamVisibilityBvhPreservesNearDegenerateHits()
+{
+  using Slic3r::Vec3d;
+  using Slic3r::Vec3f;
+  using Slic3r::SeamPlacerImpl::seam_visibility_first_hit;
+
+  constexpr float p = 0x1p-12f;
+  indexed_triangle_set mesh;
+  mesh.vertices = {Vec3f(0, 0, 0), Vec3f(32, 0, 0), Vec3f(0, 1 + p, 1 + 2 * p)};
+  mesh.indices.emplace_back(0, 1, 2);
+  const Vec3d direction(0, 1, 1 + p);
+  const Vec3d center = (mesh.vertices[1] + mesh.vertices[2]).cast<double>() / 4.0;
+  const Vec3d origin = center - direction / 8.0;
+  const auto nearParallel = seam_visibility_first_hit(mesh, origin, direction);
+  QVERIFY2(nearParallel.has_value(), "Production BVH4 dropped the t=1/8, u=v=1/4 hit");
+  QCOMPARE(*nearParallel, 0);
+  const Vec3d outside = origin + Vec3d(24, 0, 0);
+  QVERIFY(!seam_visibility_first_hit(mesh, outside, direction).has_value());
+
+  // Exercise cancellation in the signed t numerator as well as in det.
+  // The old fused float filter rejects this winding even though t is 1/8.
+  constexpr float q = 0x1p-16f;
+  mesh.vertices = {Vec3f(0, 0, 0), Vec3f(512, 0, 0), Vec3f(0, 16 * (1 + q), 16 * (1 + 2 * q))};
+  const Vec3d reverse(0, -1, -1 - q);
+  const Vec3d reverseOrigin = (mesh.vertices[1] + mesh.vertices[2]).cast<double>() / 4.0 - reverse / 8.0;
+  const auto reverseHit = seam_visibility_first_hit(mesh, reverseOrigin, reverse);
+  QVERIFY2(reverseHit.has_value(), "Production BVH4 dropped the hit with an uncertain signed t numerator");
+  QCOMPARE(*reverseHit, 0);
+}
+
+void E2EWorkflowTests::crowdedTreeSupportIsIndependentOfWorkerCount()
+{
+  using namespace Slic3r;
+  // A bed-seated pedestal and 110 disconnected overhangs starting on the
+  // same layer. The gap from the pedestal prevents cantilever contacts.
+  // Three more islands start on another layer to exercise the contact fit.
+  TriangleMesh mesh = make_cube(8., 8., 8.);
+  for (int y = 0; y < 10; ++y) {
+    for (int x = 0; x < 11; ++x) {
+      TriangleMesh island = make_cube(2.6, 2.6, 1.2);
+      island.translate(14.f + 12.f * x, 12.f * y, 4.f);
+      mesh.merge(island);
+    }
+  }
+  for (int x = 0; x < 3; ++x) {
+    TriangleMesh island = make_cube(2.6, 2.6, 1.2);
+    island.translate(14.f + 12.f * x, 124.f, 6.f);
+    mesh.merge(island);
+  }
+  Model model;
+  auto *instance = model.add_object("Crowded tree support", "", std::move(mesh))->add_instance();
+  instance->set_offset(Vec3d(30., 30., 0.));
+
+  auto config = DynamicPrintConfig::full_print_config();
+  config.set_key_value("enable_support", new ConfigOptionBool(true));
+  config.set_key_value("support_type", new ConfigOptionEnum<SupportType>(stTreeAuto));
+  config.set_key_value("support_style", new ConfigOptionEnum<SupportMaterialStyle>(smsTreeSlim));
+  config.set_key_value("support_critical_regions_only", new ConfigOptionBool(true));
+  config.set_key_value("support_remove_small_overhang", new ConfigOptionBool(true));
+  config.set_key_value("independent_support_layer_height", new ConfigOptionBool(false));
+  config.set_key_value("layer_height", new ConfigOptionFloat(0.2));
+  config.set_key_value("initial_layer_print_height", new ConfigOptionFloat(0.2));
+  config.set_key_value("max_bridge_length", new ConfigOptionFloat(0.));
+  config.set_key_value("raft_layers", new ConfigOptionInt(0));
+
+  std::vector<int64_t> reference;
+  for (size_t concurrency : {size_t(1), size_t(4)}) {
+    tbb::global_control limit(tbb::global_control::max_allowed_parallelism, concurrency);
+    Print print;
+    print.apply(model, config);
+    QCOMPARE(print.objects().size(), size_t(1));
+    print.process();
+
+    std::vector<int64_t> geometry;
+    size_t pathsBelowCrowdedLayer = 0;
+    const auto *object = print.get_object(0);
+    QVERIFY(object->layer_count() > 20);
+    const Layer *crowded = object->get_layer(20);
+    QCOMPARE(crowded->lslices.size(), size_t(111));
+    QCOMPARE(crowded->sharp_tails.size(), size_t(110));
+    QCOMPARE(crowded->loverhangs.size(), size_t(110));
+    for (const SupportLayer *layer : print.get_object(0)->support_layers()) {
+      Polylines paths;
+      layer->support_fills.collect_polylines(paths);
+      if (paths.empty())
+        continue;
+      geometry.push_back(scale_(layer->print_z));
+      geometry.push_back(static_cast<int64_t>(paths.size()));
+      for (const Polyline &path : paths) {
+        QVERIFY(path.points.size() >= 2);
+        if (layer->print_z > 3.0 && layer->print_z < 4.0)
+          ++pathsBelowCrowdedLayer;
+        geometry.push_back(static_cast<int64_t>(path.points.size()));
+        for (const Point &point : path.points) {
+          geometry.push_back(point.x());
+          geometry.push_back(point.y());
+        }
+      }
+    }
+
+    // A few contacts from the three higher islands cannot satisfy this
+    // floor. The crowded layer must retain its critical support paths.
+    QVERIFY2(pathsBelowCrowdedLayer > 100,
+             "Expected extruded tree paths near the 110 critical overhangs");
+    if (concurrency == 1)
+      reference = std::move(geometry);
+    else
+      QVERIFY2(geometry == reference, "Tree support layer heights and extrusion paths changed with TBB concurrency");
+  }
+}
+
+void E2EWorkflowTests::equalGridAnchorsKeepCompatibleOrder()
+{
+  using namespace Slic3r;
+  // Symmetric grid. Taking equal arcs in input order reversed this whole
+  // traversal, changing both the incoming travel and the next wipe.
+  constexpr int mm = 1000000;
+  constexpr int width = 38 * mm;
+  const ExPolygon boundary(Points{{0, 0}, {width, 0}, {width, width}, {0, width}});
+  Polylines input, result;
+  for (int offset = mm - width; offset < width; offset += 5 * mm) {
+    const int l = std::max(-offset, 0), r = std::min(width - offset, width);
+    input.emplace_back(Point(l, l + offset), Point(r, r + offset));
+    input.emplace_back(Point(l, width - l - offset), Point(r, width - r - offset));
+  }
+  FillParams params;
+  params.anchor_length = 1.8f;
+  params.anchor_length_max = 20.f;
+  Fill::connect_infill(std::move(input), boundary, result, 0.45, params);
+  QCOMPARE(result.size(), size_t(1));
+  const auto &points = result.front().points;
+  QCOMPARE(points.size(), size_t(62));
+  QCOMPARE(points.front().x(), 200000);
+  QCOMPARE(points.front().y(), width);
+  QCOMPARE(points.back().x(), 200000);
+  QCOMPARE(points.back().y(), 0);
+}
+
+void E2EWorkflowTests::nozzleAssignmentReplaysLargeFlushSearch()
+{
+  const auto fixture = QStringLiteral(QT_TESTCASE_SOURCEDIR)
+      + QStringLiteral("/third_party/OrcaSlicer/tests/filament_group/golden/config_c/stress_66.json");
+  QVERIFY(QFileInfo::exists(fixture));
+  const auto data = Slic3r::FGTest::load_test_case(fixture.toStdString());
+  const auto &context = data.context;
+  // Six nozzles and 16 used filaments exceed the enumeration threshold even
+  // after deduplication. Exercise the real clustering, AMS and cost functions.
+  QCOMPARE(context.nozzle_info.nozzle_list.size(), size_t(6));
+  QCOMPARE(Slic3r::collect_sorted_used_filaments(context.model_info.layer_filaments).size(), size_t(16));
+  Slic3r::ClusteringBudget budget;
+  budget.timeout_ms = 0;
+  auto solve = [&](size_t workers) {
+    tbb::global_control limit(tbb::global_control::max_allowed_parallelism, workers);
+    return Slic3r::FGTest::run_and_evaluate(context, budget);
+  };
+  const auto a = solve(1);
+  const auto b = solve(4);
+  QVERIFY(a.constraints_ok && b.constraints_ok);
+  QCOMPARE(a.filament_map.size(), size_t(16));
+  QVERIFY(a.filament_map == b.filament_map);
+  QCOMPARE(a.flush_cost, b.flush_cost);
+  QVERIFY(data.base_result.has_value());
+  QVERIFY(a.flush_cost <= data.base_result->flush_cost);
+  QCOMPARE(a.filament_map, std::vector<int>({2, 1, 3, 2, 0, 0, 0, 5, 5, 3, 1, 4, 2, 0, 0, 5}));
+}
+
+void E2EWorkflowTests::seamVisibilityFaceOrder()
+{
+  // Each disconnected face has a collapsible edge. A single removal
+  // exposes the first choice and the complete order of surviving faces
+  // that area-weighted seam sampling consumes. X identifies the face.
+  indexed_triangle_set mesh;
+  for (int i = 0; i < 12; ++i) {
+    mesh.vertices.emplace_back(float(i), 0.f, 0.f);
+    mesh.vertices.emplace_back(float(i), 0.125f, 0.f);
+    mesh.vertices.emplace_back(float(i), 0.f, 1.f);
+    mesh.indices.emplace_back(3 * i, 3 * i + 1, 3 * i + 2);
+  }
+  auto repeat = mesh;
+  Slic3r::its_short_edge_collpase(mesh, 11);
+  Slic3r::its_short_edge_collpase(repeat, 11);
+  QCOMPARE(mesh.indices.size(), size_t(11));
+  QVERIFY(mesh.indices == repeat.indices);
+  QVERIFY(mesh.vertices == repeat.vertices);
+  QList<int> order;
+  for (const auto &face : mesh.indices)
+    order.append(int(mesh.vertices.at(size_t(face[0])).x()));
+  const auto samples = Slic3r::sample_its_uniform_parallel(16, mesh);
+  QCOMPARE(samples.triangle_indices, std::vector<size_t>({10, 7, 1, 6, 7, 8, 0, 0, 3, 1, 8, 10, 6, 2, 1, 1}));
+  // Win64 2.5.3 uses a forward multiply-high shuffle. Seed 27644437 discards face 7.
+  QCOMPARE(order, QList<int>({2, 3, 6, 9, 8, 10, 0, 5, 1, 11, 4}));
+}
+
+void E2EWorkflowTests::seamVisibilityIgnoresSinglePartOrigin()
+{
+  // Same sphere and world transform. An OWzx 3MF retains the component
+  // origin, whereas the upstream importer folds it into the instance.
+  const auto sphere = Slic3r::make_sphere(50., 0.0393);
+  QVERIFY(sphere.its.indices.size() > 16000);
+  QList<QVector3D> reference;
+  for (bool retained : {false, true}) {
+    ProjectService project;
+    SliceService slice(&project);
+    QSignalSpy loaded(&project, &ProjectService::loadFinished);
+    QVERIFY(project.loadFile(kStlPath));
+    QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 10000);
+    auto *object = project.rawModel()->objects.at(0);
+    QCOMPARE(object->volumes.size(), size_t(1));
+    const Slic3r::Vec3d origin(retained ? 110. : 0., retained ? 110. : 0., retained ? 50. : 0.);
+    auto *volume = object->volumes.front();
+    volume->set_mesh(sphere);
+    volume->set_transformation(Slic3r::Transform3d::Identity());
+    volume->set_offset(origin);
+    auto *instance = object->instances.at(0);
+    instance->set_transformation(Slic3r::Geometry::Transformation());
+    instance->set_offset(Slic3r::Vec3d(110., 110., 50.) - origin);
+    object->invalidate_bounding_box();
+    const Slic3r::Transform3d pose = instance->get_matrix() * volume->get_matrix();
+    slice.setBedShape({{0, 0}, {220, 0}, {220, 220}, {0, 220}});
+    slice.setMergedPresetConfig({{"printable_height", 250.0}, {"nozzle_diameter", QVariantList{0.4}},
+                                 {"seam_position", "aligned"}, {"layer_height", 0.2}});
+    const auto out = sliceAndReadGcode(slice, project, "seam_origin", nullptr, false);
+    QVERIFY2(out.ok, qPrintable(out.failReason));
+    QVERIFY(volume->get_offset().isApprox(origin));
+    QVERIFY((instance->get_matrix() * volume->get_matrix()).isApprox(pose));
+    const auto seams = extractExternalPerimeterSeams(out.gcode);
+    QVERIFY(seams.size() >= 450);
+    if (!retained)
+      reference = seams;
+    else
+      QCOMPARE(seams, reference);
+  }
+}
+
 void E2EWorkflowTests::test_precise_seam_modifier_shifts_seam()
 {
   // Config: tiny bed-independent minimal preset + deterministic BACK seam so
@@ -4556,9 +4811,8 @@ void E2EWorkflowTests::test_precise_seam_modifier_shifts_seam()
     const float dx = s.y() - pinX; // slic3r x
     const float dy = s.z() - pinY; // slic3r y
     QVERIFY2(QVector2D(dx, dy).length() < 5.0f,
-             qPrintable(QStringLiteral("in-span layer z=%.2f seam (%.2f,%.2f) not in the "
-                                      "modifier footprint")
-                            .arg(double(s.x())).arg(double(s.y())).arg(double(s.z()))));
+             qPrintable(QStringLiteral("in-span layer z=%1 seam (%2,%3) not in the modifier footprint")
+                            .arg(s.x(), 0, 'f', 2).arg(s.y(), 0, 'f', 2).arg(s.z(), 0, 'f', 2)));
   }
   QVERIFY2(inSpan >= 20,
            qPrintable(QStringLiteral("too few in-span layers sampled: %1 (of %2 layers)")
@@ -6974,6 +7228,74 @@ void E2EWorkflowTests::mixedSublayerPerPartAndVariableHeight()
   MixedDeposits actual;
   QVERIFY(actual.read(variable.outputPath, 0., 110.));
   QCOMPARE(actual.atZ.keys().mid(0, 7), (QList<int>{200, 380, 400, 480, 500, 580, 600}));
+}
+
+void E2EWorkflowTests::randomInfillRotationReplaysLayerOrder()
+{
+#ifndef HAS_LIBSLIC3R
+  QSKIP("Requires libslic3r");
+#else
+  using namespace Slic3r;
+  Model model;
+  model.add_object("Rotation template cube", "", make_cube(20., 20., 2.))->add_instance();
+  Print print;
+  auto config = DynamicPrintConfig::full_print_config();
+  config.set_key_value("raft_layers", new ConfigOptionInt(0));
+  print.apply(model, config);
+  QCOMPARE(print.objects().size(), size_t(1));
+  auto *object = print.get_object(0);
+  object->clear_layers();
+  constexpr int firstLayerId = 8;
+  for (int i = 0; i < 4; ++i)
+    object->add_layer(firstLayerId + i, 0.25, (i + 1) * 0.25, (i + 0.5) * 0.25);
+
+  // The first two layers use the full-range random joint. The other two
+  // apply random jitter to a linear turn that starts at 90 degrees.
+  const std::string rotationTemplate = "+90~2,+90^2";
+  const double expectedDegrees[] = {
+    90. * 41. / 32767.,
+    90. * 18467. / 32767.,
+    90. + 90. * 6334. / 32767.,
+    135. + 90. * 26500. / 32767.
+  };
+  for (const int i : {3, 1, 0, 2, 1, 3}) {
+    const double radians = calculate_infill_rotation_angle(object, firstLayerId + i, 0., rotationTemplate);
+    QVERIFY(std::abs(radians - expectedDegrees[i] * (PI / 180.)) < 1e-12);
+  }
+#endif
+}
+
+void E2EWorkflowTests::sliceIntersectionRoundsHalfUnitAfterSeparateMultiply()
+{
+#ifndef HAS_LIBSLIC3R
+  QSKIP("Requires libslic3r");
+#else
+  using namespace Slic3r;
+  // Cancel the slicer's XY upscaling so that the half-unit-sensitive
+  // coordinates are represented exactly as binary32 on every platform.
+  MeshSlicingParams params;
+  params.trafo.scale(Vec3d(SCALING_FACTOR, SCALING_FACTOR, 1.));
+  indexed_triangle_set mesh;
+  mesh.vertices = {{2000001.5f, 0.f, 3.f}, {-1000000.f, 0.f, 0.f},
+                   {-1000000.f, 3000000.f, 0.f}, {-4000000.f, 0.f, 0.f}};
+  mesh.indices = {{1, 3, 2}, {1, 2, 0}, {2, 3, 0}, {3, 1, 0}};
+
+  // At z=1 the edge from vertex 1 to vertex 0 should land at (1, 0).
+  // A fused multiply-add puts it below x=0.5 and incorrectly emits (0, 0).
+  const auto check = [](const Polygons &loops) {
+    QCOMPARE(loops.size(), size_t(1));
+    const Points &points = loops.front().points;
+    QCOMPARE(points.size(), size_t(3));
+    QVERIFY(std::find(points.begin(), points.end(), Point(1, 0)) != points.end());
+    QVERIFY(std::find(points.begin(), points.end(), Point(0, 0)) == points.end());
+    QVERIFY(std::find(points.begin(), points.end(), Point(1, 2000000)) != points.end());
+    QVERIFY(std::find(points.begin(), points.end(), Point(-1999999, 0)) != points.end());
+  };
+  check(slice_mesh(mesh, 1.f, params));
+  const auto layers = slice_mesh(mesh, std::vector<float>{1.f, 2.f}, params);
+  QCOMPARE(layers.size(), size_t(2));
+  check(layers.front());
+#endif
 }
 
 void E2EWorkflowTests::paintedRegionErrorsTranslated()

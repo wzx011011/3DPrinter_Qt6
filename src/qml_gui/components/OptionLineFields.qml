@@ -51,7 +51,7 @@ Item {
         id: grid
         columns: root.stacked ? 1 : Math.max(1, root.memberCount)
         rowSpacing: root.memberGap
-        columnSpacing: 10
+        columnSpacing: Theme.insetMD
 
         Repeater {
             model: members

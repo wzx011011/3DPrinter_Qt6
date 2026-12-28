@@ -3,21 +3,25 @@
 #include <QJsonDocument>
 #include <QUuid>
 
+#include <optional>
+
 namespace OWzx
 {
 
 namespace
 {
 
-QJsonObject parseObjectOrWrapRaw(const QString &raw)
+constexpr qsizetype kMaxSseBufferBytes = 16 * 1024 * 1024;
+
+std::optional<QJsonObject> parseObjectOrWrapRaw(const QString &raw)
 {
   if (raw.trimmed().isEmpty())
-    return {};
+    return QJsonObject{};
   QJsonParseError err{};
   const QJsonDocument doc = QJsonDocument::fromJson(raw.toUtf8(), &err);
   if (err.error == QJsonParseError::NoError && doc.isObject())
     return doc.object();
-  return {};
+  return std::nullopt;
 }
 
 // Tool-argument draft progress throttling: emit the first chunk immediately,
@@ -58,8 +62,14 @@ void AnthropicSseParser::feed(const QByteArray &chunk, const TextDeltaCallback &
 
 void AnthropicSseParser::feed(const QByteArray &chunk, const SseStreamCallbacks &callbacks)
 {
-  if (chunk.isEmpty())
+  if (chunk.isEmpty() || m_hasError)
     return;
+  if (m_buffer.size() + chunk.size() > kMaxSseBufferBytes) {
+    m_buffer.clear();
+    m_hasError = true;
+    m_errorMessage = QStringLiteral("Anthropic SSE stream buffer exceeded 16 MiB limit");
+    return;
+  }
   m_buffer.append(chunk);
   // Normalize CRLF to LF for uniform SSE delimiter scanning.
   m_buffer.replace("\r\n", "\n");
@@ -251,9 +261,19 @@ SseTurnParseResult AnthropicSseParser::finalize()
     call.id = st.id.isEmpty() ? QUuid::createUuid().toString(QUuid::WithoutBraces) : st.id;
     call.name = st.name;
     call.rawArguments = st.rawJson;
-    call.input = !st.rawJson.trimmed().isEmpty()
-        ? parseObjectOrWrapRaw(st.rawJson)
-        : st.initialInput;
+    if (!st.rawJson.trimmed().isEmpty()) {
+      const auto parsedInput = parseObjectOrWrapRaw(st.rawJson);
+      if (!parsedInput.has_value()) {
+        // Never execute a truncated or malformed tool call with empty arguments.
+        res.hasError = true;
+        res.diagnostic = QStringLiteral("invalid_tool_call");
+        res.toolCalls.clear();
+        return res;
+      }
+      call.input = *parsedInput;
+    } else {
+      call.input = st.initialInput;
+    }
     res.toolCalls.append(std::move(call));
   }
   if (res.assistantText.trimmed().isEmpty() && res.toolCalls.isEmpty()
@@ -285,8 +305,14 @@ void OpenAiSseParser::feed(const QByteArray &chunk, const TextDeltaCallback &onT
 
 void OpenAiSseParser::feed(const QByteArray &chunk, const SseStreamCallbacks &callbacks)
 {
-  if (chunk.isEmpty())
+  if (chunk.isEmpty() || m_hasError)
     return;
+  if (m_buffer.size() + chunk.size() > kMaxSseBufferBytes) {
+    m_buffer.clear();
+    m_hasError = true;
+    m_errorMessage = QStringLiteral("OpenAI SSE stream buffer exceeded 16 MiB limit");
+    return;
+  }
   m_buffer.append(chunk);
   m_buffer.replace("\r\n", "\n");
 
@@ -411,7 +437,15 @@ SseTurnParseResult OpenAiSseParser::finalize()
     call.id = acc.id.isEmpty() ? QUuid::createUuid().toString(QUuid::WithoutBraces) : acc.id;
     call.name = acc.name;
     call.rawArguments = acc.rawArguments;
-    call.input = parseObjectOrWrapRaw(acc.rawArguments);
+    const auto parsedInput = parseObjectOrWrapRaw(acc.rawArguments);
+    if (!parsedInput.has_value()) {
+      // Never execute a truncated or malformed tool call with empty arguments.
+      res.hasError = true;
+      res.diagnostic = QStringLiteral("invalid_tool_call");
+      res.toolCalls.clear();
+      return res;
+    }
+    call.input = *parsedInput;
     res.toolCalls.append(std::move(call));
   }
   if (res.assistantText.trimmed().isEmpty() && res.toolCalls.isEmpty()

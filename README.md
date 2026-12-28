@@ -194,9 +194,29 @@ python3 -m pip install "build123d>=0.14"      # OpenCASCADE B-Rep sandbox
 python3 -m unittest discover -s tests/cad -v  # Sandbox smoke tests
 ```
 
+### Optional four-view vehicle fitting
+
+Open File → Import → Multi-view reconstruction → Local car model. **Build from views** measures four transparent elevations and constructs a 120 mm car without loading a vehicle template. Use matching front, left, rear and right images with visible rims, wheels and a transparent background. This mode approximates low passenger cars with symmetric bodywork. You can still select the Zeekr 001 Plus template explicitly. Both modes compare projected silhouettes and produce a color GLB for viewing and a single solid STL for the plate. See the [input and verification guide](docs/Pixal3D多视角重建.md).
+
+**Refine with Max…** is optional after **Build from views**. Enable the AI assistant and select a signed-in Codex CLI with `gpt-6.3-astra`. **Send and refine** authorizes one request using your account quota. It sends four photo comparisons, two model previews and measurements. The app checks the returned numeric adjustments, rebuilds locally and keeps the original available. Use the version selector to decide which STL goes on the plate. Building from views alone stays offline.
+
+The app embeds the fitting code. Install the optional Python 3.12 runtime once per user from the repository root.
+
+```sh
+python3.12 -m venv "$HOME/.cache/owzx-vehicle-fit"
+"$HOME/.cache/owzx-vehicle-fit/bin/python" -m pip install --only-binary=:all: -r scripts/cad/vehicle_fit/requirements.txt
+```
+
+```powershell
+py -3.12 -m venv "$HOME/.cache/owzx-vehicle-fit"
+& "$HOME/.cache/owzx-vehicle-fit/Scripts/python.exe" -m pip install --only-binary=:all: -r scripts/cad/vehicle_fit/requirements.txt
+```
+
+Alternatively set `OWZX_VEHICLE_PYTHON` to the absolute path of a trusted interpreter with these dependencies. Configure CMake with the runtime present to register the additional `VehicleFitTests` and `VehiclePanelTests` suites (and `ThreejsSandboxTests` is registered alongside `CadSandboxTests` when Python 3 is available). The application does not install these packages or require them for ordinary slicing.
+
 ## Project Status & Scope
 
-- **Ready on macOS (Apple Silicon)**: complete offline slicing workflow, multi-plate preview caching, dual-engine AI parametric CAD, Vibe 3D posing/sculpting/part replacement, optional on-demand local Qwen 1.5B/7B, 6 languages, headless CLI, and 55/55 offscreen test suites passing.
+- **Ready on macOS (Apple Silicon)**: complete offline slicing workflow, multi-plate preview caching, dual-engine AI parametric CAD, Vibe 3D posing/sculpting/part replacement, optional on-demand local Qwen 1.5B/7B, 6 languages, headless CLI, and full offscreen CTest suite coverage (including `ThreejsSandboxTests`, plus `VehicleFitTests` and `VehiclePanelTests` when the optional vehicle runtime is present).
 - **In progress / deferred**:
   - **Windows host validation**: D3D11 visual verification and Windows installer testing remain open; Windows CAD script execution stays disabled until OS-level sandboxing is implemented ([docs/windows-release.md](docs/windows-release.md)).
   - **Apple notarization**: current macOS trial DMGs use ad-hoc signing (`Right-Click → Open` on first launch).

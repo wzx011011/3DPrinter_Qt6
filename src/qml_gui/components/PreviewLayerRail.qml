@@ -435,6 +435,7 @@ Item {
             }
 
             component LayerHandle: Rectangle {
+                id: layerHandle
                 required property bool lower
                 readonly property var endpoint: lower ? layerRangeSlider.first : layerRangeSlider.second
                 readonly property bool selected: layerRangeSlider.lowerHandleSelected === lower
@@ -453,8 +454,8 @@ Item {
                     anchors.centerIn: parent
                     width: 8
                     height: 2
-                    radius: 1
-                    color: selected ? Theme.accent : Theme.textSecondary
+                    radius: height / 2
+                    color: layerHandle.selected ? Theme.accent : Theme.textSecondary
                 }
             }
 
@@ -546,6 +547,7 @@ Item {
             // IMSlider.cpp:1773-1781 keeps both layer/Z values visible.
             // Dock the same labels above the legend while it is expanded.
             component HandleBadge: Rectangle {
+                id: handleBadge
                 readonly property bool isActive: root.previewVm
                     && !root.previewVm.singleLayer
                     && layerRangeSlider.lowerHandleSelected === activeWhenLower
@@ -586,10 +588,10 @@ Item {
                     // UI-review-helium P2: the active handle badge rode a
                     // hardcoded #FFFFFF; the on-accent token carries the same
                     // role (white-on-accent) through the token table.
-                    color: isActive ? Theme.textOnAccent : Theme.textPrimary
-                    text: root.previewVm && root.totalLayers > 0 && handleItem
+                    color: handleBadge.isActive ? Theme.textOnAccent : Theme.textPrimary
+                    text: root.previewVm && root.totalLayers > 0 && handleBadge.handleItem
                           ? root.previewVm.layerRailBadgeText(
-                                Math.round(activeWhenLower
+                                Math.round(handleBadge.activeWhenLower
                                            ? layerRangeSlider.first.value
                                            : layerRangeSlider.second.value),
                                 root.measurementUnits)
@@ -651,7 +653,7 @@ Item {
                         border.color: Theme.bgBase
                         color: {
                             // TickType: PausePrint=0, CustomGcode=1, Template=2, ToolChange=3, ColorChange=4
-                            switch(tickType) {
+                            switch(tickDelegate.tickType) {
                             case 0: return Theme.statusWarning    // PausePrint - orange
                             case 1: return Theme.accentSubtle     // CustomGcode - deep green (distinct from ColorChange)
                             case 3: return Theme.statusInfo       // ToolChange - blue
@@ -700,9 +702,9 @@ Item {
                         preventStealing: true
                         onPressed: function(mouse) {
                             if (!root.previewVm || root.lastLayerIndex <= 0) return
-                            tickDelegate.dragFromLayer = tickLayer
+                            tickDelegate.dragFromLayer = tickDelegate.tickLayer
                             tickDelegate.dragging = true
-                            tickDelegate.dragY = tickY - 4
+                            tickDelegate.dragY = tickDelegate.tickY - 4
                         }
                         onPositionChanged: function(mouse) {
                             if (!tickDelegate.dragging) return
@@ -740,7 +742,7 @@ Item {
                       : 0) - 5
                 width: 10
                 height: 10
-                radius: 5
+                radius: height / 2
                 z: 4
                 color: Theme.statusError
                 border.width: 1

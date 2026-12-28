@@ -170,7 +170,13 @@ void PrintHostUploadQueue::startNext()
   };
 
   emit jobsChanged();
-  m_activeHandle = client->upload(m_nam, upload, callbacks);
+  PrintHostUploadHandle *handle = client->upload(m_nam, upload, callbacks);
+  // If upload() settled synchronously (e.g. missing source, bad CA, or
+  // empty apiKey), m_activeId has already been cleared or advanced to the
+  // next queued job -- do not overwrite m_activeHandle with a stale handle.
+  if (m_activeId != jobId)
+    return;
+  m_activeHandle = handle;
   // A cancel that raced ahead of the handle creation routes through the
   // already-cancelled flag; abort it now so the session ends.
   if (m_activeHandle && recordById(jobId)

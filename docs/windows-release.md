@@ -2,6 +2,26 @@
 
 [Windows 工作流](../.github/workflows/tag-build.yml)使用 Windows Server 2022、MSVC 2022 x64、Qt 6.12、CMake 3.31、Ninja、Python 3.12 和 Inno Setup 6。以同次运行的提交、子模块、补丁、生成版本、测试报告和安装包 SHA-256 关联证据。未提交的本地文件不会进入 GitHub Actions。
 
+## 在已有的 Windows 工作区复验
+
+Qt 6.12 MSVC x64 套件需包含 Qt Serial Port，供 Qt Positioning 的 NMEA 插件使用。打包时从构建目录复制原生依赖，Qt 库统一由本次套件的 `windeployqt` 部署。`Assert-WindowsQtRuntime` 核对版本、套件来源和插件依赖，避免复用旧构建目录中遗留的 Qt 库。
+
+从仓库根目录执行。先确认 `cmake --version` 使用 3.31 系列，`DEPS_PREFIX` 指向本机的 OrcaSlicer 依赖安装目录。如果旧前缀中的 CGAL 缺少 `CGAL/Named_function_parameters.h`，可将[上游固定的 CGAL 6.2.1](../third_party/OrcaSlicer/deps/CGAL/CGAL.cmake) 独立安装在项目的 `.deps` 目录，用 `CGAL_DIR` 指向包含 `CGALConfig.cmake` 的目录。这样可以保留共用前缀，避免影响其他项目。
+
+以下示例适用于 16 GiB 内存、已准备好独立 CGAL 和 Qt 套件的机器。两个并发参数分别限制 Ninja 总并发数和引擎编译并发数。MSVC 报 C1060 时先查看系统可提交内存，必要时将两项均降至 1，在同一 `build/` 目录续编。
+
+```powershell
+$env:CGAL_DIR = (Resolve-Path .\.deps\CGAL-6.2.1\lib\cmake\CGAL).Path
+$env:CMAKE_BUILD_PARALLEL_LEVEL = '2'
+$env:OWZX_ENGINE_COMPILE_JOBS = '2'
+$env:OWZX_RENDER_BENCH = '1'
+$env:OWZX_RENDER_BENCH_BACKEND = 'd3d11'
+$env:OWZX_SLICE_GATE = 'force'
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\auto_verify_with_vcvars.ps1
+```
+
+本机验证指定版本的安装包时，在构建前设置 `OWZX_RELEASE_VERSION` 为与候选包相同的版本号。脚本将嵌入 QML 并重新配置同一个构建目录。Windows 启动探针为每次验证创建独立的临时配置目录，核对 INI 路径、Qt 数据目录和首帧日志。启动日志会显示该次目录。日常启动不设置 `OWZX_ISOLATED_HOME`。
+
 ## 选择入口
 
 | 事件 | 用途 | 可产生的结果 |

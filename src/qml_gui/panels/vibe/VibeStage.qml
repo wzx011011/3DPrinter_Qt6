@@ -16,10 +16,10 @@ Rectangle {
     property bool rotating: false
     readonly property bool comparing: vm.ready
     readonly property int view: comparing ? compareView : editView
-    readonly property color ink: Theme.isDark ? "#8cdecd" : "#146e64"
+    readonly property color ink: Theme.vibeInk
     clip: true
     gradient: Gradient {
-        GradientStop { position: 0; color: Theme.isDark ? "#202d32" : "#eaf1f0" }
+        GradientStop { position: 0; color: Theme.vibeBackdrop }
         GradientStop { position: 1; color: Theme.bgInset }
     }
 

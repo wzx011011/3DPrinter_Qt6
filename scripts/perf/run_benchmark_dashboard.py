@@ -24,7 +24,6 @@ import os
 from pathlib import Path
 import platform
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -823,7 +822,7 @@ def dashboard_metrics(report: dict, baseline: dict | None) -> list[dict]:
             continue
         target = ROADMAP_TARGETS.get(key)
 
-        def display(v: float | None) -> str:
+        def display(v: float | None, unit: str = unit) -> str:
             if v is None:
                 return "—"
             return fmt_ms(v) if unit == "ms" else f"{v:,.1f} {unit}"

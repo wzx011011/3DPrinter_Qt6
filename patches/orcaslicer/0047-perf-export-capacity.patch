@@ -1,0 +1,76 @@
+diff --git a/src/libslic3r/GCode.cpp b/src/libslic3r/GCode.cpp
+--- a/src/libslic3r/GCode.cpp
++++ b/src/libslic3r/GCode.cpp
+@@ -3580,16 +3580,17 @@
+     return active_tools;
+ }
+ 
+-static size_t count_entity_points(const ExtrusionEntity *entity)
++static size_t count_entity_points(const ExtrusionEntity *entity, size_t &paths)
+ {
+     if (entity == nullptr)
+         return 0;
+     if (entity->is_collection()) {
+         size_t n = 0;
+         for (const ExtrusionEntity *child : static_cast<const ExtrusionEntityCollection *>(entity)->entities)
+-            n += count_entity_points(child);
++            n += count_entity_points(child, paths);
+         return n;
+     }
++    ++paths;
+     if (entity->is_loop()) {
+         size_t n = 0;
+         for (const ExtrusionPath &p : static_cast<const ExtrusionLoop *>(entity)->paths)
+@@ -3607,21 +3608,23 @@
+     return 0;
+ }
+ 
+-static size_t estimate_print_moves(const Print &print)
++static size_t estimate_print_moves(const Print &print, size_t &paths)
+ {
+     size_t total = 0;
+     for (const PrintObject *obj : print.objects()) {
+-        size_t obj_pts = 0;
++        size_t obj_pts = 0, obj_paths = 0;
+         for (const Layer *layer : obj->layers()) {
+             for (const LayerRegion *region : layer->regions()) {
+-                obj_pts += count_entity_points(&region->perimeters);
+-                obj_pts += count_entity_points(&region->fills);
+-                obj_pts += count_entity_points(&region->thin_fills);
++                obj_pts += count_entity_points(&region->perimeters, obj_paths);
++                obj_pts += count_entity_points(&region->fills, obj_paths);
++                obj_pts += count_entity_points(&region->thin_fills, obj_paths);
+             }
+         }
+         for (const SupportLayer *sl : obj->support_layers())
+-            obj_pts += count_entity_points(&sl->support_fills);
+-        total += obj_pts * std::max<size_t>(1, obj->instances().size());
++            obj_pts += count_entity_points(&sl->support_fills, obj_paths);
++        const size_t instances = std::max<size_t>(1, obj->instances().size());
++        total += obj_pts * instances;
++        paths += obj_paths * instances;
+     }
+     return total;
+ }
+@@ -4862,8 +4865,19 @@
+ 
+         // Pre-reserve GCodeProcessor::m_result.moves so MoveVertex storage allocates once instead of reallocating repeatedly.
+         {
+-            const size_t est = estimate_print_moves(print);
+-            m_processor.reserve_moves(std::min<size_t>(est + est / 8 + 4096, 8 * 1024 * 1024));
++            size_t paths = 0;
++            const size_t points = estimate_print_moves(print, paths);
++            // In addition to the toolpath, account for interpolated speed vertices
++            // and path transitions (travel, retract, lift, prime and speed changes).
++            // Very fragmented prints should not force a large speculative commit.
++            constexpr size_t cap = 8 * 1024 * 1024;
++            const size_t base = std::min(points + points / 8 + 4096, cap);
++            const size_t estimate = points + 3 * points / 4 + std::min(points, 10 * paths) + 4096;
++            try {
++                m_processor.reserve_moves(std::min({estimate, base + 1024 * 1024, cap}));
++            } catch (const std::bad_alloc&) {
++                m_processor.reserve_moves(base);
++            }
+         }
+ 
+         // Do all objects for each layer.

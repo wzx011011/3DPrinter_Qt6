@@ -13,7 +13,7 @@ import OWzx
 // (upstream builds the tree by walking each entry's parent path,
 // FileArchiveDialog.cpp:204-252) with every folder expanded by default
 // (AddFile → Expand, :43). OWzx enumerates the importable model entries
-// (*.stl/*.obj/*.3mf/*.amf/*.step/*.stp) via
+// (*.stl/*.obj/*.glb/*.3mf/*.amf/*.step/*.stp) via
 // EditorViewModel::listArchiveEntries (miniz central directory, no
 // extraction) and imports the checked entries through
 // EditorViewModel::importArchiveEntries (extract to temp + normal loadFile).
@@ -54,7 +54,7 @@ CxDialog {
 
     readonly property int checkedCount: {
         var count = 0
-        for (var key in checkedEntries)
+        for (let key in checkedEntries)
             if (checkedEntries[key])
                 ++count
         return count
@@ -67,10 +67,10 @@ CxDialog {
     // Collect every folder prefix of the archive entries that sits below
     // (and including) the given folder path.
     function collectFoldersUnder(path, list) {
-        for (var i = 0; i < entries.length; ++i) {
-            var parts = entries[i].split("/")
-            for (var d = 0; d < parts.length - 1; ++d) {
-                var folderPath = parts.slice(0, d + 1).join("/")
+        for (let i = 0; i < entries.length; ++i) {
+            let parts = entries[i].split("/")
+            for (let d = 0; d < parts.length - 1; ++d) {
+                let folderPath = parts.slice(0, d + 1).join("/")
                 if ((path === "" || folderPath.indexOf(path + "/") === 0) && list.indexOf(folderPath) < 0)
                     list.push(folderPath)
             }
@@ -82,29 +82,29 @@ CxDialog {
     // any node untoggles its whole ancestor folder chain (untoggle_folders, :107-114).
     function setEntryChecked(path, isFolder, checked) {
         var nextFiles = {}
-        for (var key in checkedEntries)
+        for (let key in checkedEntries)
             nextFiles[key] = checkedEntries[key]
         var nextFolders = {}
-        for (var folderKey in folderChecked)
+        for (let folderKey in folderChecked)
             nextFolders[folderKey] = folderChecked[folderKey]
 
         if (isFolder) {
             nextFolders[path] = checked
-            var prefix = path + "/"
-            for (var i = 0; i < entries.length; ++i)
+            let prefix = path + "/"
+            for (let i = 0; i < entries.length; ++i)
                 if (entries[i].indexOf(prefix) === 0)
                     nextFiles[entries[i]] = checked
-            var descendants = []
+            let descendants = []
             collectFoldersUnder(path, descendants)
-            for (var j = 0; j < descendants.length; ++j)
+            for (let j = 0; j < descendants.length; ++j)
                 nextFolders[descendants[j]] = checked
         } else {
             nextFiles[path] = checked
         }
 
         if (!checked) {
-            var parts = path.split("/")
-            for (var d = 0; d < parts.length - 1; ++d)
+            let parts = path.split("/")
+            for (let d = 0; d < parts.length - 1; ++d)
                 nextFolders[parts.slice(0, d + 1).join("/")] = false
         }
 
@@ -117,10 +117,10 @@ CxDialog {
     function setAllChecked(checked) {
         var nextFiles = {}
         var nextFolders = {}
-        for (var i = 0; i < entries.length; ++i) {
+        for (let i = 0; i < entries.length; ++i) {
             nextFiles[entries[i]] = checked
-            var parts = entries[i].split("/")
-            for (var d = 0; d < parts.length - 1; ++d)
+            let parts = entries[i].split("/")
+            for (let d = 0; d < parts.length - 1; ++d)
                 nextFolders[parts.slice(0, d + 1).join("/")] = checked
         }
         checkedEntries = nextFiles
@@ -129,7 +129,7 @@ CxDialog {
 
     function toggleFolderExpanded(path) {
         var next = {}
-        for (var key in folderExpanded)
+        for (let key in folderExpanded)
             next[key] = folderExpanded[key]
         next[path] = !root.isFolderExpanded(path)
         folderExpanded = next
@@ -143,12 +143,12 @@ CxDialog {
         var folderIndex = {}
         var roots = []
         var sorted = entries.slice().sort()
-        for (var i = 0; i < sorted.length; ++i) {
-            var parts = sorted[i].split("/")
-            var siblings = roots
-            for (var d = 0; d < parts.length - 1; ++d) {
-                var folderPath = parts.slice(0, d + 1).join("/")
-                var folder = folderIndex[folderPath]
+        for (let i = 0; i < sorted.length; ++i) {
+            let parts = sorted[i].split("/")
+            let siblings = roots
+            for (let d = 0; d < parts.length - 1; ++d) {
+                let folderPath = parts.slice(0, d + 1).join("/")
+                let folder = folderIndex[folderPath]
                 if (!folder) {
                     folder = { name: parts[d], path: folderPath, depth: d, isFolder: true, children: [] }
                     folderIndex[folderPath] = folder
@@ -160,7 +160,7 @@ CxDialog {
         }
         var flat = []
         var walk = function (list) {
-            for (var j = 0; j < list.length; ++j) {
+            for (let j = 0; j < list.length; ++j) {
                 flat.push(list[j])
                 if (list[j].isFolder && root.isFolderExpanded(list[j].path))
                     walk(list[j].children)
@@ -188,7 +188,7 @@ CxDialog {
 
     function selectedEntries() {
         var selected = []
-        for (var i = 0; i < entries.length; ++i)
+        for (let i = 0; i < entries.length; ++i)
             if (checkedEntries[entries[i]])
                 selected.push(entries[i])
         return selected

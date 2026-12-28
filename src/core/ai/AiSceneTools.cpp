@@ -14,6 +14,8 @@
 #include <QFileInfo>
 #include <QVector3D>
 
+#include <cmath>
+
 #include "core/services/CadParametricService.h"
 #include "core/services/ProjectService.h"
 #include "core/services/SliceService.h"
@@ -378,23 +380,71 @@ void AppToolRegistry::registerSceneActionTools() {
         if (index < 0 || index >= project_->modelCount())
           return AppToolResult::failure(QStringLiteral("index out of range"));
 
-        auto applyVec = [this, index, &args](const char *key,
-                                      bool (ProjectService::*setter)(int, float, float, float),
-                                      QVector3D (ProjectService::*getter)(int) const) {
+        struct PendingVec {
+          bool active = false;
+          QVector3D value;
+          bool (ProjectService::*setter)(int, float, float, float) = nullptr;
+        };
+        QString validationError;
+        auto parseVec = [this, index, &args, &validationError](
+                            const char *key,
+                            bool (ProjectService::*setter)(int, float, float, float),
+                            QVector3D (ProjectService::*getter)(int) const,
+                            bool positiveOnly,
+                            PendingVec &out) -> bool {
           const QJsonObject v = args.value(QLatin1String(key)).toObject();
           if (v.isEmpty())
-            return;
-          (project_->*setter)(index,
-                              float(v.value(QStringLiteral("x")).toDouble()),
-                              float(v.value(QStringLiteral("y")).toDouble()),
-                              float(v.value(QStringLiteral("z")).toDouble()));
+            return true;
+          const QVector3D cur = (project_->*getter)(index);
+          auto readAxis = [&](const QString &axis, float fallback, double &dst) -> bool {
+            if (!v.contains(axis)) {
+              dst = double(fallback);
+              return true;
+            }
+            const QJsonValue val = v.value(axis);
+            if (!val.isDouble()) {
+              validationError = QStringLiteral("%1.%2 must be a finite number")
+                                    .arg(QLatin1String(key), axis);
+              return false;
+            }
+            dst = val.toDouble();
+            if (!std::isfinite(dst)) {
+              validationError = QStringLiteral("%1.%2 must be a finite number")
+                                    .arg(QLatin1String(key), axis);
+              return false;
+            }
+            if (positiveOnly && dst <= 0.0) {
+              validationError = QStringLiteral("%1.%2 must be greater than zero")
+                                    .arg(QLatin1String(key), axis);
+              return false;
+            }
+            return true;
+          };
+          double x = 0.0;
+          double y = 0.0;
+          double z = 0.0;
+          if (!readAxis(QStringLiteral("x"), cur.x(), x) ||
+              !readAxis(QStringLiteral("y"), cur.y(), y) ||
+              !readAxis(QStringLiteral("z"), cur.z(), z))
+            return false;
+          out.active = true;
+          out.value = QVector3D(float(x), float(y), float(z));
+          out.setter = setter;
+          return true;
         };
-        applyVec("position", &ProjectService::setObjectPosition,
-                 &ProjectService::objectPosition);
-        applyVec("rotationDeg", &ProjectService::setObjectRotation,
-                 &ProjectService::objectRotation);
-        applyVec("scale", &ProjectService::setObjectScale,
-                 &ProjectService::objectScale);
+        PendingVec pos, rot, scl;
+        if (!parseVec("position", &ProjectService::setObjectPosition,
+                      &ProjectService::objectPosition, false, pos) ||
+            !parseVec("rotationDeg", &ProjectService::setObjectRotation,
+                      &ProjectService::objectRotation, false, rot) ||
+            !parseVec("scale", &ProjectService::setObjectScale,
+                      &ProjectService::objectScale, true, scl)) {
+          return AppToolResult::failure(validationError);
+        }
+        for (const PendingVec &p : {pos, rot, scl}) {
+          if (p.active)
+            (project_->*p.setter)(index, p.value.x(), p.value.y(), p.value.z());
+        }
         editor_->refreshAfterExternalSceneChange();
 
         QJsonObject d;

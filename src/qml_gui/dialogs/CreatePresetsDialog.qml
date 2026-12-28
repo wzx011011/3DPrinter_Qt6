@@ -133,7 +133,7 @@ CxDialog {
     function removeSpecialKeys(s) {
         var specials = "!#$%&()*,./:<>?@\\^_|~"
         var out = s
-        for (var i = 0; i < specials.length; ++i)
+        for (let i = 0; i < specials.length; ++i)
             out = out.split(specials[i]).join("")
         return out.replace(/[\t\n\r]/g, "")
     }
@@ -149,8 +149,8 @@ CxDialog {
 
     function pickedFromModel(model) {
         var out = []
-        for (var i = 0; i < model.count; ++i) {
-            var it = model.get(i)
+        for (let i = 0; i < model.count; ++i) {
+            let it = model.get(i)
             if (it.picked) out.push(it.name)
         }
         return out
@@ -332,9 +332,9 @@ CxDialog {
         var procNames = fromTemplate
                 ? (root.configVm.printPresetNames || [])
                 : (root.configVm.compatiblePresetsForPrinter(0, basePreset) || [])
-        for (var f = 0; f < filNames.length; ++f)
+        for (let f = 0; f < filNames.length; ++f)
             filTplModel.append({ name: filNames[f], picked: false })
-        for (var p = 0; p < procNames.length; ++p)
+        for (let p = 0; p < procNames.length; ++p)
             procTplModel.append({ name: procNames[p], picked: false })
     }
 
@@ -378,9 +378,9 @@ CxDialog {
     // upstream get_custom_printer_model (@2444-2469)
     function customPrinterModel() {
         if (!createNozzle) {
-            var vendor = canNotFindPrinter ? p1CustomVendor.text.trim()
+            let vendor = canNotFindPrinter ? p1CustomVendor.text.trim()
                                            : p1VendorCombo.currentText
-            var model = canNotFindPrinter ? p1CustomModel.text.trim()
+            let model = canNotFindPrinter ? p1CustomModel.text.trim()
                                           : p1ModelCombo.currentText
             return vendor + " " + model
         }
@@ -760,6 +760,14 @@ CxDialog {
                     implicitHeight: Theme.controlHeightSM
                     font.pixelSize: Theme.fontSizeSM
                     placeholderText: qsTr("输入预设名称")
+                    onTextEdited: {
+                        dupWarning.visible = false
+                        dupWarning.text = ""
+                    }
+                    onAccepted: {
+                        if (nameInput.text.length > 0 && !dupWarning.visible)
+                            processButtonsBar.submitPreset()
+                    }
                 }
             }
             Text {
@@ -774,8 +782,8 @@ CxDialog {
             Item { Layout.fillHeight: true } // spacer
 
             DialogButtonsBar {
-                okEnabled: nameInput.text.length > 0 && !dupWarning.visible
-                onOkClicked: {
+                id: processButtonsBar
+                function submitPreset() {
                     if (!root.configVm) { root.reject(); return }
                     const name = nameInput.text.trim()
                     // v5.16 (PSET2-02): pass the inherits selection through.
@@ -793,6 +801,8 @@ CxDialog {
                         dupWarning.visible = true
                     }
                 }
+                okEnabled: nameInput.text.length > 0 && !dupWarning.visible
+                onOkClicked: submitPreset()
                 onCancelClicked: root.reject()
             }
         }
@@ -1502,7 +1512,7 @@ CxDialog {
                                                         anchors.fill: parent
                                                         cursorShape: Qt.PointingHandCursor
                                                         onClicked: {
-                                                            for (var i = 0; i < filTplModel.count; ++i)
+                                                            for (let i = 0; i < filTplModel.count; ++i)
                                                                 filTplModel.setProperty(i, "picked", true)
                                                         }
                                                     }
@@ -1515,7 +1525,7 @@ CxDialog {
                                                         anchors.fill: parent
                                                         cursorShape: Qt.PointingHandCursor
                                                         onClicked: {
-                                                            for (var i = 0; i < filTplModel.count; ++i)
+                                                            for (let i = 0; i < filTplModel.count; ++i)
                                                                 filTplModel.setProperty(i, "picked", false)
                                                         }
                                                     }
@@ -1570,7 +1580,7 @@ CxDialog {
                                                         anchors.fill: parent
                                                         cursorShape: Qt.PointingHandCursor
                                                         onClicked: {
-                                                            for (var i = 0; i < procTplModel.count; ++i)
+                                                            for (let i = 0; i < procTplModel.count; ++i)
                                                                 procTplModel.setProperty(i, "picked", true)
                                                         }
                                                     }
@@ -1583,7 +1593,7 @@ CxDialog {
                                                         anchors.fill: parent
                                                         cursorShape: Qt.PointingHandCursor
                                                         onClicked: {
-                                                            for (var i = 0; i < procTplModel.count; ++i)
+                                                            for (let i = 0; i < procTplModel.count; ++i)
                                                                 procTplModel.setProperty(i, "picked", false)
                                                         }
                                                     }

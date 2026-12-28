@@ -54,6 +54,11 @@ CxDialog {
     property string customOutlineName: ""
     property string stlError: ""
 
+    function parseLocaleNumber(raw) {
+        const s = String(raw === undefined || raw === null ? "" : raw).trim().replace(",", ".")
+        return s.length > 0 ? Number(s) : NaN
+    }
+
     function textureName(p) {
         if (p === "") return qsTr("无")
         const parts = ("" + p).split("/")
@@ -165,8 +170,9 @@ CxDialog {
                     }
                     onEditingFinished: {
                         if (!root.editorVm) return
-                        var v = parseFloat(text)
-                        if (isFinite(v)) root.editorVm.bedWidth = v
+                        var v = root.parseLocaleNumber(text)
+                        if (isFinite(v) && v > 0) root.editorVm.bedWidth = v
+                        else text = root.editorVm.bedWidth
                     }
                 }
                 Text { text: qsTr("mm"); color: Theme.textTertiary; font.pixelSize: Theme.fontSizeSM }
@@ -184,8 +190,9 @@ CxDialog {
                     }
                     onEditingFinished: {
                         if (!root.editorVm) return
-                        var v = parseFloat(text)
-                        if (isFinite(v)) root.editorVm.bedDepth = v
+                        var v = root.parseLocaleNumber(text)
+                        if (isFinite(v) && v > 0) root.editorVm.bedDepth = v
+                        else text = root.editorVm.bedDepth
                     }
                 }
                 Text { text: qsTr("mm"); color: Theme.textTertiary; font.pixelSize: Theme.fontSizeSM }
@@ -214,8 +221,9 @@ CxDialog {
                     text: root.editorVm ? root.editorVm.bedOriginX : "0"
                     onEditingFinished: {
                         if (!root.editorVm) return
-                        var v = parseFloat(text)
+                        var v = root.parseLocaleNumber(text)
                         if (isFinite(v)) root.editorVm.bedOriginX = v
+                        else text = root.editorVm.bedOriginX
                     }
                 }
                 Text { text: qsTr("mm"); color: Theme.textTertiary; font.pixelSize: Theme.fontSizeSM }
@@ -229,8 +237,9 @@ CxDialog {
                     text: root.editorVm ? root.editorVm.bedOriginY : "0"
                     onEditingFinished: {
                         if (!root.editorVm) return
-                        var v = parseFloat(text)
+                        var v = root.parseLocaleNumber(text)
                         if (isFinite(v)) root.editorVm.bedOriginY = v
+                        else text = root.editorVm.bedOriginY
                     }
                 }
                 Text { text: qsTr("mm"); color: Theme.textTertiary; font.pixelSize: Theme.fontSizeSM }
@@ -258,8 +267,9 @@ CxDialog {
                     text: root.editorVm ? root.editorVm.bedDiameter : "220"
                     onEditingFinished: {
                         if (!root.editorVm) return
-                        var v = parseFloat(text)
-                        if (isFinite(v)) root.editorVm.bedDiameter = v
+                        var v = root.parseLocaleNumber(text)
+                        if (isFinite(v) && v > 0) root.editorVm.bedDiameter = v
+                        else text = root.editorVm.bedDiameter
                     }
                 }
                 Text { text: qsTr("mm"); color: Theme.textTertiary; font.pixelSize: Theme.fontSizeSM }
@@ -427,7 +437,7 @@ CxDialog {
                 if (!pts || pts.length < 6)
                     return ""
                 var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
-                for (var i = 0; i + 1 < pts.length; i += 2) {
+                for (let i = 0; i + 1 < pts.length; i += 2) {
                     minX = Math.min(minX, pts[i]);   maxX = Math.max(maxX, pts[i])
                     minY = Math.min(minY, pts[i+1]); maxY = Math.max(maxY, pts[i+1])
                 }
@@ -435,9 +445,9 @@ CxDialog {
                 var spanY = Math.max(1e-6, maxY - minY)
                 var scale = Math.min((drawW - 20) / spanX, (drawH - 20) / spanY)
                 var s = ""
-                for (var j = 0; j + 1 < pts.length; j += 2) {
-                    var px = ox + (pts[j] - (minX + spanX / 2)) * scale
-                    var py = oy + (pts[j+1] - (minY + spanY / 2)) * scale
+                for (let j = 0; j + 1 < pts.length; j += 2) {
+                    let px = ox + (pts[j] - (minX + spanX / 2)) * scale
+                    let py = oy + (pts[j+1] - (minY + spanY / 2)) * scale
                     s += (j === 0 ? "M" : "L") + px + " " + py
                 }
                 return s + "Z"
@@ -446,10 +456,10 @@ CxDialog {
             // 15mm grid lines across the padded area.
             function gridPath() {
                 var s = ""
-                for (var gx = pad; gx <= pad + drawW + 0.01; gx += 15)
+                for (let gx = pad; gx <= pad + drawW + 0.01; gx += 15)
                     s += "M" + gx + " " + pad
                        + "L" + gx + " " + (pad + drawH)
-                for (var gy = pad; gy <= pad + drawH + 0.01; gy += 15)
+                for (let gy = pad; gy <= pad + drawH + 0.01; gy += 15)
                     s += "M" + pad + " " + gy
                        + "L" + (pad + drawW) + " " + gy
                 return s
@@ -648,15 +658,17 @@ CxDialog {
                     // U02: upstream Tab.cpp:7856-7862 — OK commits the shape
                     // (printable_area/bed_shape write-back lives in the VM).
                     if (root.editorVm) {
-                        const sx = parseFloat(sizeXField.text)
-                        const sy = parseFloat(sizeYField.text)
-                        const dia = parseFloat(diameterField.text)
+                        const sx = root.parseLocaleNumber(sizeXField.text)
+                        const sy = root.parseLocaleNumber(sizeYField.text)
+                        const ox = root.parseLocaleNumber(originXField.text)
+                        const oy = root.parseLocaleNumber(originYField.text)
+                        const dia = root.parseLocaleNumber(diameterField.text)
                         root.editorVm.commitBedShape(
-                            isFinite(sx) ? sx : root.editorVm.bedWidth,
-                            isFinite(sy) ? sy : root.editorVm.bedDepth,
-                            root.editorVm.bedOriginX,
-                            root.editorVm.bedOriginY,
-                            isFinite(dia) ? dia : root.editorVm.bedDiameter,
+                            (isFinite(sx) && sx > 0) ? sx : root.editorVm.bedWidth,
+                            (isFinite(sy) && sy > 0) ? sy : root.editorVm.bedDepth,
+                            isFinite(ox) ? ox : root.editorVm.bedOriginX,
+                            isFinite(oy) ? oy : root.editorVm.bedOriginY,
+                            (isFinite(dia) && dia > 0) ? dia : root.editorVm.bedDiameter,
                             root.editorVm.bedShapeType,
                             root.editorVm.bedMaxHeight)
                     }
@@ -668,8 +680,18 @@ CxDialog {
 
     onOpened: {
         root.stlError = ""
-        // Sync text fields with current editorVm values
+        // Sync text fields and custom asset paths before capturing the Cancel
+        // rollback snapshot so Cancel restores the real opened texture/model.
         if (editorVm) {
+            sizeXField.text = editorVm.bedWidth
+            sizeYField.text = editorVm.bedDepth
+            originXField.text = editorVm.bedOriginX
+            originYField.text = editorVm.bedOriginY
+            diameterField.text = editorVm.bedDiameter
+            root.customTexture = editorVm.bedTextureUrl !== undefined
+                ? Backend.urlToLocalPath(editorVm.bedTextureUrl) : ""
+            root.customModel = editorVm.bedModelUrl !== undefined
+                ? Backend.urlToLocalPath(editorVm.bedModelUrl) : ""
             // R-P1.J3: capture the opened state for the Cancel rollback.
             root._snapshot = {
                 type: editorVm.bedShapeType,
@@ -683,15 +705,6 @@ CxDialog {
                 outline: root.customOutline,
                 outlineName: root.customOutlineName
             }
-            sizeXField.text = editorVm.bedWidth
-            sizeYField.text = editorVm.bedDepth
-            originXField.text = editorVm.bedOriginX
-            originYField.text = editorVm.bedOriginY
-            diameterField.text = editorVm.bedDiameter
-            root.customTexture = editorVm.bedTextureUrl !== undefined
-                ? Backend.urlToLocalPath(editorVm.bedTextureUrl) : ""
-            root.customModel = editorVm.bedModelUrl !== undefined
-                ? Backend.urlToLocalPath(editorVm.bedModelUrl) : ""
         }
     }
 }

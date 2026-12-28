@@ -348,6 +348,7 @@ class CrealityPrintStartSession final : public QObject
 public:
   CrealityPrintStartSession(const QString &bareHost, const QString &port,
                             const QString &model, const QString &remotePath,
+                            PrintHostUploadHandle *handle,
                             const std::shared_ptr<PrintHostUploadSession> &session)
       : QObject(nullptr)
       , m_bareHost(bareHost)
@@ -355,8 +356,13 @@ public:
       , m_model(model)
       , m_remotePath(remotePath)
       , m_multiColor(crealityModelSupportsMultiColor(model))
+      , m_handle(handle)
       , m_session(session)
   {
+    if (m_handle) {
+      connect(m_handle, &PrintHostUploadHandle::cancelled, this,
+              &CrealityPrintStartSession::cancel);
+    }
     // The connect window (:69, 5s) plus the overall reply deadline
     // (WsSettings reply :70, 10s) bound the whole chain.
     m_deadline = new QTimer(this);
@@ -378,6 +384,10 @@ public:
   {
     if (m_session->isSettled()) {
       deleteLater();
+      return;
+    }
+    if (m_handle && m_handle->isCancelled()) {
+      cancel();
       return;
     }
     m_socket = new QWebSocket(QString(), QWebSocketProtocol::VersionLatest, this);
@@ -492,6 +502,22 @@ private:
         QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)));
   }
 
+  void cancel()
+  {
+    if (m_session->isSettled()) {
+      deleteLater();
+      return;
+    }
+    if (m_deadline)
+      m_deadline->stop();
+    if (m_retry)
+      m_retry->stop();
+    if (m_socket)
+      m_socket->close();
+    m_session->fireCancelled();
+    deleteLater();
+  }
+
   void succeed()
   {
     if (m_session->isSettled()) {
@@ -567,6 +593,7 @@ private:
   QString m_model;
   QString m_remotePath;
   bool m_multiColor = false;
+  QPointer<PrintHostUploadHandle> m_handle;
   std::shared_ptr<PrintHostUploadSession> m_session;
   QPointer<QWebSocket> m_socket;
   QTimer *m_deadline = nullptr;
@@ -581,12 +608,11 @@ void CrealityPrintHostClient::startPrintViaWebSocket(
     const QString &remotePath, PrintHostUploadHandle *handle,
     const std::shared_ptr<PrintHostUploadSession> &session) const
 {
-  Q_UNUSED(handle);
   // query_model (:468-475): the cached model decides the CFS capability;
   // when the probe never filled it the model stays empty -> single color.
   auto *chain = new CrealityPrintStartSession(lanBareHost(m_config.url),
                                               webSocketPort(), m_model, remotePath,
-                                              session);
+                                              handle, session);
   chain->start();
 }
 
@@ -1119,11 +1145,20 @@ PrintHostUploadHandle *FlashAirHostClient::upload(QNetworkAccessManager *nam,
                            session->fireError(failed);
                            return;
                          }
-                         // Stage 2: the dir select (:130-144); the dir
-                         // value rides the query raw (leading slash).
+                         // Stage 2: the dir select (:130-144); encode each
+                         // path segment while preserving leading/inner slashes.
+                         QString encodedDest;
+                         const QStringList segments =
+                             strDest.split(QLatin1Char('/'), Qt::KeepEmptyParts);
+                         for (int i = 0; i < segments.size(); ++i) {
+                           if (i > 0)
+                             encodedDest += QLatin1Char('/');
+                           if (!segments.at(i).isEmpty())
+                             encodedDest += lanUrlEncode(segments.at(i));
+                         }
                          const QUrl dirUrl(QUrl(
                              makeHostUrl(m_config.url,
-                                         QStringLiteral("upload.cgi?UPDIR=") + strDest)));
+                                         QStringLiteral("upload.cgi?UPDIR=") + encodedDest)));
                          requestGet(nam, dirUrl,
                                     [this, nam, req, handle, callbacks, session,
                                      targetName, checkSuccess](bool dirOk,

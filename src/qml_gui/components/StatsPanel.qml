@@ -31,7 +31,7 @@ Item {
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: parent.top
-                anchors.margins: 7
+                anchors.margins: Theme.insetCompactPanel
                 spacing: Theme.spacingXS
 
                 RowLayout {

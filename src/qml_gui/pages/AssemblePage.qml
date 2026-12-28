@@ -1,6 +1,7 @@
 import QtQuick
 pragma ComponentBehavior: Bound
 import QtQuick.Controls
+import QtQuick.Controls.impl as ControlsImpl
 import QtQuick.Layouts
 import OWzx
 
@@ -166,16 +167,19 @@ Item {
     }
 
     // Clipboard helper (same idiom as dialogs/SysInfoDialog.qml:138-145):
-    // QML has no direct clipboard API; a hidden TextInput's selection copy is
+    // QML has no direct clipboard API; a hidden TextEdit's selection copy is
     // the standard Quick idiom. Mirrors the upstream per-row copy button
     // (GLGizmoMeasure.cpp:1938-1942 ClipboardBtn -> wxTheClipboard).
+    TextEdit {
+        id: clipboardHelper
+        visible: false
+        textFormat: TextEdit.PlainText
+    }
     function copyToClipboard(text) {
-        const temp = Qt.createQmlObject(
-            'import QtQuick; TextInput { visible: false }', root, "clipboardHelper")
-        temp.text = text
-        temp.selectAll()
-        temp.copy()
-        temp.destroy()
+        clipboardHelper.text = text
+        clipboardHelper.selectAll()
+        clipboardHelper.copy()
+        clipboardHelper.clear()
     }
 
     // Phase 92 (ASMMEASURE-01): Ctrl+Y toggles the Assembly measurement gizmo,
@@ -459,12 +463,15 @@ Item {
         hoverEnabled: true
         opacity: hovered ? 1.0 : 0.75
         ToolTip.visible: hovered
-        ToolTip.text: sidebarCollapsed ? qsTr("展开侧栏") : qsTr("收起侧栏")
+        ToolTip.text: root.sidebarCollapsed ? qsTr("展开侧栏") : qsTr("收起侧栏")
         ToolTip.delay: 400
         contentItem: Text {
-            text: root.sidebarCollapsed ? "\u276F\u276E" : "\u276E\u276F"
+            // Both arrows are in the bundled font, just like the Return control.
+            text: root.sidebarCollapsed ? "\u203A\u2039" : "\u2039\u203A"
             color: root.darkText
-            font.pixelSize: Theme.fontSizeMD
+            font.pixelSize: Theme.fontSizeXL
+            font.bold: true
+            font.letterSpacing: 1
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
         }
@@ -686,7 +693,7 @@ Item {
                 color: root.darkText
                 font.pixelSize: Theme.fontSizeMD
             }
-            Rectangle { height: 1; Layout.fillWidth: true; color: root.lightBorder }
+            Rectangle { Layout.preferredHeight: 1; Layout.fillWidth: true; color: root.lightBorder }
 
             // FACE_FACE selection tip (GLGizmoMeasure.cpp:1858-1862; the
             // upstream tip breaks over two lines).
@@ -719,12 +726,12 @@ Item {
                     ToolTip.visible: hovered
                     ToolTip.text: qsTr("重选")
                     ToolTip.delay: 400
-                    contentItem: Text {
-                        text: "\u21BA"
+                    Accessible.name: ToolTip.text
+                    contentItem: ControlsImpl.IconImage {
+                        source: "qrc:/qml/assets/icons/arrow-back-up.svg"
+                        sourceSize: Qt.size(16, 16)
                         color: root.revertOrange
-                        font.pixelSize: Theme.fontSizeLG
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
+                        fillMode: Image.Pad
                     }
                     background: Rectangle {
                         radius: width / 2
@@ -759,12 +766,12 @@ Item {
                     ToolTip.visible: hovered
                     ToolTip.text: qsTr("重选")
                     ToolTip.delay: 400
-                    contentItem: Text {
-                        text: "\u21BA"
+                    Accessible.name: ToolTip.text
+                    contentItem: ControlsImpl.IconImage {
+                        source: "qrc:/qml/assets/icons/arrow-back-up.svg"
+                        sourceSize: Qt.size(16, 16)
                         color: root.revertOrange
-                        font.pixelSize: Theme.fontSizeLG
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
+                        fillMode: Image.Pad
                     }
                     background: Rectangle {
                         radius: width / 2
@@ -779,7 +786,7 @@ Item {
                 }
             }
 
-            Rectangle { height: 1; Layout.fillWidth: true; color: root.lightBorder }
+            Rectangle { Layout.preferredHeight: 1; Layout.fillWidth: true; color: root.lightBorder }
 
             // Distance row (mm, formatted to upstream 3-decimal precision) with
             // the trailing copy button (GLGizmoMeasure.cpp:1931-1943: the row

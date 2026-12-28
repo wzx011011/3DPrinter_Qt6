@@ -283,7 +283,7 @@ CxPopup {
             Layout.fillWidth: true
             Layout.topMargin: Theme.spacingSM
             visible: root.hasAutoMap
-            height: autoPreviewCol.implicitHeight + 12
+            Layout.preferredHeight: autoPreviewCol.implicitHeight + 12
             radius: Theme.radiusMD
             color: Theme.bgBase
             border.color: Theme.borderDefault

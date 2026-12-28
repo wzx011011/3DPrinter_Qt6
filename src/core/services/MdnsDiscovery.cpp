@@ -98,8 +98,12 @@ const QString MdnsDiscovery::kKindMoonraker = QStringLiteral("moonraker");
 const QString MdnsDiscovery::kKindOctoprint = QStringLiteral("octoprint");
 
 MdnsDiscovery::MdnsDiscovery(QObject *parent)
-    : QObject(parent), socket_(new QUdpSocket(this))
+    : QObject(parent),
+      socket_(new QUdpSocket(this)),
+      windowTimer_(new QTimer(this))
 {
+    windowTimer_->setSingleShot(true);
+    connect(windowTimer_, &QTimer::timeout, this, &MdnsDiscovery::finishWindow);
     connect(socket_, &QUdpSocket::readyRead, this,
             &MdnsDiscovery::readPendingDatagrams);
 }
@@ -214,6 +218,8 @@ void MdnsDiscovery::start(int windowMs)
 {
     if (scanning_)
         return;
+    windowTimer_->stop();
+    seenInstances_.clear();
     if (!socket_->bind(QHostAddress::AnyIPv4, kMdnsPort,
                        QUdpSocket::ShareAddress | QUdpSocket::ReuseAddressHint)) {
         emit errorOccurred(QStringLiteral("mDNS bind failed: ")
@@ -228,7 +234,7 @@ void MdnsDiscovery::start(int windowMs)
     scanning_ = true;
     emit scanningChanged();
     sendEnumerationQuery();
-    QTimer::singleShot(windowMs, this, &MdnsDiscovery::finishWindow);
+    windowTimer_->start(windowMs);
 }
 
 void MdnsDiscovery::stop()
@@ -240,6 +246,7 @@ void MdnsDiscovery::stop()
 
 void MdnsDiscovery::finishWindow()
 {
+    windowTimer_->stop();
     if (!scanning_)
         return;
     scanning_ = false;

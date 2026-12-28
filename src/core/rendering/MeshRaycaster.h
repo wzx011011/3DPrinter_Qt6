@@ -81,11 +81,13 @@ public:
   // (`m_emesh(*m_mesh, true)`), deriving the triangle-ray intersection
   // epsilon from the average edge length. False falls back to AABBMesh's
   // default epsilon (sane for "reasonable" meshes -- AABBMesh.cpp:13).
+  // Throws std::invalid_argument for a missing or empty mesh, non-finite
+  // coordinates or invalid triangle indices. Invalid rays count as misses.
   explicit MeshRaycaster(std::shared_ptr<const indexed_triangle_set> its,
                          bool calculate_epsilon = true);
 
   // Returns the ITS this raycaster was built over (for inspection / cache
-  // identity checks). Never null for a valid MeshRaycaster (ctor asserts).
+  // identity checks). Never null for a valid MeshRaycaster (validated before the BVH is built).
   const std::shared_ptr<const indexed_triangle_set> &its() const { return m_its; }
 
   // Cast a ray in MESH-LOCAL coordinates against the cached BVH. Returns the

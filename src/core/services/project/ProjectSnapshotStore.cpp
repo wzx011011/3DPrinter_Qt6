@@ -97,6 +97,108 @@
 
 using namespace OWzx::ProjectInternal;
 
+namespace {
+// These two in-memory undo formats differ only in the optional volume header.
+// Keep the original scalar layout, including the row-major transform. Do not
+// depend on Eigen object layout or overwrite a non-trivial C++ object.
+constexpr qint64 kMeshHeader = 2 * sizeof(qint32);
+constexpr qint64 kVolumeHeader = 4 * sizeof(qint32) + 16 * sizeof(double);
+
+struct VolumeHeader
+{
+  qint32 type = 0;
+  qint32 extruder = -1;
+  Slic3r::Transform3d transform = Slic3r::Transform3d::Identity();
+};
+
+qint64 meshBytes(qint64 vertices, qint64 faces, bool volume)
+{
+  return (volume ? kVolumeHeader : kMeshHeader)
+      + vertices * 3 * qint64(sizeof(float)) + faces * 3 * qint64(sizeof(qint32));
+}
+
+QByteArray encodeMesh(const indexed_triangle_set &mesh, const VolumeHeader *volume = nullptr)
+{
+  constexpr auto limit = std::numeric_limits<qint32>::max();
+  if (mesh.vertices.empty() || mesh.indices.empty() ||
+      mesh.vertices.size() > size_t(limit) || mesh.indices.size() > size_t(limit))
+    return {};
+  const auto vertices = qint32(mesh.vertices.size());
+  const auto faces = qint32(mesh.indices.size());
+  const auto size = meshBytes(vertices, faces, volume != nullptr);
+  if (size > std::numeric_limits<qsizetype>::max())
+    return {};
+  QByteArray bytes(qsizetype(size), Qt::Uninitialized);
+  char *dst = bytes.data();
+  auto put = [&dst](const auto &value) {
+    std::memcpy(dst, &value, sizeof(value));
+    dst += sizeof(value);
+  };
+  put(vertices);
+  put(faces);
+  if (volume) {
+    put(volume->type);
+    put(volume->extruder);
+    for (int r = 0; r < 4; ++r)
+      for (int c = 0; c < 4; ++c)
+        put(volume->transform(r, c));
+  }
+  for (const auto &vertex : mesh.vertices) {
+    std::memcpy(dst, vertex.data(), 3 * sizeof(float));
+    dst += 3 * sizeof(float);
+  }
+  for (const auto &face : mesh.indices) {
+    std::memcpy(dst, face.data(), 3 * sizeof(qint32));
+    dst += 3 * sizeof(qint32);
+  }
+  return bytes;
+}
+
+bool decodeMesh(const QByteArray &bytes, indexed_triangle_set &mesh, VolumeHeader *volume = nullptr)
+{
+  if (bytes.size() < (volume ? kVolumeHeader : kMeshHeader))
+    return false;
+  const char *src = bytes.constData();
+  auto get = [&src](auto &value) {
+    std::memcpy(&value, src, sizeof(value));
+    src += sizeof(value);
+  };
+  qint32 vertices = 0, faces = 0;
+  get(vertices);
+  get(faces);
+  // Validate the entire payload in wide arithmetic before allocating anything.
+  if (vertices <= 0 || faces <= 0 || meshBytes(vertices, faces, volume != nullptr) != bytes.size())
+    return false;
+  if (volume) {
+    get(volume->type);
+    get(volume->extruder);
+    if (volume->type < 0 || volume->type > int(Slic3r::ModelVolumeType::PRECISE_SEAM_NEUTRAL)
+        || volume->extruder < -1)
+      return false;
+    for (int r = 0; r < 4; ++r)
+      for (int c = 0; c < 4; ++c)
+        get(volume->transform(r, c));
+    if (!volume->transform.matrix().allFinite())
+      return false;
+  }
+  mesh.vertices.resize(size_t(vertices));
+  for (auto &vertex : mesh.vertices) {
+    std::memcpy(vertex.data(), src, 3 * sizeof(float));
+    src += 3 * sizeof(float);
+    if (!vertex.allFinite())
+      return false;
+  }
+  mesh.indices.resize(size_t(faces));
+  for (auto &face : mesh.indices) {
+    std::memcpy(face.data(), src, 3 * sizeof(qint32));
+    src += 3 * sizeof(qint32);
+    if (face.minCoeff() < 0 || face.maxCoeff() >= vertices)
+      return false;
+  }
+  return true;
+}
+} // namespace
+
 QByteArray ProjectService::captureObjectMeshSnapshot(int objectIndex) const
 {
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
@@ -116,38 +218,12 @@ QByteArray ProjectService::captureObjectMeshSnapshot(int objectIndex) const
   }
   if (!srcVol)
     return {};
-  const auto &its = srcVol->mesh().its;
-  if (its.indices.empty())
-    return {};
-
-  // Serialize: vertex_count(int32) + index_count(int32) + vertices(float*3) + indices(int32*3)
-  const int32_t vCount = int32_t(its.vertices.size());
-  const int32_t iCount = int32_t(its.indices.size());
-  const size_t dataBytes = 2 * sizeof(int32_t)
-      + vCount * 3 * sizeof(float)
-      + iCount * 3 * sizeof(int32_t);
-  QByteArray ba;
-  ba.resize(int(dataBytes));
-  int offset = 0;
-  std::memcpy(ba.data() + offset, &vCount, sizeof(int32_t)); offset += sizeof(int32_t);
-  std::memcpy(ba.data() + offset, &iCount, sizeof(int32_t)); offset += sizeof(int32_t);
-  if (vCount > 0)
-  {
-    std::memcpy(ba.data() + offset, its.vertices.data(), vCount * 3 * sizeof(float));
-    offset += vCount * 3 * sizeof(float);
-  }
-  if (iCount > 0)
-  {
-    std::memcpy(ba.data() + offset, its.indices.data(), iCount * 3 * sizeof(int32_t));
-  }
-  return ba;
+  return encodeMesh(srcVol->mesh().its);
 }
 
 bool ProjectService::restoreObjectMeshSnapshot(int objectIndex, const QByteArray &snapshot)
 {
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
-    return false;
-  if (snapshot.size() < int(2 * sizeof(int32_t)))
     return false;
   auto *obj = model_->objects[size_t(objectIndex)];
   if (!obj)
@@ -165,24 +241,9 @@ bool ProjectService::restoreObjectMeshSnapshot(int objectIndex, const QByteArray
   if (!srcVol)
     return false;
 
-  int offset = 0;
-  int32_t vCount = 0, iCount = 0;
-  std::memcpy(&vCount, snapshot.constData() + offset, sizeof(int32_t)); offset += sizeof(int32_t);
-  std::memcpy(&iCount, snapshot.constData() + offset, sizeof(int32_t)); offset += sizeof(int32_t);
-
   indexed_triangle_set restored;
-  restored.vertices.resize(size_t(vCount));
-  restored.indices.resize(size_t(iCount));
-  if (vCount > 0)
-  {
-    std::memcpy(restored.vertices.data(), snapshot.constData() + offset, vCount * 3 * sizeof(float));
-    offset += vCount * 3 * sizeof(float);
-  }
-  if (iCount > 0)
-  {
-    std::memcpy(restored.indices.data(), snapshot.constData() + offset, iCount * 3 * sizeof(int32_t));
-  }
-
+  if (!decodeMesh(snapshot, restored))
+    return false;
   srcVol->set_mesh(Slic3r::TriangleMesh(std::move(restored)));
   srcVol->set_new_unique_id();
   syncTransformsFromModel();
@@ -671,47 +732,9 @@ QByteArray ProjectService::captureVolumeMeshSnapshot(int objectIndex, int volume
   const auto *vol = obj->volumes[size_t(volumeIndex)];
   if (!vol)
     return {};
-  const auto &its = vol->mesh().its;
-  if (its.indices.empty())
-    return {};
-
-  // Serialize: vCount/iCount/volType/extruderId (int32 x4) + transform matrix
-  // (double x16) + vertices (float*3) + indices (int32*3)
-  const int32_t vCount = int32_t(its.vertices.size());
-  const int32_t iCount = int32_t(its.indices.size());
-  const int32_t volType = int32_t(vol->type());
-  const int32_t extruderId = int32_t(vol->extruder_id());
-  const auto &matrix = vol->get_transformation().get_matrix();
-
-  const size_t dataBytes = 4 * sizeof(int32_t) + 16 * sizeof(double)
-      + size_t(vCount) * 3 * sizeof(float)
-      + size_t(iCount) * 3 * sizeof(int32_t);
-  QByteArray ba;
-  ba.resize(int(dataBytes));
-  int offset = 0;
-  std::memcpy(ba.data() + offset, &vCount, sizeof(int32_t)); offset += sizeof(int32_t);
-  std::memcpy(ba.data() + offset, &iCount, sizeof(int32_t)); offset += sizeof(int32_t);
-  std::memcpy(ba.data() + offset, &volType, sizeof(int32_t)); offset += sizeof(int32_t);
-  std::memcpy(ba.data() + offset, &extruderId, sizeof(int32_t)); offset += sizeof(int32_t);
-  for (int r = 0; r < 4; ++r)
-  {
-    for (int c = 0; c < 4; ++c)
-    {
-      const double v = matrix(r, c);
-      std::memcpy(ba.data() + offset, &v, sizeof(double));
-      offset += sizeof(double);
-    }
-  }
-  if (vCount > 0)
-  {
-    std::memcpy(ba.data() + offset, its.vertices.data(), vCount * 3 * sizeof(float));
-    offset += vCount * 3 * sizeof(float);
-  }
-  if (iCount > 0)
-  {
-    std::memcpy(ba.data() + offset, its.indices.data(), iCount * 3 * sizeof(int32_t));
-  }
-  return ba;
+  const VolumeHeader header{qint32(vol->type()), qint32(vol->extruder_id()),
+                            vol->get_transformation().get_matrix()};
+  return encodeMesh(vol->mesh().its, &header);
 }
 
 bool ProjectService::restoreVolumeSnapshot(int objectIndex, int volumeIndex,
@@ -730,54 +753,26 @@ bool ProjectService::restoreVolumeSnapshot(int objectIndex, int volumeIndex,
   if (!obj || snapshot.isEmpty())
     return false;
 
-  const int kHeaderBytes = int(4 * sizeof(int32_t) + 16 * sizeof(double));
-  if (snapshot.size() < kHeaderBytes)
-    return false;
-
-  int offset = 0;
-  int32_t vCount = 0, iCount = 0, snapType = 0, snapExtruder = -1;
-  std::memcpy(&vCount, snapshot.constData() + offset, sizeof(int32_t)); offset += sizeof(int32_t);
-  std::memcpy(&iCount, snapshot.constData() + offset, sizeof(int32_t)); offset += sizeof(int32_t);
-  std::memcpy(&snapType, snapshot.constData() + offset, sizeof(int32_t)); offset += sizeof(int32_t);
-  std::memcpy(&snapExtruder, snapshot.constData() + offset, sizeof(int32_t)); offset += sizeof(int32_t);
-  if (vCount <= 0 || iCount <= 0)
-    return false;
-  if (offset + vCount * 3 * int(sizeof(float)) + iCount * 3 * int(sizeof(int32_t)) > snapshot.size())
-    return false;
-
-  Slic3r::Transform3d trafo = Slic3r::Transform3d::Identity();
-  for (int r = 0; r < 4; ++r)
-    for (int c = 0; c < 4; ++c)
-    {
-      double v = 0.0;
-      std::memcpy(&v, snapshot.constData() + offset, sizeof(double));
-      offset += sizeof(double);
-      trafo(r, c) = v;
-    }
-
+  VolumeHeader header;
   indexed_triangle_set restored;
-  restored.vertices.resize(size_t(vCount));
-  restored.indices.resize(size_t(iCount));
-  std::memcpy(restored.vertices.data(), snapshot.constData() + offset, vCount * 3 * sizeof(float));
-  offset += vCount * 3 * sizeof(float);
-  std::memcpy(restored.indices.data(), snapshot.constData() + offset, iCount * 3 * sizeof(int32_t));
+  if (!decodeMesh(snapshot, restored, &header))
+    return false;
 
   try
   {
     // 快照里带真实的 ModelVolumeType（0..4）；volType 仅作越界兜底
-    const int effectiveType = (snapType >= 0 && snapType <= 4) ? snapType : volType;
     auto *vol = obj->add_volume(Slic3r::TriangleMesh(std::move(restored)),
-                                static_cast<Slic3r::ModelVolumeType>(effectiveType),
+                                static_cast<Slic3r::ModelVolumeType>(header.type),
                                 /*modify_to_center_geometry=*/false);
     if (!vol)
       return false;
-    vol->set_transformation(trafo);
+    vol->set_transformation(header.transform);
     obj->invalidate_bounding_box();
     vol->name = volName.toStdString();
     if (volType == int(ProjectVolumeType::SvgEmboss))
       vol->emboss_shape.emplace();
-    if (snapExtruder >= 0)
-      vol->config.set_key_value("extruder", new Slic3r::ConfigOptionInt(snapExtruder));
+    if (header.extruder >= 0)
+      vol->config.set_key_value("extruder", new Slic3r::ConfigOptionInt(header.extruder));
     vol->set_new_unique_id();
 
     // add_volume 追加到末尾——挪回 volumeIndex 位置保持顺序（越界则保持追加）
@@ -818,45 +813,18 @@ bool ProjectService::replaceVolumeMeshSnapshot(int objectIndex, int volumeIndex,
       || !obj->volumes[size_t(volumeIndex)] || snapshot.isEmpty())
     return false;
 
-  const int kHeaderBytes = int(4 * sizeof(int32_t) + 16 * sizeof(double));
-  if (snapshot.size() < kHeaderBytes)
-    return false;
-
-  int offset = 0;
-  int32_t vCount = 0, iCount = 0, snapType = 0, snapExtruder = -1;
-  std::memcpy(&vCount, snapshot.constData() + offset, sizeof(int32_t)); offset += sizeof(int32_t);
-  std::memcpy(&iCount, snapshot.constData() + offset, sizeof(int32_t)); offset += sizeof(int32_t);
-  std::memcpy(&snapType, snapshot.constData() + offset, sizeof(int32_t)); offset += sizeof(int32_t);
-  std::memcpy(&snapExtruder, snapshot.constData() + offset, sizeof(int32_t)); offset += sizeof(int32_t);
-  Q_UNUSED(snapType)
-  if (vCount <= 0 || iCount <= 0
-      || offset + vCount * 3 * int(sizeof(float)) + iCount * 3 * int(sizeof(int32_t)) > snapshot.size())
-    return false;
-
-  Slic3r::Transform3d trafo = Slic3r::Transform3d::Identity();
-  for (int r = 0; r < 4; ++r)
-    for (int c = 0; c < 4; ++c)
-    {
-      double v = 0.0;
-      std::memcpy(&v, snapshot.constData() + offset, sizeof(double));
-      offset += sizeof(double);
-      trafo(r, c) = v;
-    }
-
+  VolumeHeader header;
   indexed_triangle_set restored;
-  restored.vertices.resize(size_t(vCount));
-  restored.indices.resize(size_t(iCount));
-  std::memcpy(restored.vertices.data(), snapshot.constData() + offset, vCount * 3 * sizeof(float));
-  offset += vCount * 3 * sizeof(float);
-  std::memcpy(restored.indices.data(), snapshot.constData() + offset, iCount * 3 * sizeof(int32_t));
+  if (!decodeMesh(snapshot, restored, &header))
+    return false;
 
   auto *vol = obj->volumes[size_t(volumeIndex)];
   vol->set_mesh(Slic3r::TriangleMesh(std::move(restored)));
-  vol->set_transformation(trafo);
+  vol->set_transformation(header.transform);
   if (!volName.isEmpty())
     vol->name = volName.toStdString();
-  if (snapExtruder >= 0)
-    vol->config.set_key_value("extruder", new Slic3r::ConfigOptionInt(snapExtruder));
+  if (header.extruder >= 0)
+    vol->config.set_key_value("extruder", new Slic3r::ConfigOptionInt(header.extruder));
   if (textConfig.value(QStringLiteral("valid")).toBool())
   {
     Slic3r::TextConfiguration tc = vol->text_configuration.value_or(Slic3r::TextConfiguration{});

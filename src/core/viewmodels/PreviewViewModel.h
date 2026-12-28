@@ -79,6 +79,7 @@ class PreviewViewModel final : public QObject
   Q_PROPERTY(bool singleLayer READ singleLayer WRITE setSingleLayer NOTIFY layerRangeChanged)
   Q_PROPERTY(int moveCount READ moveCount NOTIFY cursorChanged)
   Q_PROPERTY(int currentMove READ currentMove NOTIFY cursorChanged)
+  Q_PROPERTY(int currentMoveEnd READ currentMoveEnd NOTIFY cursorChanged)
   Q_PROPERTY(QString currentTime READ currentTime NOTIFY cursorChanged)
   Q_PROPERTY(int gcodeLineCount READ gcodeLineCount NOTIFY gcodeWindowChanged)
   Q_PROPERTY(int currentGcodeLine READ currentGcodeLine NOTIFY gcodeWindowChanged)
@@ -337,6 +338,8 @@ public:
   bool singleLayer() const { return singleLayer_; }
   int moveCount() const { return moveCount_; }
   int currentMove() const { return currentMove_; }
+  // The slider selects a vertex. GPU draw ranges use an exclusive end.
+  int currentMoveEnd() const { return currentMove_ < moveCount_ ? currentMove_ + 1 : moveCount_; }
   /// Elapsed time at the current move position, aligned with upstream IMSlider get_label.
   QString currentTime() const;
   /// Elapsed time at an arbitrary move position, aligned with upstream IMSlider hover labels.
@@ -595,6 +598,7 @@ public:
   /// Move the full layer range, aligned with upstream IMSlider mouse-wheel behavior.
   Q_INVOKABLE void moveLayerRange(int delta);
   Q_INVOKABLE void setCurrentMove(int move);
+  Q_INVOKABLE bool seekGcodeMove(int line, int move);
   Q_INVOKABLE void stepCurrentMove(int delta);
   Q_INVOKABLE void playAnimation();
   Q_INVOKABLE void pauseAnimation();

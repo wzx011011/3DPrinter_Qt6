@@ -1,15 +1,25 @@
+#include "core/services/CloudHttpClient.h"
 #include "core/services/CloudServiceMock.h"
 #include "core/services/CrealityAuthService.h"
 #include "core/services/CrealityCloudService.h"
+#include "core/services/LanDeviceProbe.h"
+#include "core/services/ModelDownloadService.h"
+#include "core/services/ModelLibraryBridge.h"
 
 #include <QEventLoop>
+#include <QFile>
+#include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QNetworkAccessManager>
+#include <QPointer>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QTimer>
+#include <QUrl>
 #include <QtTest>
 
 #include <type_traits>
@@ -31,19 +41,19 @@ public:
       return false;
     connect(&server_, &QTcpServer::newConnection, this, [this]() {
       QTcpSocket *socket = server_.nextPendingConnection();
-      connect(socket, &QTcpSocket::readyRead, this, [this, socket]() {
-        buffer_ += socket->readAll();
-        const int splitPos = buffer_.indexOf("\r\n\r\n");
+      connect(socket, &QTcpSocket::readyRead, socket, [this, socket, buffer = QByteArray{}]() mutable {
+        buffer += socket->readAll();
+        const int splitPos = buffer.indexOf("\r\n\r\n");
         if (splitPos == -1)
           return;
         // Extract the request body via Content-Length.
-        const QByteArray head = buffer_.left(splitPos + 4);
+        const QByteArray head = buffer.left(splitPos + 4);
         int contentLength = 0;
         for (const QByteArray &line : head.split('\n')) {
           if (line.toLower().startsWith("content-length:"))
             contentLength = line.mid(15).trimmed().toInt();
         }
-        const QByteArray body = buffer_.mid(splitPos + 4);
+        const QByteArray body = buffer.mid(splitPos + 4);
         if (body.size() < contentLength)
           return; // wait for the rest
         lastBody = body;
@@ -58,7 +68,7 @@ public:
         emit replying();
         socket->write(response);
         socket->disconnectFromHost();
-        buffer_.clear();
+        buffer.clear();
       });
       connect(socket, &QTcpSocket::disconnected, socket, &QTcpSocket::deleteLater);
     });
@@ -71,7 +81,6 @@ signals:
 
 private:
   QTcpServer server_;
-  QByteArray buffer_;
 };
 
 class CrealityCloudServiceTests : public QObject
@@ -116,24 +125,29 @@ private slots:
                   "CloudServiceMock must implement the X1 ICloudDataPlane seam");
   }
 
-  // ── OAuthCallbackServer captures the code and bounces 302 ────────────
+  // OAuthCallbackServer captures the code and bounces 302 using ephemeral port.
   void callbackServerCapturesCode()
   {
     OAuthCallbackServer server;
     QSignalSpy codeSpy(&server, &OAuthCallbackServer::codeReceived);
-    QVERIFY(server.start(15899)); // test-fixed port; never the 15888 default
+    QVERIFY(server.start(0));
     QVERIFY(server.listening());
+    const quint16 port = server.serverPort();
+    QVERIFY(port > 0);
 
     QTcpSocket socket;
     QEventLoop loop;
+    QTimer::singleShot(3000, &loop, &QEventLoop::quit);
     QObject::connect(&server, &OAuthCallbackServer::codeReceived, &loop, &QEventLoop::quit);
-    socket.connectToHost(QHostAddress::LocalHost, 15899);
+    QObject::connect(&server, &OAuthCallbackServer::errorOccurred, &loop, &QEventLoop::quit);
+    socket.connectToHost(QHostAddress::LocalHost, port);
     QVERIFY(socket.waitForConnected(2000));
-    socket.write("GET /login?code=abc123&result_url=https%3A%2F%2Fx HTTP/1.1\r\n"
-                 "Host: localhost:15899\r\n\r\n");
+    socket.write(QByteArray("GET /login?code=abc123&result_url=https%3A%2F%2Fx HTTP/1.1\r\n"
+                            "Host: localhost:")
+                 + QByteArray::number(port) + "\r\n\r\n");
     loop.exec();
     // The 302 is written before codeReceived is emitted but arrives
-    // asynchronously — wait for it with a bounded readyRead loop.
+    // asynchronously -- wait for it with a bounded readyRead loop.
     QEventLoop respLoop;
     QTimer::singleShot(2000, &respLoop, &QEventLoop::quit);
     QObject::connect(&socket, &QTcpSocket::readyRead, &respLoop, &QEventLoop::quit);
@@ -158,13 +172,16 @@ private slots:
     // second (forged) /login?code= finds nobody listening.
     OAuthCallbackServer server;
     QSignalSpy codeSpy(&server, &OAuthCallbackServer::codeReceived);
-    QVERIFY(server.start(15899));
+    QVERIFY(server.start(0));
+    const quint16 port = server.serverPort();
+    QVERIFY(port > 0);
 
     QTcpSocket socket;
     QEventLoop loop;
     QTimer::singleShot(3000, &loop, &QEventLoop::quit);
     QObject::connect(&server, &OAuthCallbackServer::codeReceived, &loop, &QEventLoop::quit);
-    socket.connectToHost(QHostAddress::LocalHost, 15899);
+    QObject::connect(&server, &OAuthCallbackServer::errorOccurred, &loop, &QEventLoop::quit);
+    socket.connectToHost(QHostAddress::LocalHost, port);
     QVERIFY(socket.waitForConnected(2000));
     socket.write("GET /login?co");
     socket.flush();
@@ -176,13 +193,8 @@ private slots:
     QVERIFY(!server.listening());
 
     QTcpSocket second;
-    second.connectToHost(QHostAddress::LocalHost, 15899);
+    second.connectToHost(QHostAddress::LocalHost, port);
     second.waitForConnected(500);
-    // OWzx: on macOS a connect to the now-closed port can report a SPURIOUS
-    // ConnectedState with an empty peer (kqueue flags the refused attempt
-    // as write-ready; Qt 6.12 does not re-check SO_ERROR). The REAL
-    // single-use contract is that the callback server delivers exactly one
-    // code — assert that, through whatever TCP state the platform reports.
     if (second.state() == QAbstractSocket::ConnectedState) {
         second.write("GET /login?code=second42 HTTP/1.1\r\nHost: localhost\r\n\r\n");
         QTest::qWait(200);
@@ -196,13 +208,15 @@ private slots:
   {
     OAuthCallbackServer server;
     QSignalSpy codeSpy(&server, &OAuthCallbackServer::codeReceived);
-    QVERIFY(server.start(15899));
+    QVERIFY(server.start(0));
+    const quint16 port = server.serverPort();
+    QVERIFY(port > 0);
 
     QTcpSocket socket;
     QEventLoop loop;
     QTimer::singleShot(1500, &loop, &QEventLoop::quit);
     QObject::connect(&socket, &QTcpSocket::readyRead, &loop, &QEventLoop::quit);
-    socket.connectToHost(QHostAddress::LocalHost, 15899);
+    socket.connectToHost(QHostAddress::LocalHost, port);
     QVERIFY(socket.waitForConnected(2000));
     socket.write("GET /other HTTP/1.1\r\nHost: localhost\r\n\r\n");
     loop.exec();
@@ -264,6 +278,7 @@ private slots:
     // Simulate the remote oauth page bouncing to our loopback listener.
     QTcpSocket socket;
     QEventLoop loop;
+    QTimer::singleShot(3000, &loop, &QEventLoop::quit);
     connect(&auth, &CrealityAuthService::loginSucceeded, &loop, &QEventLoop::quit);
     connect(&auth, &CrealityAuthService::loginFailed, &loop, &QEventLoop::quit);
     socket.connectToHost(QHostAddress::LocalHost, 15898);
@@ -311,6 +326,7 @@ private slots:
     auth.beginLogin();
     QTcpSocket socket;
     QEventLoop loop;
+    QTimer::singleShot(3000, &loop, &QEventLoop::quit);
     connect(&auth, &CrealityAuthService::loginSucceeded, &loop, &QEventLoop::quit);
     connect(&auth, &CrealityAuthService::loginFailed, &loop, &QEventLoop::quit);
     socket.connectToHost(QHostAddress::LocalHost, 15897);
@@ -335,7 +351,9 @@ private slots:
       auth.beginLogin();
       QTcpSocket socket;
       QEventLoop loop;
+      QTimer::singleShot(3000, &loop, &QEventLoop::quit);
       connect(&auth, &CrealityAuthService::loginSucceeded, &loop, &QEventLoop::quit);
+      connect(&auth, &CrealityAuthService::loginFailed, &loop, &QEventLoop::quit);
       socket.connectToHost(QHostAddress::LocalHost, 15896);
       QVERIFY(socket.waitForConnected(2000));
       socket.write("GET /login?code=k HTTP/1.1\r\nHost: localhost\r\n\r\n");
@@ -392,7 +410,9 @@ private slots:
     auth.beginLogin();
     QTcpSocket socket;
     QEventLoop loop;
+    QTimer::singleShot(3000, &loop, &QEventLoop::quit);
     connect(&auth, &CrealityAuthService::loginSucceeded, &loop, &QEventLoop::quit);
+    connect(&auth, &CrealityAuthService::loginFailed, &loop, &QEventLoop::quit);
     socket.connectToHost(QHostAddress::LocalHost, 15894);
     QVERIFY(socket.waitForConnected(2000));
     socket.write("GET /login?code=z HTTP/1.1\r\nHost: localhost\r\n\r\n");
@@ -404,6 +424,135 @@ private slots:
 
     service.logout();
     QVERIFY(!service.loggedIn());
+  }
+
+  void urlWhitelistRejectsBypassAndUnsafeSchemes()
+  {
+    CrealityAuthService auth;
+    ModelDownloadService downloads;
+    ModelLibraryBridge bridge(&auth, &downloads);
+
+    // Trusted library URLs
+    QVERIFY(bridge.isTrustedLibraryUrl(QUrl(QStringLiteral("https://cp.crealitycloud.cn/model"))));
+    QVERIFY(bridge.isTrustedLibraryUrl(QUrl(QStringLiteral("https://www.crealitycloud.com/detail"))));
+    QVERIFY(bridge.isTrustedLibraryUrl(QUrl(QStringLiteral("https://creality.com/login"))));
+    QVERIFY(bridge.isTrustedLibraryUrl(QUrl(QStringLiteral("http://localhost:15888/login?code=1"))));
+    QVERIFY(bridge.isTrustedLibraryUrl(QUrl(QStringLiteral("http://127.0.0.1:8080/test"))));
+
+    // Domain suffix / query / fragment / userinfo / unsafe scheme bypasses
+    QVERIFY(!bridge.isTrustedLibraryUrl(QUrl(QStringLiteral("https://evilcreality.com/"))));
+    QVERIFY(!bridge.isTrustedLibraryUrl(QUrl(QStringLiteral("https://attacker-crealitycloud.cn/"))));
+    QVERIFY(!bridge.isTrustedLibraryUrl(QUrl(QStringLiteral("https://evil.com?creality.com"))));
+    QVERIFY(!bridge.isTrustedLibraryUrl(QUrl(QStringLiteral("https://evil.com#creality.com"))));
+    QVERIFY(!bridge.isTrustedLibraryUrl(QUrl(QStringLiteral("https://evil.com@creality.com/"))));
+    QVERIFY(!bridge.isTrustedLibraryUrl(QUrl(QStringLiteral("file:///etc/passwd"))));
+    QVERIFY(!bridge.isTrustedLibraryUrl(QUrl(QStringLiteral("javascript:alert(1)"))));
+    QVERIFY(!bridge.isTrustedLibraryUrl(QUrl(QStringLiteral("data:text/html,<script>alert(1)</script>"))));
+
+    // External URL safety check (linkType 403)
+    QVERIFY(bridge.isSafeExternalUrl(QUrl(QStringLiteral("https://example.com/help"))));
+    QVERIFY(!bridge.isSafeExternalUrl(QUrl(QStringLiteral("file:///etc/passwd"))));
+    QVERIFY(!bridge.isSafeExternalUrl(QUrl(QStringLiteral("javascript:alert(1)"))));
+
+    // CrealityAuthService login and third-party OAuth domain boundaries
+    QVERIFY(auth.isAllowedLoginUrl(QUrl(QStringLiteral("https://www.creality.com/login"))));
+    QVERIFY(auth.isAllowedLoginUrl(QUrl(QStringLiteral("http://localhost:15888/login?code=abc"))));
+    QVERIFY(!auth.isAllowedLoginUrl(QUrl(QStringLiteral("http://localhost:15888/other"))));
+    QVERIFY(!auth.isAllowedLoginUrl(QUrl(QStringLiteral("https://evilcreality.com/login"))));
+    QVERIFY(!auth.isAllowedLoginUrl(QUrl(QStringLiteral("https://evil.com?creality.com"))));
+    QVERIFY(!auth.isAllowedLoginUrl(QUrl(QStringLiteral("javascript:alert(1)"))));
+
+    QVERIFY(auth.isThirdPartyOAuthUrl(QUrl(QStringLiteral("https://accounts.google.com/o/oauth2/auth"))));
+    QVERIFY(auth.isThirdPartyOAuthUrl(QUrl(QStringLiteral("https://open.weixin.qq.com/connect/qrconnect"))));
+    QVERIFY(auth.isThirdPartyOAuthUrl(QUrl(QStringLiteral("https://appleid.apple.com/auth/authorize"))));
+    QVERIFY(!auth.isThirdPartyOAuthUrl(QUrl(QStringLiteral("https://google.com.evil.com/"))));
+    QVERIFY(!auth.isThirdPartyOAuthUrl(QUrl(QStringLiteral("https://weixin-phish.example/"))));
+    QVERIFY(!auth.isThirdPartyOAuthUrl(QUrl(QStringLiteral("javascript:alert(1)"))));
+  }
+
+  void bridgeRejectsUnsafeExternalUrlAndPathTraversalImport()
+  {
+    QTemporaryDir outerDir;
+    QVERIFY(outerDir.isValid());
+    const QString rootPath = outerDir.filePath(QStringLiteral("downloads"));
+    QVERIFY(QDir().mkpath(rootPath));
+
+    const QString secretPath = outerDir.filePath(QStringLiteral("secret.3mf"));
+    {
+      QFile secret(secretPath);
+      QVERIFY(secret.open(QIODevice::WriteOnly));
+      secret.write("secret");
+    }
+    const QString validPath = rootPath + QStringLiteral("/ok.3mf");
+    {
+      QFile ok(validPath);
+      QVERIFY(ok.open(QIODevice::WriteOnly));
+      ok.write("ok");
+    }
+
+    CrealityAuthService auth;
+    ModelDownloadService downloads;
+    downloads.setDownloadRoot(rootPath);
+    ModelLibraryBridge bridge(&auth, &downloads);
+
+    QSignalSpy browserSpy(&bridge, &ModelLibraryBridge::openInSystemBrowser);
+    QSignalSpy importProjectSpy(&bridge, &ModelLibraryBridge::importProjectRequested);
+    QSignalSpy importModelsSpy(&bridge, &ModelLibraryBridge::importModelFilesRequested);
+
+    // Unsafe linkType 403 URLs must be rejected before openInSystemBrowser.
+    bridge.postMessage(QStringLiteral(
+        "{\"action\":\"toNative\",\"message\":{\"linkType\":403,\"linkUrl\":{\"url\":\"file:///etc/passwd\"}}}"));
+    bridge.postMessage(QStringLiteral(
+        "{\"action\":\"toNative\",\"message\":{\"linkType\":403,\"linkUrl\":{\"url\":\"javascript:alert(1)\"}}}"));
+    QCOMPARE(browserSpy.count(), 0);
+
+    // Path traversal / outside-root 3mf_download_import must be rejected.
+    const QString traversalPath = rootPath + QStringLiteral("/../secret.3mf");
+    bridge.postMessage(QStringLiteral(
+        "{\"action\":\"toNative\",\"message\":{\"command\":\"3mf_download_import\",\"path\":\"%1\"}}")
+                           .arg(traversalPath));
+    bridge.postMessage(QStringLiteral(
+        "{\"action\":\"toNative\",\"message\":{\"command\":\"3mf_download_import\",\"path\":\"%1\"}}")
+                           .arg(secretPath));
+    QCOMPARE(importProjectSpy.count(), 0);
+
+#ifndef Q_OS_WIN
+    // Symlink inside downloadRoot pointing outside must be rejected.
+    const QString escapingLink = rootPath + QStringLiteral("/escape.3mf");
+    QVERIFY(QFile::link(secretPath, escapingLink));
+    bridge.postMessage(QStringLiteral(
+        "{\"action\":\"toNative\",\"message\":{\"command\":\"3mf_download_import\",\"path\":\"%1\"}}")
+                           .arg(escapingLink));
+    QCOMPARE(importProjectSpy.count(), 0);
+#endif
+
+    // Mixed valid + outside path in models_download_import must be rejected.
+    bridge.postMessage(QStringLiteral(
+        "{\"action\":\"toNative\",\"message\":{\"command\":\"models_download_import\",\"paths\":[\"%1\",\"%2\"]}}")
+                           .arg(validPath, secretPath));
+    QCOMPARE(importModelsSpy.count(), 0);
+
+    // Legitimate file strictly inside downloadRoot is accepted.
+    bridge.postMessage(QStringLiteral(
+        "{\"action\":\"toNative\",\"message\":{\"command\":\"3mf_download_import\",\"path\":\"%1\"}}")
+                           .arg(validPath));
+    QCOMPARE(importProjectSpy.count(), 1);
+    QCOMPARE(importProjectSpy.first().first().toString(), QFileInfo(validPath).canonicalFilePath());
+  }
+
+  void externalNamSurvivesLanProbeAndCloudHttpClientDestruction()
+  {
+    QPointer<QNetworkAccessManager> externalNam(new QNetworkAccessManager());
+    {
+      LanDeviceProbe probe(externalNam.data());
+      CloudHttpClient client(externalNam.data());
+      Q_UNUSED(probe);
+      Q_UNUSED(client);
+    }
+    QCoreApplication::processEvents();
+    QVERIFY2(!externalNam.isNull(),
+             "External QNetworkAccessManager must not be deleted by LanDeviceProbe/CloudHttpClient");
+    delete externalNam.data();
   }
 };
 

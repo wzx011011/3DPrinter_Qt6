@@ -39,7 +39,7 @@ Item {
                 // text binding, so a viewmodel-side value change alone would
                 // leave a stale string from the previously edited volume.
                 Connections {
-                    target: viewport3d
+                    target: root.viewport3d
                     function onGizmoModeChanged() {
                         if (root.viewport3d.gizmoMode === GLViewport.GizmoEmboss && root.editorVm) {
                             root.editorVm.loadEmbossFromSelectedVolume()
@@ -79,7 +79,8 @@ Item {
                     }
                     textRole: "family"
                     displayText: root.editorVm && root.editorVm.embossFontPath.length > 0 ? currentText : qsTr("(默认 arial)")
-                    onActivated: if (root.editorVm && count > 0) {
+                    onActivated: function(index) {
+                        if (!root.editorVm || index < 0 || index >= count) return
                         const entry = model[index]
                         root.editorVm.embossFontPath = entry ? entry.path : ""
                     }

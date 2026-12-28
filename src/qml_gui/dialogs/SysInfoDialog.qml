@@ -1,6 +1,5 @@
 import QtQuick
 pragma ComponentBehavior: Bound
-import QtQuick.Controls
 import QtQuick.Layouts
 import OWzx
 
@@ -103,6 +102,7 @@ CxDialog {
                         model: root.infoKeys
 
                         Rectangle {
+                            id: infoRow
                             required property int index
                             required property var modelData
                             Layout.fillWidth: true
@@ -122,7 +122,7 @@ CxDialog {
 
                                 Text {
                                     Layout.preferredWidth: 120
-                                    text: modelData.label
+                                    text: infoRow.modelData.label
                                     color: Theme.textTertiary
                                     font.pixelSize: Theme.fontSizeSM
                                 }
@@ -130,7 +130,7 @@ CxDialog {
                                 Text {
                                     Layout.fillWidth: true
                                     text: {
-                                        var v = root.info[modelData.key]
+                                        var v = root.info[infoRow.modelData.key]
                                         return v !== undefined && v !== "" ? v : qsTr("不可用")
                                     }
                                     color: Theme.textSecondary
@@ -156,9 +156,9 @@ CxDialog {
                 cxStyle: CxButton.Style.Secondary
                 onClicked: {
                     var lines = []
-                    for (var i = 0; i < root.infoKeys.length; ++i) {
-                        var entry = root.infoKeys[i]
-                        var value = root.info[entry.key]
+                    for (let i = 0; i < root.infoKeys.length; ++i) {
+                        let entry = root.infoKeys[i]
+                        let value = root.info[entry.key]
                         lines.push(entry.label + ": " + (value !== undefined ? value : ""))
                     }
                     root.copyToClipboard(lines.join("\n"))
@@ -174,14 +174,17 @@ CxDialog {
     }
 
     // Clipboard helper kept as a named function so hosts/tests can override.
-    // Uses a hidden TextInput's selection copy (QML has no direct clipboard
+    // Uses a hidden TextEdit's selection copy (QML has no direct clipboard
     // API; this is the standard Quick idiom and stays within the object tree).
+    TextEdit {
+        id: clipboardHelper
+        visible: false
+        textFormat: TextEdit.PlainText
+    }
     function copyToClipboard(text) {
-        var temp = Qt.createQmlObject(
-            'import QtQuick; TextInput { visible: false }', root, "clipboardHelper")
-        temp.text = text
-        temp.selectAll()
-        temp.copy()
-        temp.destroy()
+        clipboardHelper.text = text
+        clipboardHelper.selectAll()
+        clipboardHelper.copy()
+        clipboardHelper.clear()
     }
 }

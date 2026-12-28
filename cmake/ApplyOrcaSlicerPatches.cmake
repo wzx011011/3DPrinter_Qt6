@@ -39,7 +39,7 @@ if(NOT EXISTS "${OWZX_ORCASLICER_DIR}/.git")
     return()
 endif()
 
-file(GLOB OWZX_ORCASLICER_PATCHES "${OWZX_ORCASLICER_PATCH_DIR}/*.patch")
+file(GLOB OWZX_ORCASLICER_PATCHES CONFIGURE_DEPENDS "${OWZX_ORCASLICER_PATCH_DIR}/*.patch")
 list(SORT OWZX_ORCASLICER_PATCHES)
 
 if(NOT OWZX_ORCASLICER_PATCHES)
@@ -66,6 +66,26 @@ endif()
 # submodule status is honest again.
 if(EXISTS "${OWZX_LEGACY_PATCH_STAMP}")
     file(REMOVE "${OWZX_LEGACY_PATCH_STAMP}")
+endif()
+
+# Untracked files inside the submodule would be picked up by source globs
+# while bypassing git diff HEAD; fail configure loudly if any exist.
+execute_process(
+    COMMAND "${OWZX_GIT_EXECUTABLE}" ls-files --others --exclude-standard
+    WORKING_DIRECTORY "${OWZX_ORCASLICER_DIR}"
+    OUTPUT_VARIABLE OWZX_UNTRACKED_OUTPUT
+    RESULT_VARIABLE OWZX_UNTRACKED_RESULT
+    OUTPUT_STRIP_TRAILING_WHITESPACE)
+if(NOT OWZX_UNTRACKED_RESULT EQUAL 0)
+    message(FATAL_ERROR
+        "[OrcaSlicerPatches] git ls-files --others failed in ${OWZX_ORCASLICER_DIR}")
+endif()
+if(NOT OWZX_UNTRACKED_OUTPUT STREQUAL "")
+    string(REPLACE "\n" "\n  " untracked_list "${OWZX_UNTRACKED_OUTPUT}")
+    message(FATAL_ERROR
+        "[OrcaSlicerPatches] third_party/OrcaSlicer contains untracked files:\n  ${untracked_list}\n"
+        "The submodule must stay pristine; remove untracked files or move "
+        "changes into patches/orcaslicer/, then re-run configure.")
 endif()
 
 # Fingerprint of the current series (file order is part of the identity).

@@ -139,10 +139,10 @@ CxDialog {
     // Seed both combos of every row with the currently selected preset of the
     // category (upstream uses collection->get_selected_preset().name, 1754).
     function seedRows() {
-        for (var i = 0; i < presetTypeRows.length; i++) {
-            var def = presetTypeRows[i]
-            var names = configVm ? (configVm[def.listProp] || []) : []
-            var current = configVm ? (configVm[def.currentProp] || "") : ""
+        for (let i = 0; i < presetTypeRows.length; i++) {
+            let def = presetTypeRows[i]
+            let names = configVm ? (configVm[def.listProp] || []) : []
+            let current = configVm ? (configVm[def.currentProp] || "") : ""
             if (current.length === 0 || names.indexOf(current) === -1)
                 current = names.length > 0 ? names[0] : ""
             rowState[i].left = current
@@ -153,8 +153,8 @@ CxDialog {
     }
 
     function syncRowCombos() {
-        for (var i = 0; i < presetTypeRows.length; i++) {
-            var rowItem = rowRepeater.itemAt(i)
+        for (let i = 0; i < presetTypeRows.length; i++) {
+            let rowItem = rowRepeater.itemAt(i)
             if (!rowItem)
                 continue
             rowItem.leftCombo.currentIndex = rowItem.leftCombo.model.indexOf(rowState[i].left)
@@ -184,18 +184,18 @@ CxDialog {
     function buildPresetRoot(typeDef, left, right, diffRows) {
         var categories = []
         var categoryByName = {}
-        for (var i = 0; i < diffRows.length; i++) {
-            var r = diffRows[i]
-            var catName = r.category && r.category.length > 0 ? r.category : qsTr("其他")
-            var grpName = r.group && r.group.length > 0 ? r.group : qsTr("参数")
-            var category = categoryByName[catName]
+        for (let i = 0; i < diffRows.length; i++) {
+            let r = diffRows[i]
+            let catName = r.category && r.category.length > 0 ? r.category : qsTr("其他")
+            let grpName = r.group && r.group.length > 0 ? r.group : qsTr("参数")
+            let category = categoryByName[catName]
             if (!category) {
                 category = { kind: "category", name: catName, icon: root.categoryIcon(catName),
                              checked: true, children: [], groupByName: {} }
                 categoryByName[catName] = category
                 categories.push(category)
             }
-            var group = category.groupByName[grpName]
+            let group = category.groupByName[grpName]
             if (!group) {
                 group = { kind: "group", name: grpName,
                           icon: "qrc:/qml/assets/icons/preset_node_dot.svg",
@@ -217,7 +217,7 @@ CxDialog {
                 checked: r.transferable === true
             })
         }
-        for (var c = 0; c < categories.length; c++)
+        for (let c = 0; c < categories.length; c++)
             delete categories[c].groupByName
         // Root label mirrors upstream: "\"A\" vs \"B\"" (2103).
         var branch = { kind: "preset", name: "\"" + left + "\" vs \"" + right + "\"",
@@ -233,12 +233,12 @@ CxDialog {
         var showTree = false
         var leftRightDiffer = false
         if (configVm) {
-            for (var i = 0; i < presetTypeRows.length; i++) {
-                var def = presetTypeRows[i]
+            for (let i = 0; i < presetTypeRows.length; i++) {
+                let def = presetTypeRows[i]
                 if (!rowIsVisible(def))
                     continue
-                var sel = rowState[i]
-                var names = configVm[def.listProp] || []
+                let sel = rowState[i]
+                let names = configVm[def.listProp] || []
                 if (names.indexOf(sel.left) === -1 || names.indexOf(sel.right) === -1) {
                     sel.equalState = "question"
                     bottom = qsTr("其中一个预设不存在")
@@ -246,7 +246,7 @@ CxDialog {
                 }
                 if (sel.left !== sel.right)
                     leftRightDiffer = true
-                var rows = configVm.comparePresetsDetailed(sel.left, sel.right) || []
+                let rows = configVm.comparePresetsDetailed(sel.left, sel.right) || []
                 if (rows.length === 0) {
                     // Same preset or no differing keys: equal state, no info.
                     sel.equalState = "equal"
@@ -293,11 +293,11 @@ CxDialog {
             }
             rows.push(row)
             if (open) {
-                for (var i = 0; i < node.children.length; i++)
+                for (let i = 0; i < node.children.length; i++)
                     walk(node.children[i], path + "/" + i, depth + 1)
             }
         }
-        for (var i = 0; i < treeRoots.length; i++)
+        for (let i = 0; i < treeRoots.length; i++)
             walk(treeRoots[i], "" + i, 0)
         visibleTreeRows = rows
     }
@@ -305,7 +305,7 @@ CxDialog {
     function toggleExpanded(path, currentOpen) {
         // Copy-on-write so the var property change signal always fires.
         var state = {}
-        for (var key in expandedState)
+        for (let key in expandedState)
             state[key] = expandedState[key]
         state[path] = !currentOpen
         expandedState = state
@@ -316,7 +316,7 @@ CxDialog {
     function nodeAtPath(path) {
         var segments = path.split("/")
         var node = { children: treeRoots }
-        for (var i = 0; i < segments.length; i++)
+        for (let i = 0; i < segments.length; i++)
             node = node.children[parseInt(segments[i], 10)]
         return node
     }
@@ -327,7 +327,7 @@ CxDialog {
             return
         }
         node.transferable = false
-        for (var i = 0; i < node.children.length; i++) {
+        for (let i = 0; i < node.children.length; i++) {
             setChildrenChecked(node.children[i], value)
             node.transferable = node.transferable || node.children[i].transferable
         }
@@ -342,12 +342,12 @@ CxDialog {
         // and parents follow "any child checked" (update_parents, 406-420).
         setChildrenChecked(node, value)
         var segments = path.split("/")
-        for (var level = segments.length - 1; level > 0; level--) {
-            var ancestor = nodeAtPath(segments.slice(0, level).join("/"))
+        for (let level = segments.length - 1; level > 0; level--) {
+            let ancestor = nodeAtPath(segments.slice(0, level).join("/"))
             if (!ancestor || !ancestor.children)
                 continue
-            var any = false
-            for (var c = 0; c < ancestor.children.length; c++) {
+            let any = false
+            for (let c = 0; c < ancestor.children.length; c++) {
                 if (ancestor.children[c].checked === true) {
                     any = true
                     break
@@ -367,15 +367,15 @@ CxDialog {
         }
         if (!node.children)
             return
-        for (var i = 0; i < node.children.length; i++)
+        for (let i = 0; i < node.children.length; i++)
             collectCheckedKeys(node.children[i], out)
     }
 
     function selectedTransfers() {
         var requests = []
-        for (var i = 0; i < treeRoots.length; i++) {
-            var node = treeRoots[i]
-            var keys = []
+        for (let i = 0; i < treeRoots.length; i++) {
+            let node = treeRoots[i]
+            let keys = []
             collectCheckedKeys(node, keys)
             if (keys.length > 0)
                 requests.push({left: node.left, right: node.right, keys: keys})
@@ -430,7 +430,7 @@ CxDialog {
             var normalized = raw.indexOf("\n") === -1 ? raw.replace(/ /g, "\n") : raw
             var parts = normalized.split("\n")
             var out = []
-            for (var i = 0; i < parts.length; i++) {
+            for (let i = 0; i < parts.length; i++) {
                 if (parts[i].length > 0 && out.indexOf(parts[i]) === -1)
                     out.push(parts[i])
             }
@@ -443,11 +443,11 @@ CxDialog {
             var b = tokenSet(rightValue)
             var onlyLeft = []
             var onlyRight = []
-            for (var i = 0; i < a.length; i++) {
+            for (let i = 0; i < a.length; i++) {
                 if (b.indexOf(a[i]) === -1)
                     onlyLeft.push(a[i])
             }
-            for (var j = 0; j < b.length; j++) {
+            for (let j = 0; j < b.length; j++) {
                 if (a.indexOf(b[j]) === -1)
                     onlyRight.push(b[j])
             }
@@ -458,9 +458,9 @@ CxDialog {
         // Bold the first occurrence of each exclusive token (1672-1690).
         function applyExclusive(html, tokens) {
             var out = html
-            for (var i = 0; i < tokens.length; i++) {
-                var token = escapeHtml(tokens[i])
-                var pos = out.indexOf(token)
+            for (let i = 0; i < tokens.length; i++) {
+                let token = escapeHtml(tokens[i])
+                let pos = out.indexOf(token)
                 if (pos === -1)
                     continue
                 out = out.substring(0, pos) + "<b>" + token + "</b>" + out.substring(pos + token.length)
@@ -670,7 +670,7 @@ CxDialog {
                         Layout.fillWidth: true
                         Layout.preferredWidth: 350
                         enabled: model.length > 0
-                        model: root.presetListFor(typeDef)
+                        model: root.presetListFor(comparisonRow.typeDef)
                         onActivated: {
                             if (currentIndex >= 0 && currentIndex < model.length) {
                                 root.rowState[comparisonRow.index].left = model[currentIndex]
@@ -715,7 +715,7 @@ CxDialog {
                         Layout.fillWidth: true
                         Layout.preferredWidth: 350
                         enabled: model.length > 0
-                        model: root.presetListFor(typeDef)
+                        model: root.presetListFor(comparisonRow.typeDef)
                         onActivated: {
                             if (currentIndex >= 0 && currentIndex < model.length) {
                                 root.rowState[comparisonRow.index].right = model[currentIndex]

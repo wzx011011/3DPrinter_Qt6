@@ -132,7 +132,12 @@ Rectangle {
     Timer {
         id: expansionAfterReset
         interval: 0
-        onTriggered: root._reapplyExpansion()
+        onTriggered: {
+            root._reapplyExpansion()
+            // A reset clears the selection model's current index. Focus can
+            // stay in the tree when a focused row button is recycled.
+            treeView.ensureKeyboardRow()
+        }
     }
     Connections {
         target: treeView.model
@@ -194,7 +199,12 @@ Rectangle {
         const idx = treeView.index(targetRow, 0)
         if (fromVol >= 0) {
             // X6 补全：体拖拽 → moveVolume 服务面（同对象内 swap）。
-            root.editorVm.moveVolume(from, fromVol, m_volumeIndexAt(idx))
+            if (treeView.model.nodeTypeAt(idx) !== root.nodeVolume
+                    || treeView.model.sourceObjectIndexAt(idx) !== from)
+                return
+            const toVol = treeView.model.volumeIndexAt(idx)
+            if (toVol >= 0 && toVol !== fromVol)
+                root.editorVm.moveVolume(from, fromVol, toVol)
             return
         }
         root.editorVm.moveObject(from, treeView.model.sourceObjectIndexAt(idx))
@@ -221,6 +231,55 @@ Rectangle {
         root.contextMenuResolved(family, scene.x, scene.y)
     }
 
+    Popup {
+        id: objectSearchPopup
+        y: objectSearchField.y + objectSearchField.height
+        x: objectSearchField.x
+        width: objectSearchField.width
+        height: Math.min(360, Math.max(40, searchResults.contentHeight + 12))
+        padding: 6
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+        onClosed: objectSearchField.text = "" // upstream resets on exit
+        readonly property var results: opened && root.editorVm && root.editorVm.sceneTreeModel
+                                       ? root.editorVm.sceneTreeModel.searchNodes(objectSearchField.text) : []
+        background: Rectangle {
+            color: Theme.bgElevated
+            border.color: Theme.borderInput
+            radius: Theme.radiusSM
+        }
+        contentItem: ListView {
+            id: searchResults
+            clip: true
+            model: objectSearchPopup.results
+            delegate: Rectangle {
+                id: searchRow
+                required property var modelData
+                width: searchResults.width
+                height: 24
+                color: searchRowArea.containsMouse ? Theme.bgPanel : "transparent"
+                Text {
+                    anchors.fill: parent
+                    anchors.leftMargin: 6
+                    verticalAlignment: Text.AlignVCenter
+                    textFormat: Text.StyledText
+                    text: searchRow.modelData.text
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontSizeSM
+                    elide: Text.ElideRight
+                }
+                MouseArea {
+                    id: searchRowArea
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    onClicked: {
+                        root._selectRow(searchRow.modelData, 0)
+                        objectSearchPopup.close()
+                    }
+                }
+            }
+        }
+    }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
@@ -237,54 +296,6 @@ Rectangle {
             onTextChanged: if (activeFocus && !objectSearchPopup.opened) objectSearchPopup.open()
         }
 
-        Popup {
-            id: objectSearchPopup
-            y: objectSearchField.y + objectSearchField.height
-            x: objectSearchField.x
-            width: objectSearchField.width
-            height: Math.min(360, Math.max(40, searchResults.contentHeight + 12))
-            padding: 6
-            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
-            onClosed: objectSearchField.text = "" // upstream resets on exit
-            readonly property var results: opened && root.editorVm && root.editorVm.sceneTreeModel
-                                           ? root.editorVm.sceneTreeModel.searchNodes(objectSearchField.text) : []
-            background: Rectangle {
-                color: Theme.bgElevated
-                border.color: Theme.borderInput
-                radius: Theme.radiusSM
-            }
-            contentItem: ListView {
-                id: searchResults
-                clip: true
-                model: objectSearchPopup.results
-                delegate: Rectangle {
-                    id: searchRow
-                    required property var modelData
-                    width: searchResults.width
-                    height: 24
-                    color: searchRowArea.containsMouse ? Theme.bgPanel : "transparent"
-                    Text {
-                        anchors.fill: parent
-                        anchors.leftMargin: 6
-                        verticalAlignment: Text.AlignVCenter
-                        textFormat: Text.StyledText
-                        text: searchRow.modelData.text
-                        color: Theme.textPrimary
-                        font.pixelSize: Theme.fontSizeSM
-                        elide: Text.ElideRight
-                    }
-                    MouseArea {
-                        id: searchRowArea
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        onClicked: {
-                            root._selectRow(searchRow.modelData, 0)
-                            objectSearchPopup.close()
-                        }
-                    }
-                }
-            }
-        }
 
         TreeView {
             id: treeView
@@ -299,9 +310,26 @@ Rectangle {
                     return
                 selectionModel.setCurrentIndex(index(row, 0), ItemSelectionModel.NoUpdate)
             }
-            onActiveFocusChanged: {
-                if (activeFocus && currentRow < 0)
+            function ensureKeyboardRow() {
+                if (activeFocus && currentRow < 0 && rows > 0)
                     focusRow(0)
+            }
+            onActiveFocusChanged: ensureKeyboardRow()
+            // A reset may invalidate the current index after the layout pass
+            // without changing the number of rows. Restore only the keyboard
+            // cursor, once the selection model has finished processing signals.
+            onCurrentRowChanged: {
+                if (activeFocus && currentRow < 0 && rows > 0)
+                    keyboardAfterLayout.restart()
+            }
+            onRowsChanged: {
+                if (activeFocus && currentRow < 0 && rows > 0)
+                    expansionAfterReset.restart()
+            }
+            Timer {
+                id: keyboardAfterLayout
+                interval: 0
+                onTriggered: treeView.ensureKeyboardRow()
             }
             // TreeView owns arrow navigation and disclosure. Activation goes
             // through the same source-index selection and scope as a click.

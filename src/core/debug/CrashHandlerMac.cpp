@@ -8,6 +8,7 @@
 #include <QString>
 
 #include <fcntl.h>
+#include <pthread.h>
 #include <signal.h>
 #include <time.h>
 #include <unistd.h>
@@ -104,9 +105,7 @@ void handleCrashSignal(int sig)
     out = appendUnsigned(out, static_cast<unsigned long>(day), 2);
     *out++ = '_';
     out = appendUnsigned(out, static_cast<unsigned long>(secsOfDay / 3600), 2);
-    *out++ = ':';
     out = appendUnsigned(out, static_cast<unsigned long>((secsOfDay / 60) % 60), 2);
-    *out++ = ':';
     out = appendUnsigned(out, static_cast<unsigned long>(secsOfDay % 60), 2);
     const char suffix[] = ".log";
     for (const char *p = suffix; *p; ++p)
@@ -161,7 +160,7 @@ void handleCrashSignal(int sig)
     sigset_t unblock;
     sigemptyset(&unblock);
     sigaddset(&unblock, sig);
-    ::sigprocmask(SIG_UNBLOCK, &unblock, nullptr);
+    ::pthread_sigmask(SIG_UNBLOCK, &unblock, nullptr);
   }
   ::raise(sig);
   // If the process somehow survives, do not loop.

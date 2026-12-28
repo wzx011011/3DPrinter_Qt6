@@ -18,6 +18,13 @@
 #include <QFileInfo>
 #include <QScopedValueRollback>
 
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#include <cstdint>
+#include <fcntl.h>
+#include <io.h>
+#endif
+
 #include <algorithm>
 #include <cfloat>
 #include <charconv>
@@ -1200,10 +1207,17 @@ void finalizePackage(PreviewRenderPackage &pkg)
 
   static constexpr int kScalarModes[] = {
       PreviewVT_Speed, PreviewVT_Height, PreviewVT_Width, PreviewVT_Flow,
-      PreviewVT_LayerTime, PreviewVT_LayerTimeLog, PreviewVT_FanSpeed,
-      PreviewVT_Temperature, PreviewVT_ActualSpeed, PreviewVT_Acceleration,
-      PreviewVT_Jerk, PreviewVT_ActualFlow, PreviewVT_PressureAdvance
+      PreviewVT_FanSpeed, PreviewVT_Temperature, PreviewVT_ActualSpeed,
+      PreviewVT_Acceleration, PreviewVT_Jerk, PreviewVT_ActualFlow,
+      PreviewVT_PressureAdvance
   };
+  const auto includeScalar = [&](int mode, float value) {
+    if (value < pkg.defaultModeMinValues[size_t(mode)])
+      pkg.defaultModeMinValues[size_t(mode)] = value;
+    if (value > pkg.defaultModeMaxValues[size_t(mode)])
+      pkg.defaultModeMaxValues[size_t(mode)] = value;
+  };
+  float lastLayerTime = std::numeric_limits<float>::quiet_NaN();
 
   for (const auto &s : pkg.segments)
   {
@@ -1221,14 +1235,16 @@ void finalizePackage(PreviewRenderPackage &pkg)
     // points in any gradient.
     if (s.kind != PreviewKindExtrude)
       continue;
-    for (const int m : kScalarModes)
+    // Adjacent extrusions normally share a layer time. In particular,
+    // computing its logarithm once per run avoids a per-extrusion libm call.
+    if (s.layer_time != lastLayerTime)
     {
-      const float v = segmentScalarForMode(s, m, s.layer_time);
-      if (v < pkg.defaultModeMinValues[size_t(m)])
-        pkg.defaultModeMinValues[size_t(m)] = v;
-      if (v > pkg.defaultModeMaxValues[size_t(m)])
-        pkg.defaultModeMaxValues[size_t(m)] = v;
+      lastLayerTime = s.layer_time;
+      includeScalar(PreviewVT_LayerTime, s.layer_time);
+      includeScalar(PreviewVT_LayerTimeLog, segmentScalarForMode(s, PreviewVT_LayerTimeLog, s.layer_time));
     }
+    for (const int mode : kScalarModes)
+      includeScalar(mode, segmentScalarForMode(s, mode, s.layer_time));
   }
 
   if (hasDefaultBounds)
@@ -1438,6 +1454,19 @@ bool isSameZ(float a, float b)
 }
 
 } // namespace PreviewStyle
+
+QString PreviewSourceIndex::lineTextAt(int idx) const
+{
+  if (lineSpans.empty())
+    return sourceLines[idx].text;
+  // The source panel only asks for its visible rows. Resolve the end of
+  // these lines on demand instead of storing a second size_t for every row.
+  const qsizetype start = lineSpans[size_t(idx)].offset;
+  const qsizetype end = textArena.indexOf('\n', start);
+  const auto text = trimAscii({textArena.constData() + start,
+                               size_t((end < 0 ? textArena.size() : end) - start)});
+  return QString::fromUtf8(text.data(), qsizetype(text.size()));
+}
 
 size_t PreviewSourceIndex::estimatedMemoryBytes() const
 {
@@ -1804,6 +1833,32 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromProcessor
   pkg->prepareTimeSeconds = result.print_statistics.modes[0].prepare_time;
   pkg->prepareTimeCaptured = pkg->prepareTimeSeconds > 0.f;
   const bool hasStealthData = result.print_statistics.modes[1].time > 0.f;
+  if (hasStealthData)
+    pkg->moveAccumulatedTimeStealth.reserve(result.moves.size());
+
+  const auto &stats = result.print_statistics;
+  const bool hasFilamentLedger = !stats.total_volumes_per_extruder.empty();
+
+  // Canonical role IDs are dense. Materialize the public maps once,
+  // preserving the order of duration and length additions within each role.
+  struct RoleStats
+  {
+    int count = 0;
+    double length = 0.;
+    double seconds = 0.;
+    double silentSeconds = 0.;
+  };
+  std::array<RoleStats, PreviewStyle::kRoleCount> roles{};
+  std::array<int, PreviewKindCount> kindFeatureCounts{};
+
+  // Preserve first-seen insertion order for the QHash-backed legend.
+  constexpr int roleCount = PreviewStyle::kRoleCount;
+  std::array<int, roleCount + PreviewKindCount> featureOrder{};
+  size_t featureCount = 0;
+  const auto countKindFeature = [&](int kind) {
+    if (kindFeatureCounts[size_t(kind)]++ == 0)
+      featureOrder[featureCount++] = roleCount + kind;
+  };
 
   double motion = 0., silentMotion = 0.;
   const auto pushAccumulatedTime = [&](float dtNormal, float dtStealth) {
@@ -1848,7 +1903,7 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromProcessor
         && (mv.type == Slic3r::EMoveType::Tool_change || kind == PreviewKindExtrude
             || kind == PreviewKindTravel || kind == PreviewKindWipe))
     {
-      PreviewSegment tickSeg;
+      auto &tickSeg = pkg->segments.emplace_back();
       tickSeg.x1 = prevX;
       tickSeg.y1 = prevY;
       tickSeg.z1 = prevZ;
@@ -1867,9 +1922,8 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromProcessor
       tickSeg.kind = PreviewKindToolChange;
       tickSeg.gcodeLine = int(mv.gcode_id);
       pkg->directMoveLineIndex.push_back(quint32(mv.gcode_id));
-      pkg->segments.push_back(tickSeg);
       pkg->kindCounts[PreviewKindToolChange] += 1;
-      pkg->featureCount[PreviewStyle::kindFeatureLabel(PreviewKindToolChange)] += 1;
+      countKindFeature(PreviewKindToolChange);
       pushAccumulatedTime(0.f, 0.f);
       ++moveIndex;
       pkg->toolChangePositions.push_back({moveIndex - 1, int(mv.extruder_id)});
@@ -1916,7 +1970,7 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromProcessor
           eventLayers[pendingEvent++].layer = layer;
       }
 
-      PreviewSegment seg;
+      auto &seg = pkg->segments.emplace_back();
       if (kind == PreviewKindSeam)
       {
         seg.x1 = x;
@@ -1962,7 +2016,6 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromProcessor
       seg.role = role;
       seg.kind = kind;
       seg.gcodeLine = int(mv.gcode_id);
-      pkg->segments.push_back(seg);
       if (seg.actual_speed < pkg->actualSpeedMin)
         pkg->actualSpeedMin = seg.actual_speed;
       if (seg.actual_speed > pkg->actualSpeedMax)
@@ -1981,27 +2034,33 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromProcessor
 
       if (extruding)
       {
-        pkg->featureCount[PreviewStyle::roleLabel(role)] += 1;
-        totalFilamentUsed += dE;
-        pkg->extruderUsedLength[int(mv.extruder_id)] += dE;
-        pkg->roleFilamentLength[role] += dE;
-        pkg->filamentSplitLength[PreviewStyle::filamentSplitBucketForRole(role)] += dE;
-        pkg->filamentSplitLengthByExtruder[int(mv.extruder_id)]
-            [PreviewStyle::filamentSplitBucketForRole(role)] += dE;
+        auto &roleStats = roles[size_t(role)];
+        if (roleStats.count++ == 0)
+          featureOrder[featureCount++] = role;
+        roleStats.length += dE;
+        roleStats.seconds += dt;
+        if (hasStealthData)
+          roleStats.silentSeconds += dtStealth;
+
+        // A complete processor ledger replaces these per-move estimates.
+        if (!hasFilamentLedger)
+        {
+          const int bucket = PreviewStyle::filamentSplitBucketForRole(role);
+          totalFilamentUsed += dE;
+          pkg->extruderUsedLength[int(mv.extruder_id)] += dE;
+          pkg->filamentSplitLength[bucket] += dE;
+          pkg->filamentSplitLengthByExtruder[int(mv.extruder_id)][bucket] += dE;
+        }
         if (feedrateMmSec > 0.f)
         {
           feedrateSum += feedrateMmSec;
           ++feedrateCount;
         }
-        pkg->roleTimeByIndex[role] += dt;
-        if (hasStealthData)
-          pkg->roleTimeByIndexStealth[role] += dtStealth;
-        pkg->roleTimeAccum[PreviewStyle::roleLabel(role)] += dt;
         ++extrudeMoveCount;
       }
       else
       {
-        pkg->featureCount[PreviewStyle::kindFeatureLabel(kind)] += 1;
+        countKindFeature(kind);
       }
       if (kind >= 0 && kind < PreviewKindCount)
         pkg->kindCounts[kind] += 1;
@@ -2015,6 +2074,26 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromProcessor
     prevX = x;
     prevY = y;
     prevZ = z;
+  }
+
+  for (size_t i = 0; i < featureCount; ++i)
+  {
+    const int feature = featureOrder[i];
+    if (feature >= roleCount)
+    {
+      const int kind = feature - roleCount;
+      pkg->featureCount[PreviewStyle::kindFeatureLabel(kind)] += kindFeatureCounts[size_t(kind)];
+      continue;
+    }
+
+    const auto &roleStats = roles[size_t(feature)];
+    const auto &label = PreviewStyle::roleLabel(feature);
+    pkg->featureCount[label] += roleStats.count;
+    pkg->roleFilamentLength.insert(feature, roleStats.length);
+    pkg->roleTimeByIndex.insert(feature, roleStats.seconds);
+    pkg->roleTimeAccum.insert(label, roleStats.seconds);
+    if (hasStealthData)
+      pkg->roleTimeByIndexStealth.insert(feature, roleStats.silentSeconds);
   }
 
   pkg->moveCount = moveIndex;
@@ -2051,13 +2130,20 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromProcessor
   {
     const float *layerTimesData = pkg->layerTimes.constData();
     const int lastLayer = pkg->layerCount - 1;
-    for (auto &seg : pkg->segments)
-      seg.layer_time = layerTimesData[seg.layer < lastLayer ? seg.layer : lastLayer];
-    if (!pkg->layerTimesStealth.isEmpty())
+    if (pkg->layerTimesStealth.isEmpty())
+    {
+      for (auto &seg : pkg->segments)
+        seg.layer_time = layerTimesData[std::min(seg.layer, lastLayer)];
+    }
+    else
     {
       const float *stealthData = pkg->layerTimesStealth.constData();
       for (auto &seg : pkg->segments)
-        seg.layer_time_stealth = stealthData[seg.layer < lastLayer ? seg.layer : lastLayer];
+      {
+        const int layerIndex = std::min(seg.layer, lastLayer);
+        seg.layer_time = layerTimesData[layerIndex];
+        seg.layer_time_stealth = stealthData[layerIndex];
+      }
     }
   }
 
@@ -2066,17 +2152,12 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromProcessor
   else
     pkg->avgSpeed = QStringLiteral("--");
 
-  const auto &stats = result.print_statistics;
-  if (!stats.total_volumes_per_extruder.empty()) {
+  if (hasFilamentLedger) {
     // For engine slices, use precisely the same physical rolls as the G-code
     // footer. Move estimates are only used for incomplete/external streams.
     const auto ledger = filamentLedger(stats,
         [&](size_t id) { return pkg->slotDiameterMm(int(id)); },
         [&](size_t id) { return pkg->slotDensityGcm3(int(id)); });
-    totalFilamentUsed = 0.;
-    pkg->filamentSplitLength = {};
-    pkg->filamentSplitLengthByExtruder.clear();
-    pkg->extruderUsedLength.clear();
     for (const auto &[id, row] : ledger) {
       pkg->filamentSplitLengthByExtruder[int(id)] = row.splitMm;
       pkg->extruderUsedLength[int(id)] = row.lengthMm;
@@ -2203,14 +2284,50 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromProcessor
 
 namespace
 {
+bool openPreviewInput(QFile &file, const QString &path)
+{
+#ifdef Q_OS_WIN
+  const QFileInfo info(path);
+  if (info.isNativePath()) {
+    QString native = QDir::toNativeSeparators(info.absoluteFilePath());
+    if (!native.startsWith(QLatin1String("\\\\?\\")) && !native.startsWith(QLatin1String("\\\\.\\"))) {
+      if (native.startsWith(QLatin1String("\\\\")))
+        native = QStringLiteral("\\\\?\\UNC\\") + native.mid(2);
+      else
+        native.prepend(QStringLiteral("\\\\?\\"));
+    }
+
+    // A read-only snapshot must share deletion on Windows. The ordinary
+    // QFile open shares reads and writes, but blocks external replacements.
+    const HANDLE handle = CreateFileW(
+        reinterpret_cast<LPCWSTR>(native.utf16()), GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (handle == INVALID_HANDLE_VALUE)
+      return false;
+    const int fd = ::_open_osfhandle(reinterpret_cast<std::intptr_t>(handle), _O_RDONLY | _O_BINARY);
+    if (fd == -1) {
+      CloseHandle(handle);
+      return false;
+    }
+    if (file.open(fd, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle))
+      return true;
+    ::_close(fd);
+    return false;
+  }
+#endif
+  file.setFileName(path);
+  return file.open(QIODevice::ReadOnly);
+}
+
 // Read once into the source window's own arena. An external writer may
 // truncate or replace a file during parsing. Never dereference a file mapping
 // past the new EOF, or accept a partially read document.
 std::shared_ptr<PreviewSourceIndex> readPreviewText(
     const QString &path, const std::shared_ptr<std::atomic_bool> &cancelFlag)
 {
-  QFile file(path);
-  if ((cancelFlag && cancelFlag->load()) || !file.open(QIODevice::ReadOnly))
+  QFile file;
+  if ((cancelFlag && cancelFlag->load()) || !openPreviewInput(file, path))
     return {};
   const qint64 size = file.size();
   if (size < 0 || size > QByteArray::maxSize())
@@ -2227,8 +2344,41 @@ std::shared_ptr<PreviewSourceIndex> readPreviewText(
       return {};
     offset += n;
   }
-  index->lineSpans.reserve(std::max<size_t>(1024, size_t(size) / 24));
+  file.close();
   return index;
+}
+
+// Count nonblank rows and candidate commands without interpreting them.
+// This avoids copying hundreds of MiB when short G1 lines outgrow a
+// bytes-per-move estimate. Arcs and synthetic markers can still grow normally.
+bool reservePreviewRows(PreviewSourceIndex &index, PreviewRenderPackage *package,
+                        const std::shared_ptr<std::atomic_bool> &cancelFlag)
+{
+  const auto &text = index.textArena;
+  size_t rows = 0, commands = 0, lines = 0;
+  const char *p = text.constData(), *end = p + text.size();
+  while (p < end)
+  {
+    if ((lines++ & 4095) == 0 && cancelFlag && cancelFlag->load(std::memory_order_relaxed))
+      return false;
+    const auto *lf = static_cast<const char *>(std::memchr(p, '\n', size_t(end - p)));
+    const char *stop = lf ? lf : end;
+    while (p < stop && isAsciiSpace(*p))
+      ++p;
+    if (p < stop)
+    {
+      ++rows;
+      commands += stop - p >= 2 && *p != ';';
+    }
+    p = lf ? lf + 1 : end;
+  }
+  index.lineSpans.reserve(rows);
+  if (package)
+  {
+    package->segments.reserve(commands);
+    package->moveAccumulatedTime.reserve(commands);
+  }
+  return true;
 }
 
 bool populateSourceIndexFromArena(
@@ -2238,6 +2388,8 @@ bool populateSourceIndexFromArena(
 {
   const char *dataPtr = out.textArena.constData();
   const size_t dataLen = size_t(out.textArena.size());
+  if (!reservePreviewRows(out, nullptr, cancelFlag))
+    return false;
   qsizetype moveCursor = 0;
   int moveIndexAtLine = 0;
   int sourceLineNumber = 0;
@@ -2263,7 +2415,7 @@ bool populateSourceIndexFromArena(
       continue;
 
     out.lineSpans.push_back({sourceLineNumber, moveIndexAtLine,
-                             raw.data() - dataPtr, qsizetype(raw.size())});
+                             raw.data() - dataPtr});
 
     if (raw.size() > 4 && raw[0] == ';' && raw[1] == ' ')
     {
@@ -2536,6 +2688,29 @@ std::shared_ptr<PreviewRenderPackage> tryBuildFromEmbeddedOrcaConfig(
       processor.reserve_moves(std::max<size_t>(1024, execLen / 34));
 
       constexpr size_t kChunkBytes = 512 * 1024;
+      // The planner adds speed vertices between commands. Estimate their
+      // density once from the first full chunk, before a large vector has
+      // to be moved. Bound speculative growth for files with dense headers.
+      const auto processChunk = [&](const char *data, size_t length, size_t offset, size_t end) {
+        processor.process_buffer(data, length);
+        if (offset != 0 || end >= execLen || execLen < 2 * kChunkBytes)
+          return;
+        const auto &moves = processor.get_result().moves;
+        constexpr size_t maxExtraMoves = 1024 * 1024;
+        const double projected = double(moves.size()) * double(execLen) / double(end);
+        const size_t limit = moves.capacity() + std::min(moves.capacity() * 2, maxExtraMoves);
+        if (projected > double(moves.capacity()))
+        {
+          try
+          {
+            processor.reserve_moves(size_t(std::min(projected * 1.125, double(limit))));
+          }
+          catch (const std::bad_alloc &)
+          {
+            // Speculative only. Keep the existing capacity and grow on demand.
+          }
+        }
+      };
       size_t pos = 0;
       if (embedded.config.gcode_add_line_number.value)
       {
@@ -2545,6 +2720,7 @@ std::shared_ptr<PreviewRenderPackage> tryBuildFromEmbeddedOrcaConfig(
         {
           if (cancelFlag && cancelFlag->load(std::memory_order_relaxed))
             return nullptr;
+          const size_t start = pos;
           strippedChunk.clear();
           while (pos < execLen && strippedChunk.size() < kChunkBytes)
           {
@@ -2568,7 +2744,7 @@ std::shared_ptr<PreviewRenderPackage> tryBuildFromEmbeddedOrcaConfig(
             strippedChunk.append(dataPtr + s, lineEnd - s);
             pos = lineEnd;
           }
-          processor.process_buffer(strippedChunk.data(), strippedChunk.size());
+          processChunk(strippedChunk.data(), strippedChunk.size(), start, pos);
         }
       }
       else
@@ -2583,7 +2759,7 @@ std::shared_ptr<PreviewRenderPackage> tryBuildFromEmbeddedOrcaConfig(
             const void *nl = std::memchr(dataPtr + end, '\n', execLen - end);
             end = nl ? (size_t(static_cast<const char *>(nl) - dataPtr) + 1) : execLen;
           }
-          processor.process_buffer(dataPtr + pos, end - pos);
+          processChunk(dataPtr + pos, end - pos, pos, end);
           pos = end;
         }
       }
@@ -2648,9 +2824,8 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
   auto pkg = std::make_shared<PreviewRenderPackage>();
   pkg->sourceGcodePath = filePath;
   const size_t firstPrintLayer = dataLen ? firstPrintLayerOffset({dataPtr, dataLen}) : 0;
-  const size_t estMoves = std::max<size_t>(1024, dataLen / 34);
-  pkg->segments.reserve(estMoves);
-  pkg->moveAccumulatedTime.reserve(estMoves);
+  if (!reservePreviewRows(*srcIndex, pkg.get(), cancelFlag))
+    return {};
 
   float x = 0.f;
   float y = 0.f;
@@ -2811,14 +2986,11 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
     if (raw.empty())
       continue;
 
-    auto appendSourceLine = [&](int sourceMoveIndex) {
-      srcIndex->lineSpans.push_back({sourceLineNumber, sourceMoveIndex,
-                                     raw.data() - dataPtr, qsizetype(raw.size())});
-    };
+    srcIndex->lineSpans.push_back({sourceLineNumber, qMax(0, moveIndex),
+                                  raw.data() - dataPtr});
 
     if (raw[0] == ';')
     {
-      appendSourceLine(qMax(0, moveIndex));
       if (raw.size() > 4 && raw[1] == ' ')
       {
         const std::string_view body = raw.substr(2);
@@ -3047,12 +3219,7 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
     if (commentPos != std::string_view::npos)
       command = trimAscii(command.substr(0, commentPos));
     if (command.empty())
-    {
-      appendSourceLine(qMax(0, moveIndex));
       continue;
-    }
-
-    appendSourceLine(qMax(0, moveIndex));
 
     const char c0 = asciiUpper(command[0]);
     if (c0 == 'M')
@@ -3298,7 +3465,7 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
       if (kind == PreviewKindTravel)
         ++travelMoveCount;
 
-      PreviewSegment seg;
+      auto &seg = pkg->segments.emplace_back();
       seg.x1 = x + offsetX;
       seg.y1 = y + offsetY;
       seg.z1 = z;
@@ -3335,7 +3502,6 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
       seg.role = role;
       seg.kind = kind;
       seg.gcodeLine = sourceLineNumber;
-      pkg->segments.push_back(seg);
       if (seg.actual_speed < pkg->actualSpeedMin)
         pkg->actualSpeedMin = seg.actual_speed;
       if (seg.actual_speed > pkg->actualSpeedMax)
@@ -3366,8 +3532,8 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
       ++verbEnd;
     if (verbEnd == 1 || (verbEnd < command.size() && !isAsciiSpace(command[verbEnd])))
       continue;
-    int gcode = -1;
-    if (!fastParseInt(command.substr(1, verbEnd - 1), gcode))
+    int gcode = command[1] - '0';
+    if (verbEnd > 2 && !fastParseInt(command.substr(1, verbEnd - 1), gcode))
       continue;
 
     if (gcode == 1 || gcode == 0)
@@ -3668,67 +3834,64 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
   if (!pkg->segments.empty() && timedMoves == 0)
   {
     const int n = int(pkg->segments.size());
-    std::vector<float> dist(size_t(n), 0.f);
-    std::vector<float> cruise(size_t(n), 0.f);
-    std::vector<float> acc(size_t(n), 0.f);
+    struct MotionLimits
+    {
+      float distance;
+      float cruise;
+      float acceleration;
+    };
+    std::vector<MotionLimits> limits;
+    limits.reserve(size_t(n));
     for (int i = 0; i < n; ++i)
     {
       if (cancelFlag && (i & 4095) == 0 && cancelFlag->load(std::memory_order_relaxed))
         return {};
       const auto &sg = pkg->segments[size_t(i)];
       const float dx = sg.x2 - sg.x1, dy = sg.y2 - sg.y1, dz = sg.z2 - sg.z1;
-      dist[size_t(i)] = std::sqrt(dx * dx + dy * dy + dz * dz);
-      cruise[size_t(i)] = sg.feedrate > 0.f ? sg.feedrate : 0.f; // already mm/s
-      acc[size_t(i)] = sg.acceleration > 0.f ? sg.acceleration : 1250.f;
+      limits.push_back({std::sqrt(dx * dx + dy * dy + dz * dz),
+                        sg.feedrate > 0.f ? sg.feedrate : 0.f,
+                        sg.acceleration > 0.f ? sg.acceleration : 1250.f});
     }
-    std::vector<float> ve(size_t(n), 0.f);
+    // Each emitted segment already has one clock entry. The forward pass
+    // consumes its exit speed before replacing it with cumulative time.
+    auto &clock = pkg->moveAccumulatedTime;
     float running = 0.f;
     for (int i = n - 1; i >= 0; --i)
     {
       if (cancelFlag && (i & 4095) == 0 && cancelFlag->load(std::memory_order_relaxed))
         return {};
-      running = std::min(cruise[size_t(i)],
-                         std::sqrt(running * running + 2.f * acc[size_t(i)] * std::max(dist[size_t(i)], 0.f)));
-      ve[size_t(i)] = running;
+      const auto [dist, cruise, acc] = limits[size_t(i)];
+      running = std::min(cruise, std::sqrt(running * running + 2.f * acc * std::max(dist, 0.f)));
+      clock[size_t(i)] = running;
     }
     float ventry = 0.f;
-    std::vector<float> dt(size_t(n), 0.f);
-    for (int i = 0; i < n; ++i)
-    {
-      if (cancelFlag && (i & 4095) == 0 && cancelFlag->load(std::memory_order_relaxed))
-        return {};
-      const float vstart = std::min(ventry, cruise[size_t(i)]);
-      float vend = std::min(ve[size_t(i)], std::sqrt(vstart * vstart + 2.f * acc[size_t(i)] * dist[size_t(i)]));
-      if (dist[size_t(i)] < 1e-6f)
-      {
-        dt[size_t(i)] = 0.f;
-        ventry = 0.f;
-        continue;
-      }
-      if (vstart * vstart + 2.f * acc[size_t(i)] * dist[size_t(i)] < vend * vend)
-        vend = std::sqrt(vstart * vstart + 2.f * acc[size_t(i)] * dist[size_t(i)]);
-      if (vend > 1e-3f && vstart * vstart + 2.f * acc[size_t(i)] * dist[size_t(i)] >= vend * vend
-          && vstart < cruise[size_t(i)] + 1e-3f)
-      {
-        dt[size_t(i)] = (vend - vstart) / acc[size_t(i)]
-            + std::max(0.f, dist[size_t(i)] - (vend * vend - vstart * vstart) / (2.f * acc[size_t(i)])) / vend;
-      }
-      else
-      {
-        dt[size_t(i)] = (vend + vstart) > 1e-3f ? 2.f * dist[size_t(i)] / (vend + vstart) : 0.f;
-      }
-      ventry = vend;
-    }
-
-    pkg->moveAccumulatedTime.clear();
-    pkg->moveAccumulatedTime.reserve(size_t(n));
     float accElapsed = 0.f;
     for (int i = 0; i < n; ++i)
     {
       if (cancelFlag && (i & 4095) == 0 && cancelFlag->load(std::memory_order_relaxed))
         return {};
-      accElapsed += dt[size_t(i)];
-      pkg->moveAccumulatedTime.push_back(accElapsed);
+      const auto [dist, cruise, acc] = limits[size_t(i)];
+      const float vstart = std::min(ventry, cruise);
+      float vend = std::min(clock[size_t(i)], std::sqrt(vstart * vstart + 2.f * acc * dist));
+      float dt = 0.f;
+      if (dist < 1e-6f)
+      {
+        ventry = 0.f;
+      }
+      else
+      {
+        if (vstart * vstart + 2.f * acc * dist < vend * vend)
+          vend = std::sqrt(vstart * vstart + 2.f * acc * dist);
+        if (vend > 1e-3f && vstart * vstart + 2.f * acc * dist >= vend * vend
+            && vstart < cruise + 1e-3f)
+          dt = (vend - vstart) / acc
+              + std::max(0.f, dist - (vend * vend - vstart * vstart) / (2.f * acc)) / vend;
+        else
+          dt = (vend + vstart) > 1e-3f ? 2.f * dist / (vend + vstart) : 0.f;
+        ventry = vend;
+      }
+      accElapsed += dt;
+      clock[size_t(i)] = accElapsed;
     }
   }
   if (cancelFlag && cancelFlag->load())

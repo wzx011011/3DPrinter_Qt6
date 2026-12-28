@@ -18,8 +18,9 @@ Menu {
     readonly property var hostWindow: parent ? parent.Window.window : null
     height: hostWindow ? Math.min(implicitHeight, hostWindow.height) : implicitHeight
     onCurrentIndexChanged: {
-        if (visible && currentIndex >= 0 && contentItem && contentItem.contentHeight > contentItem.height)
-            contentItem.positionViewAtIndex(currentIndex, ListView.Contain)
+        const list = contentItem as ListView
+        if (visible && currentIndex >= 0 && list && list.contentHeight > list.height)
+            list.positionViewAtIndex(currentIndex, ListView.Contain)
     }
 
     // Upstream dropdown metrics (BBL Topbar file menu): compact 28px-ish rows,

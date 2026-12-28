@@ -35,6 +35,7 @@ SsdpDiscovery::~SsdpDiscovery()
 
 void SsdpDiscovery::startDiscovery(int timeoutMs)
 {
+    stopDiscovery();
     m_devices.clear();
     m_seenIps.clear();
 
@@ -119,8 +120,18 @@ DiscoveredDevice SsdpDiscovery::parseResponseDatagram(const QByteArray &data, co
 {
     DiscoveredDevice dev;
     dev.ip = sender.toString();
+    bool isPrinter = false;
 
-    // 解析 HTTP 风格的 SSDP 响应头
+    const auto matchesPrinterSignature = [](const QString &lowerLine) {
+        return lowerLine.contains(QLatin1String("bambu"))
+               || lowerLine.contains(QLatin1String("creality"))
+               || lowerLine.contains(QLatin1String("3dprinter"))
+               || lowerLine.contains(QLatin1String("klipper"))
+               || lowerLine.contains(QLatin1String("moonraker"))
+               || lowerLine.contains(QLatin1String("octoprint"));
+    };
+
+    // Parse HTTP-style SSDP response headers.
     QString response = QString::fromUtf8(data);
     QStringList lines = response.split("\r\n", Qt::SkipEmptyParts);
 
@@ -129,22 +140,21 @@ DiscoveredDevice SsdpDiscovery::parseResponseDatagram(const QByteArray &data, co
         QString lower = line.toLower();
         if (lower.startsWith("location:"))
         {
-            // Location: http://192.168.1.100:80/info
             const QUrl location(line.mid(9).trimmed());
-            // 提取 IP（去掉 http:// 和端口）
             if (location.isValid() && !location.host().isEmpty())
                 dev.ip = location.host();
         }
         else if (lower.startsWith("st:"))
         {
-            // ST: urn:bambu:device:3dprinter:1 / urn:creality:...
+            if (matchesPrinterSignature(lower))
+                isPrinter = true;
             if (lower.contains("bambu")) dev.isBambu = true;
             if (lower.contains("3dprinter")) dev.model = "3D Printer";
         }
         else if (lower.startsWith("usn:"))
         {
-            // USN: uuid:<serial>::urn:...
-            // 提取 serial
+            if (matchesPrinterSignature(lower))
+                isPrinter = true;
             int uuidStart = lower.indexOf("uuid:") + 5;
             int uuidEnd = lower.indexOf("::", uuidStart);
             if (uuidStart > 4 && uuidEnd > uuidStart)
@@ -152,14 +162,19 @@ DiscoveredDevice SsdpDiscovery::parseResponseDatagram(const QByteArray &data, co
         }
         else if (lower.startsWith("server:"))
         {
-            // Server: Bambu Lab / Creality
+            if (matchesPrinterSignature(lower))
+                isPrinter = true;
             if (lower.contains("bambu")) dev.isBambu = true;
             if (lower.contains("creality")) dev.isBambu = false;
             dev.name = line.mid(7).trimmed();
         }
     }
 
-    // 端口（Bambu 默认 8883 TLS，我们简化用 1883 明文）
+    if (!isPrinter) {
+        dev.ip.clear();
+        return dev;
+    }
+
     dev.port = dev.isBambu ? 8883 : 1883;
 
     return dev;

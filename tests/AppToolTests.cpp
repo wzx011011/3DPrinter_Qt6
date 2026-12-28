@@ -16,6 +16,9 @@
 #include <QEventLoop>
 #include <QFileInfo>
 #include <QImage>
+#include <QProcess>
+#include <QScopeGuard>
+#include <QFile>
 #include <QNetworkAccessManager>
 #include <QNetworkRequest>
 #include <QPainter>
@@ -38,7 +41,12 @@
 #include "core/ai/NativeAiAgentRuntime.h"
 #include "core/ai/PhotoDiagnosisService.h"
 #include "core/debug/CrashHandlerWin.h"
+#ifdef Q_OS_WIN
+#include "core/debug/CrashHandlerWin_p.h"
+#include <thread>
+#endif
 #include "core/services/CadParametricService.h"
+#include "core/services/CadSandboxRunner.h"
 #include <libslic3r/TriangleMesh.hpp>
 #include "core/services/CadQuadViewRenderer.h"
 #include "core/services/CalibrationService.h"
@@ -56,6 +64,7 @@
 #include <QCryptographicHash>
 
 #include <memory>
+#include <optional>
 
 namespace {
 const QString kStlPath = QDir::cleanPath(
@@ -131,6 +140,9 @@ class AppToolTests final : public QObject {
  private slots:
   void initTestCase();
   void cleanupTestCase();
+#ifdef Q_OS_WIN
+  void concurrentCrashDiagnosticsDoNotWaitForDbgHelp();
+#endif
 
   void toolDefinitionsExposeSchemaForEveryTool();
   void unknownToolAndBadArgsFailCleanly();
@@ -189,11 +201,20 @@ class AppToolTests final : public QObject {
   void nativeAiRuntimeCancelTurnAbortsCleanly();
   // AI Parametric CAD (build123d + OpenCASCADE B-Rep) tests:
   void cadToolsGracefulDegradationWhenUnconfigured();
+#ifdef Q_OS_MACOS
   void cadToolsRejectUnsafeScriptsAndReportErrors();
   void cadToolsBuildUpdateUndoRoundTrip();
   void cadBuildTimelineReplayAndSafetyGuards();
+#endif
+#ifdef Q_OS_WIN
+  void cadSandboxRejectsWithoutLaunchingRuntime_data();
+  void cadSandboxRejectsWithoutLaunchingRuntime();
+#endif
   void cadQuadViewMultimodalContract();
+#ifdef Q_OS_MACOS
   void nativeAiRuntimeFallsBackFromVisionToTextOnHttp400();
+#endif
+  void nativeAiRuntimeReportsRejectedReferenceOnHttp400();
   void cadThreejsEngineSchemaAndSerializationRoundTrip();
   // 本机官方 CLI 后端（codex / claude / agy，docs/ai-control.md）：NDJSON 流解析、
   // 工具信封协议、注入式 CliProcessRunner 多轮执行与取消、免 API Key 配置。
@@ -214,9 +235,10 @@ class AppToolTests final : public QObject {
   void nativeAiRuntimeRunsCadBuildAsyncOnEmptyPlate();
   void cadStagingCardPlacementRoundTrip();
   void cadStagingNewPlateAndDismissRoundTrip();
-  // 暂存放置丢脚本回归：放置后的记录必须携带原始脚本并真能按参数重建
-  // （需 build123d venv，缺席跳过）。
+#ifdef Q_OS_MACOS
+  // Placed staging records retain their script and can rebuild real geometry.
   void cadStagingCardScriptRebuildRoundTrip();
+#endif
   // 真实 3MF 双同名不同网格：保存→重开后每条记录按保存索引各归各位
   // （改名/重名都不串），修改指定 cadId 只动自己的对象。
   void cad3mfDuplicateNamesBindIndependently_data();
@@ -265,6 +287,37 @@ class AppToolTests final : public QObject {
   std::unique_ptr<OWzx::CadParametricService> cad_;
   std::unique_ptr<OWzx::AppToolRegistry> registry_;
 };
+
+#ifdef Q_OS_WIN
+void AppToolTests::concurrentCrashDiagnosticsDoNotWaitForDbgHelp() {
+  using CrashHandlerWin::detail::DbgHelpGuard;
+  QSemaphore finished;
+  bool headerOnly = false;
+  bool returnedWhileBusy = false;
+  std::thread peer;
+  {
+    DbgHelpGuard owner;
+    QVERIFY(owner.acquired());
+    {
+      DbgHelpGuard nested;
+      QVERIFY(nested.nested() && !nested.acquired());
+    }
+    peer = std::thread([&] {
+      DbgHelpGuard other;
+      DbgHelpGuard nested;
+      headerOnly = !other.nested() && !other.acquired()
+                   && nested.nested() && !nested.acquired();
+      finished.release();
+    });
+    returnedWhileBusy = finished.tryAcquire(1, 3000);
+  }
+  peer.join();
+  QVERIFY(returnedWhileBusy);
+  QVERIFY(headerOnly);
+  DbgHelpGuard next;
+  QVERIFY(next.acquired());
+}
+#endif
 
 void AppToolTests::initTestCase() {
   static QTemporaryDir settingsDir;
@@ -3044,11 +3097,10 @@ void AppToolTests::cadToolsGracefulDegradationWhenUnconfigured() {
   QVERIFY(r3.error.contains(QStringLiteral("unavailable")));
 }
 
+#ifdef Q_OS_MACOS
 void AppToolTests::cadToolsRejectUnsafeScriptsAndReportErrors() {
   QString envReason;
-  if (!cad_->isEnvironmentAvailable(&envReason, /*probeImport=*/false)) {
-    QSKIP(qPrintable(QStringLiteral("Python sandbox interpreter missing: %1").arg(envReason)));
-  }
+  QVERIFY2(cad_->isEnvironmentAvailable(&envReason, false), qPrintable(envReason));
 
   const int countBefore = project_->modelCount();
 
@@ -3095,31 +3147,28 @@ void AppToolTests::cadToolsRejectUnsafeScriptsAndReportErrors() {
            QStringLiteral("timeout"));
   QCOMPARE(project_->modelCount(), countBefore);
 
-  // 4. Runtime / topology error (when build123d is present) must return runtime_error + stderr + line.
-  if (cad_->isEnvironmentAvailable(nullptr, /*probeImport=*/true)) {
-    const QString badTopo = QStringLiteral(
-        "from build123d import *\n"
-        "with BuildPart() as p:\n"
-        "    Box(10, 10, 10)\n"
-        "    fillet(p.edges(), radius=50.0)\n"
-        "RESULT = p.part\n");
-    const OWzx::AppToolResult topoRes = registry_->execute(
-        QStringLiteral("cad_build_parametric"),
-        QJsonObject{{QStringLiteral("script"), badTopo}});
-    QVERIFY2(!topoRes.ok, "impossible fillet radius must fail");
-    QCOMPARE(topoRes.data.value(QStringLiteral("errorType")).toString(),
-             QStringLiteral("runtime_error"));
-    QVERIFY(topoRes.data.value(QStringLiteral("errorLine")).toInt() > 0);
-    QVERIFY(!topoRes.data.value(QStringLiteral("stderr")).toString().isEmpty());
-    QCOMPARE(project_->modelCount(), countBefore);
-  }
+  // 4. Runtime / topology errors must include stderr and the source line.
+  QVERIFY2(cad_->isEnvironmentAvailable(&envReason, true), qPrintable(envReason));
+  const QString badTopo = QStringLiteral(
+      "from build123d import *\n"
+      "with BuildPart() as p:\n"
+      "    Box(10, 10, 10)\n"
+      "    fillet(p.edges(), radius=50.0)\n"
+      "RESULT = p.part\n");
+  const OWzx::AppToolResult topoRes = registry_->execute(
+      QStringLiteral("cad_build_parametric"),
+      QJsonObject{{QStringLiteral("script"), badTopo}});
+  QVERIFY2(!topoRes.ok, "impossible fillet radius must fail");
+  QCOMPARE(topoRes.data.value(QStringLiteral("errorType")).toString(),
+           QStringLiteral("runtime_error"));
+  QVERIFY(topoRes.data.value(QStringLiteral("errorLine")).toInt() > 0);
+  QVERIFY(!topoRes.data.value(QStringLiteral("stderr")).toString().isEmpty());
+  QCOMPARE(project_->modelCount(), countBefore);
 }
 
 void AppToolTests::cadToolsBuildUpdateUndoRoundTrip() {
   QString envReason;
-  if (!cad_->isEnvironmentAvailable(&envReason, /*probeImport=*/true)) {
-    QSKIP(qPrintable(QStringLiteral("build123d not available in this environment: %1").arg(envReason)));
-  }
+  QVERIFY2(cad_->isEnvironmentAvailable(&envReason, true), qPrintable(envReason));
 
   const int countBefore = project_->modelCount();
   const QString bracketScript = QStringLiteral(
@@ -3290,8 +3339,8 @@ void AppToolTests::cadToolsBuildUpdateUndoRoundTrip() {
 }
 
 void AppToolTests::cadBuildTimelineReplayAndSafetyGuards() {
-  if (!cad_->isEnvironmentAvailable(nullptr, true))
-    QSKIP("build123d venv not available on this host");
+  QString envReason;
+  QVERIFY2(cad_->isEnvironmentAvailable(&envReason, true), qPrintable(envReason));
 
   const int countBefore = project_->modelCount();
   const QString multiStepScript = QStringLiteral(
@@ -3414,6 +3463,119 @@ void AppToolTests::cadBuildTimelineReplayAndSafetyGuards() {
   QCOMPARE(project_->modelCount(), countBefore);
 }
 
+#endif
+
+#ifdef Q_OS_WIN
+void AppToolTests::cadSandboxRejectsWithoutLaunchingRuntime_data() {
+  QTest::addColumn<QString>("engine");
+  QTest::addColumn<QString>("script");
+  QTest::newRow("build123d")
+      << QStringLiteral("build123d")
+      << QStringLiteral("from build123d import *\nPARAMS = {}\nRESULT = Box(20, 20, 10)\n");
+  QTest::newRow("threejs")
+      << QStringLiteral("threejs")
+      << QStringLiteral("const PARAMS = {}; const RESULT = new THREE.Mesh("
+                        "new THREE.BoxGeometry(20, 20, 10), new THREE.MeshStandardMaterial());");
+}
+
+void AppToolTests::cadSandboxRejectsWithoutLaunchingRuntime() {
+  QFETCH(QString, engine);
+  QFETCH(QString, script);
+  QString sandboxReason;
+  QVERIFY(!OWzx::CadSandbox::isOsSandboxEnforced(&sandboxReason));
+  QVERIFY(!sandboxReason.isEmpty());
+
+  QTemporaryDir temp;
+  QVERIFY(temp.isValid());
+  const QString probePath = temp.filePath(QStringLiteral("runner.owzx-cad-runtime-probe"));
+  QFile runner(probePath);
+  QVERIFY(runner.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+  runner.close();
+  const QString marker = probePath + QStringLiteral(".started");
+  const auto executable = QCoreApplication::applicationFilePath();
+  const auto previousMarker = qgetenv("OWZX_TEST_CAD_RUNTIME_MARKER");
+  QVERIFY(qputenv("OWZX_TEST_CAD_RUNTIME_MARKER", marker.toUtf8()));
+  const auto restore = qScopeGuard([&] {
+    if (previousMarker.isNull())
+      qunsetenv("OWZX_TEST_CAD_RUNTIME_MARKER");
+    else
+      qputenv("OWZX_TEST_CAD_RUNTIME_MARKER", previousMarker);
+  });
+
+  // Check that the probe can start and leave observable evidence, then clear
+  // the marker before exercising the production CAD paths.
+  QProcess probe;
+  probe.start(executable, {probePath});
+  QVERIFY2(probe.waitForStarted(), qPrintable(probe.errorString()));
+  QVERIFY(probe.waitForFinished());
+  QCOMPARE(probe.exitStatus(), QProcess::NormalExit);
+  QCOMPARE(probe.exitCode(), 23);
+  QVERIFY(QFile::remove(marker));
+  QVERIFY(!QFileInfo::exists(marker));
+
+  ProjectService project;
+  SliceService slice(&project);
+  ConfigViewModel config(preset_.get(), &project);
+  UndoRedoManager undo;
+  EditorViewModel editor(&project, &slice);
+  editor.setUndoRedoManager(&undo);
+  OWzx::CadParametricService cad(&project);
+  editor.bindCadParametricService(&cad);
+  OWzx::AppToolRegistry registry(&project, &slice, &config, &editor,
+                                nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                                nullptr, nullptr, &cad);
+  cad.setPythonExecutable(executable);
+  cad.setNodeExecutable(executable);
+  cad.setRunnerScriptPath(probePath);
+  cad.setThreejsRunnerScriptPath(probePath);
+  QCOMPARE(cad.resolvePythonExecutable(), executable);
+  QCOMPARE(cad.resolveNodeExecutable(), executable);
+  QCOMPARE(cad.resolveRunnerScriptPath(), probePath);
+  QCOMPARE(cad.resolveThreejsRunnerScriptPath(), probePath);
+
+  QCOMPARE(project.addPrimitiveToPlate(0, {26.0, 22.0, 14.0}), 0);
+  const int modelCount = project.modelCount();
+  QCOMPARE(modelCount, 1);
+  const auto originalMesh = project.volumeMeshTriangleMesh(0, 0);
+  QVERIFY(originalMesh);
+  const auto stableId = project.objectStableId(0);
+  const auto undoIndex = undo.stack()->index();
+  const auto records = cad.serializeRecordsToJson();
+  const auto stages = cad.stagedBuildCount();
+
+  const QJsonObject args{{"engine", engine}, {"script", script}, {"name", "Refused box"}};
+  const auto verifyRefusal = [&](const OWzx::AppToolResult &result) {
+    QVERIFY(!result.ok);
+    QCOMPARE(result.data.value("engine").toString(), engine);
+    QCOMPARE(result.data.value("errorType").toString(), QStringLiteral("environment_error"));
+    QVERIFY2(result.error.contains(QStringLiteral("OS-enforced CAD sandbox unavailable"))
+                 && result.error.contains(QStringLiteral("model geometry is unchanged")),
+             qPrintable(result.error));
+    QVERIFY(result.data.value("stlPath").toString().isEmpty());
+    QVERIFY(result.imageAttachments.isEmpty());
+    QVERIFY(!QFileInfo::exists(marker));
+    QCOMPARE(project.modelCount(), modelCount);
+    QCOMPARE(project.objectStableId(0), stableId);
+    QCOMPARE(project.volumeMeshTriangleMesh(0, 0), originalMesh);
+    QCOMPARE(undo.stack()->index(), undoIndex);
+    QCOMPARE(cad.serializeRecordsToJson(), records);
+    QCOMPARE(cad.stagedBuildCount(), stages);
+  };
+  verifyRefusal(registry.execute(QStringLiteral("cad_build_parametric"), args));
+
+  // Deliver the asynchronous result through an owned state so a timeout
+  // cannot leave a callback referencing the completed test's stack.
+  auto results = std::make_shared<QList<OWzx::AppToolResult>>();
+  registry.executeAsync(QStringLiteral("cad_build_parametric"), args,
+                          [results](const OWzx::AppToolResult &result) {
+                            results->append(result);
+                          });
+  QVERIFY(results->isEmpty());
+  QTRY_COMPARE(results->size(), 1);
+  verifyRefusal(results->first());
+}
+#endif
+
 void AppToolTests::cadQuadViewMultimodalContract() {
   OWzx::CadQuadViewSnapshot snap;
   snap.available = true;
@@ -3476,11 +3638,10 @@ void AppToolTests::cadQuadViewMultimodalContract() {
   }
 }
 
+#ifdef Q_OS_MACOS
 void AppToolTests::nativeAiRuntimeFallsBackFromVisionToTextOnHttp400() {
   QString envReason;
-  if (!cad_->isEnvironmentAvailable(&envReason, /*probeImport=*/true)) {
-    QSKIP(qPrintable(QStringLiteral("build123d not installed: %1").arg(envReason)));
-  }
+  QVERIFY2(cad_->isEnvironmentAvailable(&envReason, true), qPrintable(envReason));
 
   OWzx::NativeAiAgentRuntime runtime(registry_.get());
   OWzx::NativeAiAgentRuntime::Config cfg;
@@ -3570,6 +3731,50 @@ void AppToolTests::nativeAiRuntimeFallsBackFromVisionToTextOnHttp400() {
   QCOMPARE(cad_->stagedBuildCount(), 0);
 }
 
+#endif
+
+void AppToolTests::nativeAiRuntimeReportsRejectedReferenceOnHttp400() {
+  // Render the real STL fixture for an explicit reference request. Unlike optional
+  // tool images, a user reference must stay attached or fail visibly.
+  const auto views = OWzx::renderStlQuadViews(kStlPath, 0, 0, 320);
+  QVERIFY(views.available);
+  QCOMPARE(views.views.size(), 4);
+  QList<OWzx::NativeAiAgentRuntime::VisualAttachment> images;
+  for (const auto &view : views.views) {
+    QVERIFY(!view.pngBytes.isEmpty());
+    images.append({view.label, view.base64Png});
+  }
+
+  OWzx::NativeAiAgentRuntime runtime(registry_.get());
+  OWzx::NativeAiAgentRuntime::Config cfg;
+  cfg.baseUrl = QStringLiteral("https://api.openai.com/v1");
+  cfg.apiKey = QStringLiteral("test-key");
+  cfg.model = QStringLiteral("text-only-coder");
+  runtime.configure(cfg);
+  QVERIFY(runtime.start());
+
+  QList<QByteArray> requests;
+  runtime.setRequestSenderForTest([&](auto, auto, const QByteArray &body, auto chunk, auto finish) {
+    requests.append(body);
+    chunk(R"({"error":{"message":"This model does not support image_url inputs"}})");
+    finish(400, {});
+    return OWzx::NativeAiAgentRuntime::AbortCallback{};
+  });
+
+  QSignalSpy done(&runtime, &OWzx::NativeAiAgentRuntime::turnFinished);
+  QSignalSpy errors(&runtime, &OWzx::NativeAiAgentRuntime::chatError);
+  QSignalSpy tools(&runtime, &OWzx::NativeAiAgentRuntime::toolUseStarted);
+  QVERIFY(runtime.sendReferenceMessage(QStringLiteral("Inspect this model"), images));
+  QTRY_COMPARE(done.size(), 1);
+  QVERIFY(done.first().first().toBool());
+  QCOMPARE(requests.size(), 1);
+  for (const auto &image : images)
+    QVERIFY(requests.first().contains(image.base64Png.toLatin1()));
+  QCOMPARE(errors.size(), 1);
+  QVERIFY(errors.first().first().toString().contains(QStringLiteral("image_url")));
+  QVERIFY(tools.isEmpty());
+}
+
 void AppToolTests::cadThreejsEngineSchemaAndSerializationRoundTrip() {
   // 1. cad_build_parametric schema must advertise engine enum ["build123d", "threejs"].
   const QJsonArray defs = registry_->toolDefinitions();
@@ -3648,11 +3853,10 @@ void AppToolTests::cadThreejsEngineSchemaAndSerializationRoundTrip() {
       QJsonObject{{QStringLiteral("index"), stubIdx}}).ok);
   QCOMPARE(project_->modelCount(), countBefore);
 
-  // 4. Full end-to-end Three.js + Manifold3D execution, update, and undo/redo when available.
+#ifdef Q_OS_MACOS
+  // 4. Full end-to-end Three.js + Manifold3D execution, update, and undo/redo.
   QString threejsReason;
-  if (!cad_->isThreejsEnvironmentAvailable(&threejsReason, /*probeModules=*/true)) {
-    QSKIP(qPrintable(QStringLiteral("Three.js sandbox unavailable: %1").arg(threejsReason)));
-  }
+  QVERIFY2(cad_->isThreejsEnvironmentAvailable(&threejsReason, true), qPrintable(threejsReason));
 
   const OWzx::AppToolResult secFail = registry_->execute(
       QStringLiteral("cad_build_parametric"),
@@ -3721,6 +3925,7 @@ void AppToolTests::cadThreejsEngineSchemaAndSerializationRoundTrip() {
   QVERIFY(registry_->execute(QStringLiteral("undo"), {}).ok);
   QVERIFY(registry_->execute(QStringLiteral("undo"), {}).ok);
   QCOMPARE(project_->modelCount(), countBefore);
+#endif
 }
 
 // ── 本机官方 CLI 后端（docs/ai-control.md 本机 CLI 模式）────────────────────
@@ -4368,8 +4573,10 @@ void AppToolTests::referenceDraftLifecycle() {
 }
 
 void AppToolTests::referenceCadRoundTrip() {
-  if (!cad_->isEnvironmentAvailable(nullptr, true))
-    QSKIP("build123d venv not available on this host");
+#ifdef Q_OS_MACOS
+  QString envReason;
+  QVERIFY2(cad_->isEnvironmentAvailable(&envReason, true), qPrintable(envReason));
+#endif
   QTemporaryDir dir;
   QVERIFY(dir.isValid());
   QString path = dir.filePath("input.png");
@@ -4419,6 +4626,7 @@ void AppToolTests::referenceCadRoundTrip() {
   QCOMPARE(tools.size(), 1);
   const QString summary = tools.first().at(2).toString();
   const auto result = QJsonDocument::fromJson(summary.toUtf8()).object();
+#ifdef Q_OS_MACOS
   QVERIFY2(result["staged"].toBool(), qPrintable(summary.left(600)));
   QCOMPARE(project_->modelCount(), before);
   const auto id = result["stagedId"].toString();
@@ -4428,12 +4636,22 @@ void AppToolTests::referenceCadRoundTrip() {
   QVERIFY(stage->build.geometry.watertight);
   QVERIFY(stage->build.geometry.fitsBed);
   QVERIFY(!stage->build.params.isEmpty());
+#else
+  QVERIFY(!tools.first().at(1).toBool());
+  QCOMPARE(result["errorType"].toString(), QStringLiteral("environment_error"));
+  QVERIFY2(result["error"].toString().contains(QStringLiteral("OS-enforced CAD sandbox unavailable")),
+           qPrintable(summary));
+  QCOMPARE(project_->modelCount(), before);
+  QCOMPARE(project_->plateObjectCount(target), 0);
+  QCOMPARE(cad_->stagedBuildCount(), 0);
+#endif
   for (const auto &request : std::as_const(requests)) {
     QCOMPARE(request["tools"].toArray().size(), 1);
     const auto content = request["messages"].toArray().first().toObject()["content"].toArray();
     const auto data = content.last().toObject()["source"].toObject()["data"].toString();
     QVERIFY(!QImage::fromData(QByteArray::fromBase64(data.toLatin1())).isNull());
   }
+#ifdef Q_OS_MACOS
   if (!fixture.isEmpty()) {
     QTemporaryDir output(QFileInfo(fixture).absolutePath() + "/result-XXXXXX");
     QVERIFY(output.isValid());
@@ -4451,13 +4669,16 @@ void AppToolTests::referenceCadRoundTrip() {
   const auto record = cad_->recordForObject(project_->plateObjectIndices(target).first());
   QVERIFY(record.has_value());
   QCOMPARE(record->params, stage->build.params);
+#endif
   QVERIFY(vm.sendMessage("done"));
   QCOMPARE(requests.size(), 3);
   const auto source = requests.first()["messages"].toArray().first().toObject()["content"]
       .toArray().last().toObject()["source"].toObject()["data"].toString();
   QVERIFY(!QJsonDocument(requests.last()).toJson().contains(source.toLatin1()));
+#ifdef Q_OS_MACOS
   cad_->ensureFinalGeometryActive();
   QVERIFY(registry_->execute(QStringLiteral("undo"), {}).ok);
+#endif
   QCOMPARE(project_->modelCount(), before);
   QVERIFY(project_->setCurrentPlateIndex(previous));
 }
@@ -4466,8 +4687,10 @@ void AppToolTests::referenceCadRoundTrip() {
 // GUI thread, the tool imports immediately (staged=false) and the parametric
 // record + build-timeline replay start with zero extra clicks.
 void AppToolTests::nativeAiRuntimeRunsCadBuildAsyncOnEmptyPlate() {
-  if (!cad_->isEnvironmentAvailable(nullptr, true))
-    QSKIP("build123d venv not available on this host");
+#ifdef Q_OS_MACOS
+  QString envReason;
+  QVERIFY2(cad_->isEnvironmentAvailable(&envReason, true), qPrintable(envReason));
+#endif
 
   const int modelCountBefore = project_->modelCount();
   const int plateBefore = project_->currentPlateIndex();
@@ -4527,6 +4750,7 @@ void AppToolTests::nativeAiRuntimeRunsCadBuildAsyncOnEmptyPlate() {
 
   const QString summary = finished.first().at(2).toString();
   const QJsonObject res = QJsonDocument::fromJson(summary.toUtf8()).object();
+#ifdef Q_OS_MACOS
   QVERIFY2(res.value(QStringLiteral("ok")).toBool(false),
            qPrintable(summary));
   QCOMPARE(res.value(QStringLiteral("staged")).toBool(true), false);
@@ -4541,16 +4765,25 @@ void AppToolTests::nativeAiRuntimeRunsCadBuildAsyncOnEmptyPlate() {
   // timeline replay via registerRecord; this single-step script has nothing
   // to replay).
   QVERIFY(cad_->recordForObject(objIdx).has_value());
+#else
+  QVERIFY(!finished.first().at(1).toBool());
+  QCOMPARE(res.value(QStringLiteral("errorType")).toString(), QStringLiteral("environment_error"));
+  QVERIFY2(res.value(QStringLiteral("error")).toString().contains(
+               QStringLiteral("OS-enforced CAD sandbox unavailable")), qPrintable(summary));
+  QCOMPARE(project_->plateObjectCount(targetPlate), 0);
+#endif
   QCOMPARE(cad_->stagedBuildCount(), 0);
   for (const QVariant &m : vm.messages())
     QVERIFY2(m.toMap().value(QStringLiteral("kind")).toString()
                  != QLatin1String("cad_stage"),
              "empty-plate build must not emit a staging card");
 
+#ifdef Q_OS_MACOS
   cad_->ensureFinalGeometryActive();
   // One undo removes the import (the service-level addPlate above pushed no
   // undo entry); the empty spare plate is left behind harmlessly.
   QVERIFY(registry_->execute(QStringLiteral("undo"), {}).ok);
+#endif
   QCOMPARE(project_->modelCount(), modelCountBefore);
   QVERIFY(project_->setCurrentPlateIndex(plateBefore));
 }
@@ -4574,9 +4807,14 @@ void AppToolTests::cadStagingCardPlacementRoundTrip() {
   QVERIFY(runtime.start());
   AiViewModel vm(&runtime);
 
-  // Fabricate a finished sandbox build directly from the fixture STL -- the
-  // async sandbox mechanics are covered by
-  // nativeAiRuntimeRunsCadBuildAsyncOnEmptyPlate.
+  // Exercise placement and the timeline with distinct, real STL artifacts.
+  // The actual CAD generation path is covered separately on macOS.
+  const QString firstStepPath = QStringLiteral(QT_TESTCASE_SOURCEDIR)
+      + QStringLiteral("/tests/test_models/Block20XY.stl");
+  Slic3r::TriangleMesh firstStep;
+  QVERIFY(firstStep.ReadSTLFile(firstStepPath.toStdString().c_str()));
+  const double firstStepVolume = Slic3r::its_volume(firstStep.its);
+  QVERIFY(firstStepVolume > 0.0);
   OWzx::CadBuildResult build;
   build.ok = true;
   build.engine = QStringLiteral("build123d");
@@ -4590,7 +4828,7 @@ void AppToolTests::cadStagingCardPlacementRoundTrip() {
     OWzx::CadBuildStep step;
     step.index = s;
     step.title = s == 0 ? QStringLiteral("拉伸底盘") : QStringLiteral("长出凸台");
-    step.stlPath = kStlPath;
+    step.stlPath = s == 0 ? firstStepPath : kStlPath;
     build.buildSteps.append(step);
   }
 
@@ -4681,7 +4919,32 @@ void AppToolTests::cadStagingCardPlacementRoundTrip() {
                          .arg(existingRect.width())
                          .arg(existingRect.height())));
 
+  const auto finalMesh = project_->volumeMeshTriangleMesh(newIdx, 0);
+  QVERIFY(finalMesh);
+  const double finalVolume = Slic3r::its_volume(finalMesh->its);
+  QVERIFY(qAbs(finalVolume - firstStepVolume) > 1.0);
+  const auto visibleMeshVolume = [&]() -> double {
+    const auto scene = editor_->sceneRenderStore()->sceneSnapshot();
+    if (scene) {
+      for (const auto &batch : scene->batches) {
+        if (batch.sourceObjectIndex == newIdx && batch.volumeIndex == 0
+            && batch.chunk && batch.chunk->sourceMesh)
+          return Slic3r::its_volume(*batch.chunk->sourceMesh);
+      }
+    }
+    return -1.0;
+  };
+  const int undoCount = undo_->stack()->count();
+  cad_->selectTimelineStep(0);
+  QTRY_VERIFY(qAbs(visibleMeshVolume() - firstStepVolume) < 0.1);
+  QCOMPARE(project_->volumeMeshTriangleMesh(newIdx, 0), finalMesh);
+  QCOMPARE(undo_->stack()->count(), undoCount);
+
   cad_->ensureFinalGeometryActive();
+  QVERIFY(!cad_->timelineVisible());
+  QTRY_VERIFY(qAbs(visibleMeshVolume() - finalVolume) < 0.1);
+  QCOMPARE(project_->volumeMeshTriangleMesh(newIdx, 0), finalMesh);
+  QCOMPARE(undo_->stack()->count(), undoCount);
   QVERIFY(registry_->execute(QStringLiteral("undo"), {}).ok);
   QCOMPARE(project_->modelCount(), modelCountBefore);
 }
@@ -4777,9 +5040,10 @@ void AppToolTests::cadStagingNewPlateAndDismissRoundTrip() {
 
 // 暂存后脚本可重建：staged 卡片携带真实 build123d 脚本，放置后记录保留
 // 该脚本，cad_update_params 按参数真实重建几何（w 20 -> 45）。
+#ifdef Q_OS_MACOS
 void AppToolTests::cadStagingCardScriptRebuildRoundTrip() {
-  if (!cad_->isEnvironmentAvailable(nullptr, true))
-    QSKIP("build123d venv not available on this host");
+  QString envReason;
+  QVERIFY2(cad_->isEnvironmentAvailable(&envReason, true), qPrintable(envReason));
 
   const int modelCountBefore = project_->modelCount();
   const int currentPlate = project_->currentPlateIndex();
@@ -4829,6 +5093,7 @@ void AppToolTests::cadStagingCardScriptRebuildRoundTrip() {
   QCOMPARE(project_->modelCount(), modelCountBefore);
   cad_->clearRecords();
 }
+#endif
 
 // 真实 3MF 双同名不同网格往返：两个同名参数化对象（不同脚本→不同网格）
 // 保存后重开，记录按保存索引精确重绑（改名对象名字跟随），修改指定
@@ -4854,8 +5119,10 @@ void AppToolTests::cad3mfDuplicateNamesBindIndependently() {
   resetSingleModel();
   if (QTest::currentTestFailed())
     return;
-  if (!cad_->isEnvironmentAvailable(nullptr, true))
-    QSKIP("build123d venv not available on this host");
+#ifdef Q_OS_MACOS
+  QString envReason;
+  QVERIFY2(cad_->isEnvironmentAvailable(&envReason, true), qPrintable(envReason));
+#endif
 
   const QString dupName = QStringLiteral("同名盒");
   const QString smallScript = QStringLiteral(
@@ -4867,6 +5134,7 @@ void AppToolTests::cad3mfDuplicateNamesBindIndependently() {
       "PARAMS = {'w': 40.0, 'd': 30.0, 'h': 15.0}\n"
       "RESULT = Box(PARAMS['w'], PARAMS['d'], PARAMS['h'])\n");
 
+#ifdef Q_OS_MACOS
   const OWzx::AppToolResult builtA = registry_->execute(
       QStringLiteral("cad_build_parametric"),
       QJsonObject{{QStringLiteral("script"), smallScript},
@@ -4886,6 +5154,21 @@ void AppToolTests::cad3mfDuplicateNamesBindIndependently() {
   QVERIFY(!cadIdA.isEmpty() && !cadIdB.isEmpty() && cadIdA != cadIdB);
   const int idxA = builtA.data.value(QStringLiteral("objectIndex")).toInt(-1);
   const int idxB = builtB.data.value(QStringLiteral("objectIndex")).toInt(-1);
+#else
+  const QString cadIdA = QStringLiteral("small-box");
+  const QString cadIdB = QStringLiteral("large-box");
+  const int idxA = project_->addPrimitiveToPlate(0, {20.0, 20.0, 10.0});
+  const int idxB = project_->addPrimitiveToPlate(0, {40.0, 30.0, 15.0});
+  QVERIFY(idxA >= 0 && idxB >= 0 && idxA != idxB);
+  QVERIFY(project_->renameObject(idxA, dupName));
+  QVERIFY(project_->renameObject(idxB, dupName));
+  const QJsonArray records{
+      QJsonObject{{"cadId", cadIdA}, {"name", dupName}, {"objectIndex", idxA},
+                  {"script", smallScript}, {"params", QJsonObject{{"w", 20}, {"d", 20}, {"h", 10}}}},
+      QJsonObject{{"cadId", cadIdB}, {"name", dupName}, {"objectIndex", idxB},
+                  {"script", bigScript}, {"params", QJsonObject{{"w", 40}, {"d", 30}, {"h", 15}}}}};
+  QCOMPARE(cad_->restoreRecordsFromJson(QJsonDocument(QJsonObject{{"records", records}}).toJson()), 2);
+#endif
   QVERIFY(idxA >= 0 && idxB >= 0 && idxA != idxB);
   QCOMPARE(project_->objectNames().value(idxA), dupName);
   QCOMPARE(project_->objectNames().value(idxB), dupName);
@@ -4905,6 +5188,7 @@ void AppToolTests::cad3mfDuplicateNamesBindIndependently() {
   QSignalSpy loadSpy(project_.get(), &ProjectService::loadFinished);
   QVERIFY(project_->loadProject(projectPath));
   QTRY_COMPARE_WITH_TIMEOUT(loadSpy.count(), 1, 15000);
+  QVERIFY(loadSpy.first().first().toBool());
 
   // 重开后：两条记录都在，各绑定各自对象（按保存索引，重名不串）。
   const auto restoredA = cad_->recordByCadId(cadIdA);
@@ -4923,13 +5207,41 @@ void AppToolTests::cad3mfDuplicateNamesBindIndependently() {
 
   // 重开后只修改指定 cadId：A 的 w 20 -> 55，B 的网格与记录不得被牵连。
   const float volBBefore = project_->objectVolume(rIdxB);
+#ifndef Q_OS_MACOS
+  QCOMPARE(restoredA->script, smallScript);
+  QCOMPARE(restoredB->script, bigScript);
+  const auto meshA = project_->volumeMeshTriangleMesh(rIdxA, 0);
+  const auto meshB = project_->volumeMeshTriangleMesh(rIdxB, 0);
+  QVERIFY(meshA && meshB && meshA != meshB);
+  const auto recordsBefore = cad_->serializeRecordsToJson();
+#endif
   const OWzx::AppToolResult updated = registry_->execute(
       QStringLiteral("cad_update_params"),
       QJsonObject{{QStringLiteral("cadId"), cadIdA},
                   {QStringLiteral("params"), QJsonObject{{QStringLiteral("w"), 55.0}}}});
+#ifdef Q_OS_MACOS
   QVERIFY2(updated.ok,
            qPrintable(QStringLiteral("cad_update_params failed: %1").arg(updated.error)));
   QCOMPARE(updated.data.value(QStringLiteral("objectIndex")).toInt(-1), rIdxA);
+#else
+  QVERIFY(!updated.ok);
+  QCOMPARE(updated.data.value(QStringLiteral("errorType")).toString(), QStringLiteral("environment_error"));
+  QVERIFY2(updated.error.contains(QStringLiteral("OS-enforced CAD sandbox unavailable")),
+           qPrintable(updated.error));
+
+  QSignalSpy failed(cad_.get(), &OWzx::CadParametricService::asyncBuildFailed);
+  QSignalSpy completed(cad_.get(), &OWzx::CadParametricService::asyncBuildCompleted);
+  cad_->requestAsyncParamUpdate(cadIdA, {{QStringLiteral("w"), 55.0}});
+  QVERIFY(cad_->busy());
+  QTRY_COMPARE(failed.size(), 1);
+  QCOMPARE(failed.first().at(0).toString(), cadIdA);
+  QVERIFY(failed.first().at(1).toString().contains(QStringLiteral("OS-enforced CAD sandbox unavailable")));
+  QVERIFY(!cad_->busy());
+  QVERIFY(completed.isEmpty());
+  QCOMPARE(project_->volumeMeshTriangleMesh(rIdxA, 0), meshA);
+  QCOMPARE(project_->volumeMeshTriangleMesh(rIdxB, 0), meshB);
+  QCOMPARE(cad_->serializeRecordsToJson(), recordsBefore);
+#endif
   QVERIFY(qAbs(project_->objectVolume(rIdxB) - volBBefore) < 1e-3f);
   const auto recBAfter = cad_->recordByCadId(cadIdB);
   QVERIFY(recBAfter.has_value());
@@ -6550,5 +6862,36 @@ void AppToolTests::sliceDoctorTwoPlateTaskCoordinatesAndReuse() {
   slice_->clearResults();
 }
 
+#ifdef Q_OS_WIN
+namespace {
+std::optional<int> cadRuntimeProbe(int argc, char **argv) {
+  const auto markerPath = QString::fromUtf8(qgetenv("OWZX_TEST_CAD_RUNTIME_MARKER"));
+  if (!markerPath.isEmpty()) {
+    QFile marker(markerPath);
+    return marker.open(QIODevice::WriteOnly | QIODevice::NewOnly) ? 23 : 24;
+  }
+
+  // Also detect a launch whose sanitized environment dropped the probe flag.
+  for (int i = 1; i < argc; ++i) {
+    if (QByteArrayView(argv[i]).endsWith(".owzx-cad-runtime-probe")) {
+      QCoreApplication app(argc, argv);
+      for (const auto &arg : app.arguments()) {
+        if (arg.endsWith(QStringLiteral(".owzx-cad-runtime-probe"))) {
+          QFile marker(arg + QStringLiteral(".started"));
+          return marker.open(QIODevice::WriteOnly | QIODevice::NewOnly) ? 23 : 24;
+        }
+      }
+      return 24;
+    }
+  }
+  return std::nullopt;
+}
+}  // namespace
+
+QTEST_MAIN_WRAPPER(AppToolTests,
+                   if (const auto code = cadRuntimeProbe(argc, argv)) return *code;
+                   QTEST_MAIN_SETUP())
+#else
 QTEST_MAIN(AppToolTests)
+#endif
 #include "AppToolTests.moc"

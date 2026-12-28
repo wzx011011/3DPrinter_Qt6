@@ -32,30 +32,29 @@ CxDialog {
     height: 640
     closePolicy: Popup.CloseOnEscape
 
-    readonly property QtObject auth: Backend ? Backend.crealityAuthService : null
     // UI-review fix (2026-12-19): no loading/failure feedback for the
     // embedded page — track the WebEngine load state.
     property bool pageLoading: false
 
     onOpened: {
-        if (auth) auth.beginLogin()
+        if (Backend.crealityAuthService) Backend.crealityAuthService.beginLogin()
         // UI-review fix: a stale error from the previous session stayed
         // visible when the dialog was reopened.
         errorLabel.text = ""
         errorLabel.visible = false
         // (Re)start from the library home every time the dialog opens; the
         // user completes login through the site's own 登录/注册 entry.
-        webView.url = auth ? auth.loginUrl() : ""
+        webView.url = Backend.crealityAuthService ? Backend.crealityAuthService.loginUrl() : ""
     }
     onClosed: {
-        if (auth && auth.loginInProgress) auth.cancelLogin()
+        if (Backend.crealityAuthService && Backend.crealityAuthService.loginInProgress) Backend.crealityAuthService.cancelLogin()
         // Stop page activity (media, websockets) when hidden.
         webView.triggerWebAction(WebEngineView.Stop)
         root.dismissed()
     }
 
     Connections {
-        target: root.auth
+        target: Backend.crealityAuthService
         function onLoginSucceeded() { root.close() }
         function onLoginFailed(message) {
             errorLabel.text = message
@@ -81,7 +80,7 @@ CxDialog {
         ProgressBar {
             Layout.fillWidth: true
             Layout.topMargin: root.pageLoading ? 0 : -6
-            height: root.pageLoading ? 3 : 0
+            Layout.preferredHeight: root.pageLoading ? 3 : 0
             visible: root.pageLoading
             indeterminate: true
         }
@@ -115,25 +114,14 @@ CxDialog {
             }
 
             onNavigationRequested: function (request) {
-                // QML `url` is string-typed (no .host() method) — parse
-                // "scheme://host[:port]/path" by hand.
-                const s = String(request.url)
-                const afterScheme = s.substring(s.indexOf("://") + 3)
-                const host = afterScheme.split("/")[0].split(":")[0].toLowerCase()
-                const path = afterScheme.substring(afterScheme.indexOf("/"))
-                const isCrealityFamily =
-                    host.endsWith("creality.com") || host.endsWith("crealitycloud.cn")
-                    || host.endsWith("crealitycloud.com")
-                const isLocalCallback =
-                    (host === "localhost" || host === "127.0.0.1")
-                    && path.startsWith("/login")
-                const isThirdPartyLoginDomain =
-                    host.indexOf("weixin") !== -1 || host.indexOf("qq.com") !== -1
-                    || host.indexOf("facebook.com") !== -1 || host.indexOf("google.com") !== -1
-                    || host.indexOf("apple.com") !== -1
-                if (isCrealityFamily || isLocalCallback) {
+                const auth = Backend ? Backend.crealityAuthService : null
+                if (!auth) {
+                    request.action = WebEngineView.IgnoreRequest
+                    return
+                }
+                if (auth.isAllowedLoginUrl(request.url)) {
                     request.action = WebEngineView.AcceptRequest
-                } else if (isThirdPartyLoginDomain
+                } else if (auth.isThirdPartyOAuthUrl(request.url)
                            && request.navigationType === WebEngineView.LinkClickedNavigation) {
                     // Upstream LoginDialog::OnWebViewNavigating: third-party
                     // OAuth providers run in the system browser. Tracker
@@ -164,7 +152,7 @@ CxDialog {
             CxButton {
                 text: qsTr("系统浏览器打开")
                 onClicked: {
-                    if (root.auth) Qt.openUrlExternally(root.auth.loginUrl())
+                    if (Backend.crealityAuthService) Qt.openUrlExternally(Backend.crealityAuthService.loginUrl())
                 }
             }
         }

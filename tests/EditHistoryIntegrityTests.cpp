@@ -90,6 +90,37 @@ class EditHistoryIntegrityTests final : public QObject
 private slots:
   void initTestCase() { QVERIFY(installIsolatedTestProfile(profile)); }
 
+  void volumeExtrudersFollowPaintResetAndReload()
+  {
+    Scene s;
+    QVERIFY(s.makeParts());
+    auto *part = s.part(1);
+    auto &paint = part->mmu_segmentation_facets;
+    part->config.set("extruder", 2);
+    QCOMPARE(part->get_extruders(), std::vector<int>{2});
+
+    using State = Slic3r::EnforcerBlockerType;
+    Slic3r::TriangleSelector selector(part->mesh());
+    selector.set_facet(1, State::Extruder19);
+    selector.set_facet(3, State::Extruder3);
+    paint.set(selector);
+    const auto encoded = paint.get_triangle_as_string(1);
+    QVERIFY(!encoded.empty());
+    QCOMPARE(part->get_extruders(), (std::vector<int>{3, 19, 2}));
+    QCOMPARE(part->get_extruders(), (std::vector<int>{3, 19, 2}));
+
+    paint.reset();
+    QCOMPARE(part->get_extruders(), std::vector<int>{2});
+    part->config.set("extruder", 4);
+    QCOMPARE(part->get_extruders(), std::vector<int>{4});
+    // The 3MF reader appends serialized triangles without creating a selector.
+    paint.set_triangle_from_string(1, encoded);
+    QCOMPARE(part->get_extruders(), (std::vector<int>{19, 4}));
+    QCOMPARE(part->get_extruders_from_multi_material_painting(), std::vector<size_t>{18});
+    paint.reset();
+    QCOMPARE(part->get_extruders(), std::vector<int>{4});
+  }
+
   void deletedPartRestoresPaintSettingsAndCoordinateFrames()
   {
     Scene s;

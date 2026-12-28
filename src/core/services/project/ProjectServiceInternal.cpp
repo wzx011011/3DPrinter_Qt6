@@ -51,6 +51,7 @@
 #include <cmath>
 
 #include <libslic3r/Model.hpp>
+#include <libslic3r/ParameterUtils.hpp>
 #include <libslic3r/Preset.hpp>  // G-13: project-embedded presets
 #include <libslic3r/Utils.hpp>
 #include <libslic3r/TriangleMesh.hpp>
@@ -198,28 +199,55 @@ namespace OWzx::ProjectInternal
       option->setInt(upstreamPrintSequenceForUiIndex(uiIndex));
   }
 
-  // v5.16 (PLATE-03): other_layers_print_sequence is coInts (flattened
-  // per-range orders) + other_layers_print_sequence_nums is coInt (range
-  // count) — the shape the upstream GCode consumer reads. "Auto" (choice 0)
-  // erases both keys so the global default applies.
-  void syncPlateOtherLayersSeqConfig(OWzx::PartPlate *p)
+  // Keep slicing and 3MF on the exact same engine representation. Each
+  // other-layer group begins with two inclusive layer numbers, then 1-based
+  // filament IDs. A missing key selects automatic ordering.
+  void writePlateLayerSequences(Slic3r::DynamicPrintConfig &config, const OWzx::PartPlate &plate)
   {
-    if (!p)
-      return;
-    auto &config = p->config();
-    if (p->otherLayersSeqChoice() == 0) {
+    const auto &first = plate.firstLayerSeqOrder();
+    if (plate.firstLayerSeqChoice() == 0 || first.empty())
+      config.erase("first_layer_print_sequence");
+    else
+      config.option<Slic3r::ConfigOptionInts>("first_layer_print_sequence", true)->values = first;
+
+    std::vector<Slic3r::LayerPrintSequence> ranges;
+    if (plate.otherLayersSeqChoice() != 0) {
+      const auto &entries = plate.otherLayersSeqEntries();
+      ranges.reserve(entries.size());
+      for (const auto &entry : entries)
+        ranges.push_back({{entry.beginLayer, entry.endLayer}, entry.extruderOrder});
+    }
+    if (ranges.empty()) {
       config.erase("other_layers_print_sequence");
       config.erase("other_layers_print_sequence_nums");
       return;
     }
-    const auto &entries = p->otherLayersSeqEntries();
-    if (auto *opt = config.option<Slic3r::ConfigOptionInts>("other_layers_print_sequence", true)) {
-      opt->values.clear();
-      for (const auto &e : entries)
-        opt->values.insert(opt->values.end(), e.extruderOrder.begin(), e.extruderOrder.end());
+    int count = 0;
+    auto *values = config.option<Slic3r::ConfigOptionInts>("other_layers_print_sequence", true);
+    Slic3r::get_other_layers_print_sequence(ranges, count, values->values);
+    config.option<Slic3r::ConfigOptionInt>("other_layers_print_sequence_nums", true)->value = count;
+  }
+
+  void restorePlateLayerSequences(OWzx::PartPlate &plate, const QList<int> &first,
+                                  const QList<int> &other, int count)
+  {
+    plate.setFirstLayerSeqChoice(first.isEmpty() ? 0 : 1);
+    plate.setFirstLayerSeqOrder(std::vector<int>(first.begin(), first.end()));
+    auto ranges = Slic3r::get_other_layers_print_sequence(count, std::vector<int>(other.begin(), other.end()));
+    std::vector<OWzx::LayerSeqEntry> entries;
+    entries.reserve(ranges.size());
+    for (auto &[bounds, ids] : ranges) {
+      if (bounds.first < 2 || bounds.second < bounds.first ||
+          std::any_of(ids.begin(), ids.end(), [](int id) { return id < 1; })) {
+        // No safe layer mapping can be inferred from an order-only legacy record.
+        entries.clear();
+        break;
+      }
+      entries.push_back({bounds.first, bounds.second, std::move(ids)});
     }
-    if (auto *numOpt = config.option("other_layers_print_sequence_nums", true))
-      numOpt->setInt(int(entries.size()));
+    plate.setOtherLayersSeqChoice(entries.empty() ? 0 : 1);
+    plate.setOtherLayersSeqEntries(std::move(entries));
+    writePlateLayerSequences(plate.config(), plate);
   }
 
   const ScopedConfig *scopedConfigForRead(const Slic3r::Model *model, int objectIndex, int volumeIndex)

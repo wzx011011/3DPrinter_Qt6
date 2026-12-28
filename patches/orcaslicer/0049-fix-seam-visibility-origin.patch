@@ -1,0 +1,21 @@
+diff --git a/src/libslic3r/GCode/SeamPlacer.cpp b/src/libslic3r/GCode/SeamPlacer.cpp
+--- a/src/libslic3r/GCode/SeamPlacer.cpp
++++ b/src/libslic3r/GCode/SeamPlacer.cpp
+@@ -1902,6 +1902,17 @@
+     if (model_volume->type() == ModelVolumeType::MODEL_PART
+         || model_volume->type() == ModelVolumeType::NEGATIVE_VOLUME) {
+       auto model_transformation = model_volume->get_matrix();
++      // Match the upstream single-volume 3MF frame without changing the
++      // editable origin. Translating float vertices before decimation can
++      // change which edges collapse, even if the sliced pose is identical.
++      // Assemblies and multi-volume objects need their shared local frame.
++      const auto *object = po->model_object();
++      if (object->volumes.size() == 1 && !model_transformation.translation().isZero(0.) &&
++          std::none_of(object->instances.begin(), object->instances.end(),
++                       [](ModelInstance *i) { return i->is_assemble_initialized(); })) {
++        obj_transform.translate(model_transformation.translation());
++        model_transformation.translation().setZero();
++      }
+       indexed_triangle_set model_its = model_volume->mesh().its;
+       // ORCA fix (not related to Precise Seam, discovered during its development):
+       // Mirror transforms have negative determinant which flips triangle winding.

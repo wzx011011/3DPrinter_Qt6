@@ -1,0 +1,94 @@
+diff --git a/src/libslic3r/Fill/FillBase.cpp b/src/libslic3r/Fill/FillBase.cpp
+--- a/src/libslic3r/Fill/FillBase.cpp
++++ b/src/libslic3r/Fill/FillBase.cpp
+@@ -1726,6 +1726,81 @@
+     return out;
+ }
+ 
++// Connecting one arc consumes both ends. Equal lengths must therefore be
++// visited in a specified order. Use the W21 Win64 three-way partition order
++// on every platform, including ties that straddle the centre of a partition.
++// A stable sort of the whole range would instead change existing grid anchors.
++template<class Arc>
++static void order_infill_arcs(Arc *a, size_t n, size_t budget)
++{
++    if (n < 2)
++        return;
++    const auto less = [](const Arc &x, const Arc &y) { return x.arc_length < y.arc_length; };
++    if (n <= 32) {
++        for (size_t i = 1; i < n; ++i) {
++            const Arc value = a[i];
++            size_t j = i;
++            while (j && less(value, a[j - 1])) {
++                a[j] = a[j - 1];
++                --j;
++            }
++            a[j] = value;
++        }
++        return;
++    }
++    if (budget == 0) {
++        // Deterministic O(n log n) fallback even on adversarial contours.
++        std::stable_sort(a, a + n, less);
++        return;
++    }
++
++    const size_t mid = n / 2;
++    auto sort_three = [&](size_t i, size_t j, size_t k) {
++        if (less(a[j], a[i])) std::swap(a[i], a[j]);
++        if (less(a[k], a[j])) std::swap(a[j], a[k]);
++        if (less(a[j], a[i])) std::swap(a[i], a[j]);
++    };
++    if (n >= 42) {
++        const size_t step = n / 8;
++        for (size_t centre : {step, mid, n - 1 - step})
++            sort_three(centre - step, centre, centre + step);
++        sort_three(step, mid, n - 1 - step);
++    } else {
++        sort_three(0, mid, n - 1);
++    }
++
++    // Grow a band of equal lengths outwards. On exhaustion of either side
++    // shift that band one position to make room for the next misplaced arc.
++    const double pivot = a[mid].arc_length;
++    size_t lo = mid, hi = mid + 1, left = lo, right = hi;
++    while (left || right < n) {
++        if (right < n && a[right].arc_length >= pivot) {
++            if (a[right].arc_length == pivot)
++                std::swap(a[right], a[hi++]);
++            ++right;
++        } else if (left && a[left - 1].arc_length <= pivot) {
++            --left;
++            if (a[left].arc_length == pivot)
++                std::swap(a[left], a[--lo]);
++        } else if (left && right < n) {
++            std::swap(a[--left], a[right++]);
++        } else if (left) {
++            std::swap(a[--left], a[--lo]);
++            std::swap(a[lo], a[--hi]);
++        } else {
++            // With no greater elements between the band and the incoming
++            // smaller arc, a single swap shifts the band. Two would cancel.
++            if (hi < right)
++                std::swap(a[lo], a[hi]);
++            ++hi;
++            std::swap(a[lo++], a[right++]);
++        }
++    }
++    const size_t next = budget / 2 + budget / 4;
++    order_infill_arcs(a, lo, next);
++    order_infill_arcs(a + hi, n - hi, next);
++}
++
+ void Fill::connect_infill(Polylines &&infill_ordered, const std::vector<const Polygon*> &boundary_src, const BoundingBox &bbox, Polylines &polylines_out, const double spacing, const FillParams &params)
+ {
+ 	assert(! infill_ordered.empty());
+@@ -1854,7 +1929,7 @@
+         for (ContourIntersectionPoint& cp : graph.map_infill_end_point_to_boundary)
+             if (cp.contour_idx != boundary_idx_unconnected && cp.next_on_contour != &cp && cp.could_connect_next())
+                 arches.push_back({ &cp, path_length_along_contour_ccw(&cp, cp.next_on_contour, graph.boundary_params[cp.contour_idx].back()) });
+-        std::stable_sort(arches.begin(), arches.end(), [](const auto& l, const auto& r) { return l.arc_length < r.arc_length; });
++        order_infill_arcs(arches.data(), arches.size(), arches.size());
+ 
+         // Lines the arcs would join in this order.
+         auto count_joins = [&](const std::vector<Arc> &order) {

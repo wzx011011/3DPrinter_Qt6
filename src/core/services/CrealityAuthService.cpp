@@ -5,6 +5,7 @@
 #include <QJsonObject>
 #include <QLocale>
 #include <QSettings>
+#include <QUrl>
 
 namespace {
 const char kSettingsGroup[] = "Cloud/Creality";
@@ -12,6 +13,14 @@ const char kKeyToken[] = "token";
 const char kKeyUserId[] = "userId";
 const char kKeyNickname[] = "nickname";
 const char kKeyAvatar[] = "avatar";
+
+bool matchesExactDomainOrSubdomain(const QString &hostLower, QLatin1String domain)
+{
+    return hostLower == domain
+           || (hostLower.size() > domain.size()
+               && hostLower.endsWith(domain)
+               && hostLower.at(hostLower.size() - domain.size() - 1) == QLatin1Char('.'));
+}
 } // namespace
 
 CrealityAuthService::CrealityAuthService(QObject *parent)
@@ -53,6 +62,45 @@ int CrealityAuthService::effectiveCallbackPort() const
 QString CrealityAuthService::loginUrl() const
 {
     return CrealityCloudConfig::loginPageUrl(region_, channel_);
+}
+
+bool CrealityAuthService::isAllowedLoginUrl(const QUrl &url) const
+{
+    if (!url.isValid() || !url.userInfo().isEmpty())
+        return false;
+    const QString scheme = url.scheme().toLower();
+    if (scheme != QLatin1String("https") && scheme != QLatin1String("http"))
+        return false;
+    const QString host = url.host().toLower();
+    if (host.isEmpty())
+        return false;
+    if (matchesExactDomainOrSubdomain(host, QLatin1String("creality.com"))
+        || matchesExactDomainOrSubdomain(host, QLatin1String("crealitycloud.cn"))
+        || matchesExactDomainOrSubdomain(host, QLatin1String("crealitycloud.com"))) {
+        return true;
+    }
+    if ((host == QLatin1String("localhost") || host == QLatin1String("127.0.0.1"))
+        && url.path().startsWith(QLatin1String("/login"))) {
+        return true;
+    }
+    return false;
+}
+
+bool CrealityAuthService::isThirdPartyOAuthUrl(const QUrl &url) const
+{
+    if (!url.isValid() || !url.userInfo().isEmpty())
+        return false;
+    const QString scheme = url.scheme().toLower();
+    if (scheme != QLatin1String("https") && scheme != QLatin1String("http"))
+        return false;
+    const QString host = url.host().toLower();
+    if (host.isEmpty())
+        return false;
+    return matchesExactDomainOrSubdomain(host, QLatin1String("qq.com"))
+           || matchesExactDomainOrSubdomain(host, QLatin1String("wechat.com"))
+           || matchesExactDomainOrSubdomain(host, QLatin1String("facebook.com"))
+           || matchesExactDomainOrSubdomain(host, QLatin1String("google.com"))
+           || matchesExactDomainOrSubdomain(host, QLatin1String("apple.com"));
 }
 
 void CrealityAuthService::beginLogin()

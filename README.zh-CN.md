@@ -194,9 +194,27 @@ python3 -m pip install "build123d>=0.14"      # OpenCASCADE B-Rep 沙箱
 python3 -m unittest discover -s tests/cad -v  # 沙箱冒烟测试
 ```
 
+### 可选四视图车辆拟合
+
+通过「文件 → 导入 → 多视角重建 → 本地汽车模型」打开。**从视图构建**会测量四张透明背景正交立面图，无需加载车辆模板即可构建 120 mm 车身模型（也可显式选择 Zeekr 001 Plus 模板）。两种模式都会比对投影轮廓，输出彩色 GLB 供预览并生成单一体 STL 供摆放切片；详见 [输入与验证指南](docs/Pixal3D多视角重建.md)。
+
+软件内置拟合脚本，如需使用请从仓库根目录为当前用户安装一次可选 Python 3.12 运行时：
+
+```sh
+python3.12 -m venv "$HOME/.cache/owzx-vehicle-fit"
+"$HOME/.cache/owzx-vehicle-fit/bin/python" -m pip install --only-binary=:all: -r scripts/cad/vehicle_fit/requirements.txt
+```
+
+```powershell
+py -3.12 -m venv "$HOME/.cache/owzx-vehicle-fit"
+& "$HOME/.cache/owzx-vehicle-fit/Scripts/python.exe" -m pip install --only-binary=:all: -r scripts/cad/vehicle_fit/requirements.txt
+```
+
+也可以将 `OWZX_VEHICLE_PYTHON` 设为已安装依赖的可信解释器绝对路径。在运行时存在的情况下重新配置 CMake，会额外注册 `VehicleFitTests` 与 `VehiclePanelTests` 套件（Python 3 可用时同时注册 `ThreejsSandboxTests` 与 `CadSandboxTests`）。常规切片不依赖该环境。
+
 ## 当前状态与范围边界
 
-- **macOS（Apple Silicon）已就绪**：完整离线切片、多盘零重建预览、双引擎 AI 参数化建模、Vibe 3D 关节姿态/局部重塑/换件、可选按需下载本地 Qwen 1.5B/7B、6 语种界面、无头 CLI，55/55 离屏测试套件通过。
+- **macOS（Apple Silicon）已就绪**：完整离线切片、多盘零重建预览、双引擎 AI 参数化建模、Vibe 3D 关节姿态/局部重塑/换件、可选按需下载本地 Qwen 1.5B/7B、6 语种界面、无头 CLI，以及完整离屏 CTest 门禁覆盖（含 `ThreejsSandboxTests`，配置可选车辆运行时后同步覆盖 `VehicleFitTests` 与 `VehiclePanelTests`）。
 - **推进中 / 暂缓项**：
   - **Windows 宿主验收**：D3D11 视觉与安装流程待 Windows 实机验收；系统级沙箱到位前 Windows 端禁用 CAD 脚本执行（[docs/windows-release.md](docs/windows-release.md)）。
   - **Apple 公证**：当前 macOS 试用 DMG 采用临时签名（首次打开需右键「打开」）。

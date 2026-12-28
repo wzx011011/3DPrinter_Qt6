@@ -470,10 +470,16 @@ bool PreviewGpuCache::activate(const RhiDeviceContext &device, QRhiResourceUpdat
   // pressure, discard inactive entries and retry once with the same staging.
   const auto allocate = [&]() {
     for (Stream *stream : {&entry.extrusions, &entry.lines, &entry.markers}) {
-      quint32 allocated = 0;
-      if (stream->bytes && !stream->buffer
-          && !device.ensureBuffer(stream->buffer, stream->bytes, allocated, QRhiBuffer::VertexBuffer))
+      if (!stream->bytes || stream->buffer)
+        continue;
+      // Each stream is uploaded once. A reslice creates a new entry.
+      // The backend decides how to store the immutable vertex data.
+      stream->buffer.reset(device.rhi()->newBuffer(QRhiBuffer::Immutable,
+                                                   QRhiBuffer::VertexBuffer, stream->bytes));
+      if (!stream->buffer || !stream->buffer->create()) {
+        stream->buffer.reset();
         return false;
+      }
     }
     return true;
   };
@@ -1375,8 +1381,8 @@ public:
       const int layerLow = std::min(m_renderer.m_layerMin, m_renderer.m_layerMax);
       const int layerHigh = std::max(m_renderer.m_layerMin, m_renderer.m_layerMax);
       bool drewInstances = false;
-      // Layer ranges belong to the cached buffers. Resolve the current window
-      // for every draw. Move, role, kind and filament masks stay in the UBO.
+      // The pass removes hidden runs up front. The shader checks exact move,
+      // role, kind and filament masks within the remaining ranges.
       const auto drawStream = [&](size_t streamIndex, const PreviewGpuCache::Stream &stream,
                                   QRhiGraphicsPipeline *pipeline, QRhiBuffer *vertices,
                                   QRhiBuffer *indices, quint32 templateCount, quint32 stride) {

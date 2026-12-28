@@ -24,8 +24,7 @@ CxDialog {
     showCloseButton: !busy
     closePolicy: busy ? Popup.NoAutoClose : Popup.CloseOnEscape
 
-    readonly property QtObject downloads: Backend ? Backend.modelDownloadService : null
-    readonly property bool busy: root.downloads ? root.downloads.busy : false
+    readonly property bool busy: Backend.modelDownloadService?.busy ?? false
     // UI-review fix (2026-12-19): the dialog used to flash "下载完成" for a
     // failed OR cancelled download and auto-close 400ms later. Track the
     // terminal state from the service signals instead: success auto-closes,
@@ -38,7 +37,7 @@ CxDialog {
     onRejected: root.dismissed()
 
     Connections {
-        target: root.downloads
+        target: Backend.modelDownloadService
         function onDownloadFailed(fileId, error) {
             root.lastError = String(error || "")
             root.lastCanceled = false
@@ -48,7 +47,7 @@ CxDialog {
             root.lastError = ""
         }
         function onStateChanged() {
-            if (root.downloads && root.downloads.busy) {
+            if (root.busy) {
                 closeTimer.stop()
                 root.lastError = ""
                 root.lastCanceled = false
@@ -75,8 +74,8 @@ CxDialog {
         Label {
             Layout.fillWidth: true
             text: {
-                if (root.downloads && root.downloads.busy)
-                    return qsTr("正在下载：%1").arg(root.downloads.currentName)
+                if (root.busy)
+                    return qsTr("正在下载：%1").arg(Backend.modelDownloadService.currentName)
                 if (root.lastCanceled)
                     return qsTr("已取消下载")
                 if (root.lastError.length > 0)
@@ -95,13 +94,13 @@ CxDialog {
             Layout.fillWidth: true
             from: 0
             to: 100
-            value: root.downloads ? root.downloads.progressPercent : 0
+            value: Backend.modelDownloadService?.progressPercent ?? 0
         }
 
         Label {
             Layout.fillWidth: true
             horizontalAlignment: Text.AlignRight
-            text: (root.downloads ? root.downloads.progressPercent : 0) + "%"
+            text: (Backend.modelDownloadService?.progressPercent ?? 0) + "%"
             color: Theme.textSecondary
             font.pixelSize: Theme.fontSizeSM
         }
@@ -114,16 +113,16 @@ CxDialog {
                 objectName: "cancelCloudDownload"
                 text: qsTr("取消下载")
                 cxStyle: CxButton.Style.Secondary
-                visible: root.downloads ? root.downloads.busy : false
+                visible: root.busy
                 onClicked: {
-                    if (root.downloads) root.downloads.cancelLatest()
+                    if (Backend.modelDownloadService) Backend.modelDownloadService.cancelLatest()
                 }
             }
             CxButton {
                 text: qsTr("关闭")
                 cxStyle: CxButton.Style.Secondary
                 highlighted: true
-                visible: root.downloads ? !root.downloads.busy : true
+                visible: !root.busy
                 onClicked: {
                     root.close()
                     root.dismissed()

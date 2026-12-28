@@ -327,13 +327,14 @@ CxDialog {
                 Repeater {
                     model: root.shortcutsForGroup(root.currentGroup)
                     delegate: RowLayout {
+                        id: shortcutRow
                         required property var modelData
                         width: parent.width
                         spacing: Theme.spacingXL
 
                         Text {
                             Layout.preferredWidth: 150
-                            text: modelData.key
+                            text: shortcutRow.modelData.key
                             color: Theme.textPrimary
                             font.pixelSize: Theme.fontSize13
                             font.bold: true
@@ -343,7 +344,7 @@ CxDialog {
                         Text {
                             Layout.fillWidth: true
                             Layout.maximumWidth: 600
-                            text: modelData.desc
+                            text: shortcutRow.modelData.desc
                             wrapMode: Text.Wrap
                             color: Theme.textPrimary
                             font.pixelSize: Theme.fontSize13

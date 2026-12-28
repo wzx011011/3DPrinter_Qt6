@@ -32,6 +32,9 @@ set(LIBSLIC3R_RELATIVE_GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/libslic3r")
 
 # Create generated header directory
 file(MAKE_DIRECTORY "${LIBSLIC3R_GEN_DIR}")
+# Shared by patched engine sources and the product regression tests.
+configure_file("${CMAKE_CURRENT_SOURCE_DIR}/src/engine/StableRandom.hpp"
+               "${LIBSLIC3R_GEN_DIR}/libslic3r/StableRandom.hpp" COPYONLY)
 file(MAKE_DIRECTORY "${LIBSLIC3R_RELATIVE_GEN_DIR}")
 
 # ─── Timestamp for build info ────────────────────────────────────────────────
@@ -414,10 +417,8 @@ endif()
 
 # OpenVDBUtils.cpp is already in the core glob. Hollowing.cpp depends on
 # its symbols even when the SLA gizmos are not exposed in the UI.
-if(APPLE)
+if(NOT WIN32)
     find_package(OpenVDB CONFIG REQUIRED)
-elseif(NOT WIN32)
-    list(FILTER ALL_LIBSLIC3R_SOURCES EXCLUDE REGEX "OpenVDBUtils\\.(cpp|hpp)$")
 endif()
 
 # ─── 3. Find external packages (from pre-built deps) ─────────────────────────
@@ -503,9 +504,6 @@ endif()
 if(_libnoise_inc)
     set(LIBNOISE_INCLUDE_DIR "${_libnoise_inc}" CACHE PATH "" FORCE)
 endif()
-if(_libnoise_inc)
-    set(LIBNOISE_INCLUDE_DIR "${_libnoise_inc}" CACHE PATH "" FORCE)
-endif()
 find_package(libnoise QUIET)
 if(NOT libnoise_FOUND)
     if(NOT TARGET noise::noise)
@@ -586,6 +584,19 @@ find_package(CGAL REQUIRED CONFIG)
 # component list is not a substitute for the actual static world target.
 if(WIN32)
     set(OpenCV_STATIC ON)
+    # The OpenCV 4.6 dispatcher stops at MSVC 19.4x. Locate the actual
+    # x64 static package for newer toolsets, without modifying the shared
+    # dependency prefix or letting a cached dispatcher override the kit.
+    if(MSVC AND MSVC_VERSION GREATER_EQUAL 1950 AND
+       CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+        foreach(_vc IN ITEMS vc18 vc17 vc16 vc15 vc14)
+            set(_cv_dir "${DEPS_PREFIX}/x64/${_vc}/staticlib")
+            if(EXISTS "${_cv_dir}/OpenCVConfig.cmake")
+                set(OpenCV_DIR "${_cv_dir}")
+                break()
+            endif()
+        endforeach()
+    endif()
     find_package(OpenCV CONFIG REQUIRED PATHS "${DEPS_PREFIX}" NO_DEFAULT_PATH)
     if(OpenCV_SHARED)
         message(FATAL_ERROR "Expected static OpenCV from ${DEPS_PREFIX}, got ${OpenCV_DIR}")
@@ -830,6 +841,19 @@ add_library(libslic3r_from_source STATIC
     ${ALL_LIBSLIC3R_SOURCES}
 )
 
+# Follow MSVC /fp:precise for geometric decisions that feed integer coordinates,
+# visibility ranks and feed rates. Leave explicit SIMD intrinsics intact.
+if(NOT MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    foreach(source IN ITEMS
+            ShortEdgeCollapse.cpp NormalUtils.cpp TriangleMesh.cpp TriangleMeshSlicer.cpp
+            TriangleSetSampling.cpp GCode/SeamPlacer.cpp GCode/CoolingBuffer.cpp
+            GCodeWriter.cpp GCode.cpp Fill/Fill.cpp Fill/FillRectilinear.cpp
+            MultiPoint.cpp Support/TreeSupport.cpp Arachne/SkeletalTrapezoidation.cpp)
+        set_property(SOURCE "${LIBSLIC3R_SRC_DIR}/${source}"
+                     APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
+    endforeach()
+endif()
+
 # MinGW big-obj workaround
 if(MINGW)
     target_compile_options(libslic3r_from_source PRIVATE -Wa,-mbig-obj)
@@ -969,7 +993,6 @@ target_link_libraries(libslic3r_from_source PUBLIC
     nowide_imported
     qoi_imported
     semver_imported
-    qhull_imported
     libigl_imported
     # CGAL-dependent sources
     libslic3r_cgal_from_source
@@ -1007,8 +1030,19 @@ target_link_libraries(libslic3r_from_source PUBLIC
     ${_cgal_tgt}
 )
 if(TARGET qhullcpp_imported)
+    # Both archives define qh_fprintf. The C++ wrapper uses (FILE *)1 as
+    # qh_FILEstderr, which the C implementation would pass to the CRT on
+    # e.g. a planar hull. Resolve the wrapper's callback before the C archive.
     target_link_libraries(libslic3r_from_source PUBLIC qhullcpp_imported)
+    if(MSVC)
+        if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+            target_link_options(libslic3r_from_source INTERFACE "/INCLUDE:_qh_fprintf")
+        else()
+            target_link_options(libslic3r_from_source INTERFACE "/INCLUDE:qh_fprintf")
+        endif()
+    endif()
 endif()
+target_link_libraries(libslic3r_from_source PUBLIC qhull_imported)
 if(TARGET assimp_imported)
     target_link_libraries(libslic3r_from_source PUBLIC assimp_imported)
 endif()
@@ -1046,10 +1080,8 @@ endif()
 target_include_directories(libslic3r_from_source SYSTEM PUBLIC ${OpenCV_INCLUDE_DIRS})
 target_link_libraries(libslic3r_from_source PUBLIC ${OWZX_OPENCV_TARGETS})
 
-if(APPLE OR WIN32)
-    message(STATUS "Linking OpenVDB ${OpenVDB_VERSION} for OpenVDBUtils")
-    target_link_libraries(libslic3r_from_source PUBLIC OpenVDB::openvdb)
-endif()
+message(STATUS "Linking OpenVDB ${OpenVDB_VERSION} for OpenVDBUtils")
+target_link_libraries(libslic3r_from_source PUBLIC OpenVDB::openvdb)
 
 if(TARGET openssl::openssl)
     target_link_libraries(libslic3r_cgal_from_source PRIVATE openssl::openssl)
@@ -1132,7 +1164,10 @@ target_link_libraries(libslic3r INTERFACE libslic3r_from_source)
 
 # Forward the linker options
 if(MSVC)
+    # Some installed TBB archives contain /GL objects. Start the Release
+    # link in LTCG mode so link.exe need not restart with two live images.
     target_link_options(libslic3r INTERFACE
+        "$<$<CONFIG:Release>:/LTCG>"
         /NODEFAULTLIB:LIBCMT
         /NODEFAULTLIB:libcpmt
         ${_delayload_libs}

@@ -1454,6 +1454,14 @@ zu assemble sie together.</translation>
             <source>温度塔</source>
             <translation>Temperaturturm</translation>
         </message>
+        <message>
+            <source>GLB (*.glb)</source>
+            <translation>GLB (*.glb)</translation>
+        </message>
+        <message>
+            <source>多视角重建</source>
+            <translation>Mehransicht-Rekonstruktion</translation>
+        </message>
     </context>
     <context>
         <name>BackendContext</name>
@@ -4579,6 +4587,10 @@ Aktivieren Sie die erforderlichen Optionen unter Druckereinstellungen → Bewegu
         <source>第 %1 轮</source>
         <translation>Runde %1</translation>
     </message>
+        <message>
+            <source>多视角重建</source>
+            <translation>Mehransicht-Rekonstruktion</translation>
+        </message>
 </context>
     <context>
         <name>CloneDialog</name>
@@ -15007,6 +15019,14 @@ Dies discards dies Profil's overrides und verwendet der global configuration.</t
             <source>模型 (*.stl *.3mf *.obj *.amf *.step *.stp)</source>
             <translation>Modelle (*.stl *.3mf *.obj *.amf *.step *.stp)</translation>
         </message>
+        <message>
+            <source>3D model files (*.3mf *.stl *.obj *.glb *.step *.stp *.amf *.drc)</source>
+            <translation>Modelle (*.3mf *.stl *.obj *.glb *.step *.stp *.amf *.drc)</translation>
+        </message>
+        <message>
+            <source>模型 (*.stl *.3mf *.obj *.glb *.amf *.step *.stp)</source>
+            <translation>Modelle (*.stl *.3mf *.obj *.glb *.amf *.step *.stp)</translation>
+        </message>
     </context>
     <context>
         <name>PrepareMeasureAndMeshPanels</name>
@@ -19586,6 +19606,10 @@ Note that saving wird overwrite der aktuell preset.</translation>
         <message>
             <source>请先导入模型后再导出</source>
             <translation>Importieren Sie zuerst ein Modell, bevor Sie exportieren</translation>
+        </message>
+        <message>
+            <source>模型 (*.stl *.3mf *.obj *.glb *.amf *.step *.stp)</source>
+            <translation>Modelle (*.stl *.3mf *.obj *.glb *.amf *.step *.stp)</translation>
         </message>
     </context>
     <context>
@@ -25500,6 +25524,10 @@ Fortfahren?</translation>
             <translation>Die Originaldatei kann nach dem Überschreiben nicht wiederhergestellt werden.
 %1</translation>
         </message>
+        <message>
+            <source>GLB (*.glb)</source>
+            <translation>GLB (*.glb)</translation>
+        </message>
     </context>
     <context>
         <name>ConfigOption</name>
@@ -30074,6 +30102,262 @@ Sie können den Wert von machine_max_acceleration_travel in der Konfiguration Ih
         <message>
             <source>下载的文件为空</source>
             <translation>Die heruntergeladene Datei ist leer.</translation>
+        </message>
+    </context>
+    <context>
+        <name>MultiViewDialog</name>
+        <message>
+            <source>使用等距环拍的透明 PNG，水平视场角 20°。保持相同取景，每次旋转 90°。</source>
+            <translation>Transparente PNGs mit 20° horizontalem Blickfeld und gleichem Abstand verwenden. Bildausschnitt beibehalten und jeweils um 90° drehen.</translation>
+        </message>
+        <message>
+            <source>前</source>
+            <translation>Vorne</translation>
+        </message>
+        <message>
+            <source>右</source>
+            <translation>Rechts</translation>
+        </message>
+        <message>
+            <source>后</source>
+            <translation>Hinten</translation>
+        </message>
+        <message>
+            <source>处理中…</source>
+            <translation>Verarbeitung…</translation>
+        </message>
+        <message>
+            <source>多视角重建</source>
+            <translation>Mehransicht-Rekonstruktion</translation>
+        </message>
+        <message>
+            <source>导出任务包</source>
+            <translation>Auftrag exportieren</translation>
+        </message>
+        <message>
+            <source>左</source>
+            <translation>Links</translation>
+        </message>
+        <message>
+            <source>放入当前盘</source>
+            <translation>Auf aktueller Platte platzieren</translation>
+        </message>
+        <message>
+            <source>请在外部运行推理。已有结果包可直接选择目录，校验后将定标 STL 放入当前盘。</source>
+            <translation>Inferenz extern ausführen. Ergebnisordner wählen und die geprüfte, skalierte STL auf der aktuellen Platte platzieren.</translation>
+        </message>
+        <message>
+            <source>读取结果包</source>
+            <translation>Ergebnisse laden</translation>
+        </message>
+        <message>
+            <source>选择任务导出位置</source>
+            <translation>Exportordner auswählen</translation>
+        </message>
+        <message>
+            <source>选择结果包目录</source>
+            <translation>Ergebnisordner auswählen</translation>
+        </message>
+        <message>
+            <source>重置</source>
+            <translation>Zurücksetzen</translation>
+        </message>
+        <message>
+            <source>初版</source>
+            <translation>Ausgangsmodell</translation>
+        </message>
+        <message>
+            <source>取消</source>
+            <translation>Abbrechen</translation>
+        </message>
+        <message>
+            <source>打开结果目录</source>
+            <translation>Ergebnisordner öffnen</translation>
+        </message>
+        <message>
+            <source>最终版</source>
+            <translation>Endergebnis</translation>
+        </message>
+        <message>
+            <source>本地车模</source>
+            <translation>Lokales Fahrzeugmodell</translation>
+        </message>
+        <message>
+            <source>极氪 001 Plus · 120 mm。按前、左、后、右选择等比例透明正视图，自动对比并调整模板。</source>
+            <translation>Zeekr 001 Plus · 120 mm. Transparente Ansichten von vorn, links, hinten und rechts im selben Maßstab auswählen, um die Vorlage automatisch anzupassen.</translation>
+        </message>
+        <message>
+            <source>自动建模</source>
+            <translation>Automatisch anpassen</translation>
+        </message>
+        <message>
+            <source>青线为模型轮廓，底图为输入视图。</source>
+            <translation>Die cyanfarbenen Linien zeigen die Modellkontur über den Eingabebildern.</translation>
+        </message>
+        <message>
+            <source>前侧</source>
+            <translation>Vorn</translation>
+        </message>
+        <message>
+            <source>正侧</source>
+            <translation>Seite</translation>
+        </message>
+        <message>
+            <source>后侧</source>
+            <translation>Hinten</translation>
+        </message>
+        <message>
+            <source>彩色 GLB 预览。上盘使用单体 STL。</source>
+            <translation>GLB-Farbvorschau. Auf die Platte kommt ein einteiliges STL-Modell.</translation>
+        </message>
+        <message>
+            <source>四图起模</source>
+            <translation>Aus Ansichten</translation>
+        </message>
+        <message>
+            <source>极氪 001 模板</source>
+            <translation>Zeekr 001-Vorlage</translation>
+        </message>
+        <message>
+            <source>按前、左、后、右选择等比例透明车图，保留完整车轮。根据轮廓和轮位生成 120 mm 车模，自动对比调整。</source>
+            <translation>Transparente, gleich skalierte Ansichten von vorn, links, hinten und rechts mit vollständigen Rädern auswählen. Aus Konturen und Radpositionen wird ein 120-mm-Modell erstellt und automatisch angepasst.</translation>
+        </message>
+        <message>
+            <source>仅本次通过 Codex CLI 向 GPT-6.3 Astra Max 发送四向对照图、两张模型预览及测量值，使用账号额度。曲面和零件在本地重建。</source>
+            <translation>Für diese Anfrage sendet die Codex CLI vier Ansichtsvergleiche, zwei Modellvorschauen und Messwerte an GPT-6.3 Astra Max. Dies verbraucht Kontingent Ihres Kontos. Flächen und Teile werden lokal neu erstellt.</translation>
+        </message>
+        <message>
+            <source>Max 视觉精修…</source>
+            <translation>Mit Max verfeinern…</translation>
+        </message>
+        <message>
+            <source>发送并精修</source>
+            <translation>Senden und verfeinern</translation>
+        </message>
+        <message>
+            <source>本地版</source>
+            <translation>Lokal</translation>
+        </message>
+        <message>
+            <source>Max 精修版</source>
+            <translation>Max-Version</translation>
+        </message>
+    </context>
+    <context>
+        <name>OWzx::MultiView</name>
+        <message>
+            <source>无法导出，请选择可写目录并检查是否已有同名任务。</source>
+            <translation>Export fehlgeschlagen. Beschreibbaren Ordner wählen und auf gleichnamige Aufträge prüfen.</translation>
+        </message>
+        <message>
+            <source>结果包不完整或校验失败，请检查输入、原始 GLB 和封闭 STL。</source>
+            <translation>Ergebnis unvollständig oder ungültig. Eingaben, Original-GLB und geschlossene STL prüfen.</translation>
+        </message>
+        <message>
+            <source>请提供四张不同的视图。</source>
+            <translation>Vier verschiedene Ansichten angeben.</translation>
+        </message>
+        <message>
+            <source>请选择 1024 × 1024 的透明 RGBA PNG，主体与背景均须可辨。</source>
+            <translation>Ein RGBA-PNG mit 1024 × 1024 Pixeln, sichtbarem Motiv und transparentem Hintergrund wählen.</translation>
+        </message>
+    </context>
+    <context>
+        <name>OWzx::MultiViewViewModel</name>
+        <message>
+            <source>任务已导出到 %1</source>
+            <translation>Auftrag nach %1 exportiert</translation>
+        </message>
+        <message>
+            <source>已校验 120 mm 打印件，原始 GLB 保存在 %1</source>
+            <translation>120-mm-Druckmodell geprüft. Original-GLB unter %1 gespeichert.</translation>
+        </message>
+        <message>
+            <source>当前无法导入，请等待其他操作完成。</source>
+            <translation>Import derzeit nicht möglich. Andere Vorgänge abwarten.</translation>
+        </message>
+        <message>
+            <source>请为每个方向选择不同的图片。</source>
+            <translation>Für jede Richtung ein anderes Bild auswählen.</translation>
+        </message>
+        <message>
+            <source>保留初版</source>
+            <translation>Ausgangsmodell beibehalten</translation>
+        </message>
+        <message>
+            <source>四视图轮廓 IoU  %1% → %2%</source>
+            <translation>Silhouetten-IoU der vier Ansichten  %1% → %2%</translation>
+        </message>
+        <message>
+            <source>选用第 %1 轮，共 %2 轮</source>
+            <translation>Durchlauf %1 von %2 gewählt</translation>
+        </message>
+        <message>
+            <source>Max 调整 %1 项 · 轮廓 IoU 本地 %2% / 精修 %3%</source>
+            <translation>Max hat %1 Parameter angepasst · Kontur-IoU lokal %2% / verfeinert %3%</translation>
+        </message>
+        <message>
+            <source>请在偏好设置中启用 AI 助手并选择 Codex CLI 和 gpt-6.3-astra。</source>
+            <translation>Aktivieren Sie in den Einstellungen den KI-Assistenten und wählen Sie Codex CLI und gpt-6.3-astra aus.</translation>
+        </message>
+    </context>
+    <context>
+        <name>OWzx::VehicleFit</name>
+        <message>
+            <source>建模超时，已停止。</source>
+            <translation>Zeitlimit erreicht. Modellierung gestoppt.</translation>
+        </message>
+        <message>
+            <source>未找到可用的车模环境，请按安装说明配置 owzx-vehicle-fit。</source>
+            <translation>Laufzeitumgebung nicht verfügbar. Bitte owzx-vehicle-fit gemäß Anleitung einrichten.</translation>
+        </message>
+        <message>
+            <source>正在复核网格和尺寸…</source>
+            <translation>Netz und Abmessungen werden geprüft…</translation>
+        </message>
+        <message>
+            <source>方案 %1 · 重建并核对局部轮廓</source>
+            <translation>Variante %1 · Teilkonturen werden neu erstellt und geprüft</translation>
+        </message>
+        <message>
+            <source>正在构建参数化车身…</source>
+            <translation>Parametrische Karosserie wird erzeugt…</translation>
+        </message>
+        <message>
+            <source>正在测量初始轮廓…</source>
+            <translation>Ausgangskonturen werden gemessen…</translation>
+        </message>
+        <message>
+            <source>第 %1 轮 · 调整并对比四向轮廓</source>
+            <translation>Durchlauf %1 · Vier Konturen anpassen und vergleichen</translation>
+        </message>
+        <message>
+            <source>视图不符合车模要求。请检查方向、透明背景、完整车轮和取景比例。</source>
+            <translation>Bitte Ausrichtung, transparenten Hintergrund, vollständige Räder und Maßstab prüfen.</translation>
+        </message>
+        <message>
+            <source>车模生成或校验失败，请检查建模环境和可用空间。</source>
+            <translation>Modell konnte nicht erstellt oder geprüft werden. Laufzeitumgebung und freien Speicher prüfen.</translation>
+        </message>
+        <message>
+            <source>未找到通过校验的调整，已保留本地版。</source>
+            <translation>Keine Anpassung bestand die Prüfung. Die lokale Version bleibt erhalten.</translation>
+        </message>
+        <message>
+            <source>GPT-6.3 Astra Max 正在对比参考图和车模…</source>
+            <translation>GPT-6.3 Astra Max vergleicht die Fotos mit dem Modell…</translation>
+        </message>
+        <message>
+            <source>Max 复核超时，已保留本地版。</source>
+            <translation>Die Max-Prüfung hat das Zeitlimit überschritten. Die lokale Version bleibt erhalten.</translation>
+        </message>
+        <message>
+            <source>Max 未返回结果，请检查 Codex 登录、网络和额度。</source>
+            <translation>Max hat kein Ergebnis geliefert. Prüfen Sie Codex-Anmeldung, Verbindung und Kontingent.</translation>
+        </message>
+        <message>
+            <source>模型或精修参数校验失败，已保留本地版。</source>
+            <translation>Modell oder Parameter ungültig. Die lokale Version bleibt erhalten.</translation>
         </message>
     </context>
 </TS>

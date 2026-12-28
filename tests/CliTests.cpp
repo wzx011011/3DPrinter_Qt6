@@ -28,14 +28,18 @@ class CliTests : public QObject
     }
 
     static CliResult runCli(const QStringList &args, int timeoutMs = 30000,
-                            const QString &tempRoot = {})
+                            const QString &tempRoot = {}, const QString &seed = {})
     {
         QProcess proc;
-        if (!tempRoot.isEmpty()) {
+        if (!tempRoot.isEmpty() || !seed.isEmpty()) {
             auto env = QProcessEnvironment::systemEnvironment();
-            env.insert("TMPDIR", tempRoot);
-            env.insert("TEMP", tempRoot);
-            env.insert("TMP", tempRoot);
+            if (!tempRoot.isEmpty()) {
+                env.insert("TMPDIR", tempRoot);
+                env.insert("TEMP", tempRoot);
+                env.insert("TMP", tempRoot);
+            }
+            if (!seed.isEmpty())
+                env.insert("OWZX_SLICE_SEED", seed);
             proc.setProcessEnvironment(env);
         }
         proc.start(cliExe(), args);
@@ -184,6 +188,47 @@ class CliTests : public QObject
     }
 
 private slots:
+    void replaySeedControlsFuzzyPathsAndMacros()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        QFile settings(tmp.filePath("replay.json"));
+        QVERIFY(settings.open(QIODevice::WriteOnly));
+        const auto json = QJsonDocument(QJsonObject{
+            {"machine_start_gcode", "; replay={random(1,1000000)} {random(0.0,1.0)}"},
+            {"fuzzy_skin", "external"}, {"fuzzy_skin_point_distance", "0.5"},
+            {"fuzzy_skin_thickness", "0.2"}, {"wall_generator", "classic"}
+        }).toJson();
+        QCOMPARE(settings.write(json), json.size());
+        settings.close();
+
+        QList<QByteArray> probes, walls;
+        for (const auto seed : {"0", "0", "4294967295"}) {
+            QTemporaryDir output(tmp.filePath("job-XXXXXX"));
+            QVERIFY(output.isValid());
+            const auto result = runCli({"--load", testModelPath("Block20XY.stl"),
+                                        "--load-settings", settings.fileName(),
+                                        "--slice", "--output-dir", output.path()}, 120000, {}, seed);
+            QVERIFY2(result.finished && result.exitCode == 0, qPrintable(result.stderr_));
+            const auto lines = readGcodeLines(findGcodeInDir(output.path()));
+            QByteArray probe, moves;
+            for (const auto &line : lines) {
+                if (line.startsWith("; replay="))
+                    probe = line;
+                if (line.startsWith("G1 ") && line.contains(" X") && line.contains(" E"))
+                    moves += line.split(';').first().trimmed() + '\n';
+            }
+            QVERIFY2(!probe.isEmpty() && !probe.contains('{'), probe.constData());
+            QVERIFY(!moves.isEmpty());
+            probes.append(probe);
+            walls.append(moves);
+        }
+        QCOMPARE(probes[0], probes[1]);
+        QCOMPARE(walls[0], walls[1]);
+        QVERIFY(probes[0] != probes[2]);
+        QVERIFY(walls[0] != walls[2]);
+    }
+
     void testHelpOption()
     {
         auto r = runCli({QStringLiteral("--help")});

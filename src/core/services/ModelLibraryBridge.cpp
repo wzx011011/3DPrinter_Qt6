@@ -5,11 +5,22 @@
 
 #include <QDesktopServices>
 #include <QDebug>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonParseError>
 #include <QJsonObject>
 #include <QUrl>
+
+namespace {
+bool matchesExactDomainOrSubdomain(const QString &hostLower, QLatin1String domain)
+{
+  return hostLower == domain
+         || (hostLower.size() > domain.size()
+             && hostLower.endsWith(domain)
+             && hostLower.at(hostLower.size() - domain.size() - 1) == QLatin1Char('.'));
+}
+} // namespace
 
 ModelLibraryBridge::ModelLibraryBridge(CrealityAuthService *auth,
                                        ModelDownloadService *downloads,
@@ -27,6 +38,59 @@ void ModelLibraryBridge::postMessage(const QString &json)
 void ModelLibraryBridge::sendCommand(const QString &commandJson)
 {
   reply(commandJson);
+}
+
+bool ModelLibraryBridge::isTrustedLibraryUrl(const QUrl &url) const
+{
+  if (!url.isValid() || !url.userInfo().isEmpty())
+    return false;
+  const QString scheme = url.scheme().toLower();
+  if (scheme != QLatin1String("https") && scheme != QLatin1String("http"))
+    return false;
+  const QString host = url.host().toLower();
+  if (host.isEmpty())
+    return false;
+  if (host == QLatin1String("localhost") || host == QLatin1String("127.0.0.1"))
+    return true;
+  return matchesExactDomainOrSubdomain(host, QLatin1String("creality.com"))
+         || matchesExactDomainOrSubdomain(host, QLatin1String("crealitycloud.cn"))
+         || matchesExactDomainOrSubdomain(host, QLatin1String("crealitycloud.com"));
+}
+
+bool ModelLibraryBridge::isSafeExternalUrl(const QUrl &url) const
+{
+  if (!url.isValid())
+    return false;
+  const QString scheme = url.scheme().toLower();
+  if (scheme != QLatin1String("https") && scheme != QLatin1String("http"))
+    return false;
+  return !url.host().isEmpty();
+}
+
+bool ModelLibraryBridge::isPathInsideDownloadRoot(const QString &path) const
+{
+  if (!downloads_ || path.isEmpty())
+    return false;
+  const QString rootPath = downloads_->downloadRoot();
+  if (rootPath.isEmpty())
+    return false;
+  const QString canonicalRoot = QFileInfo(rootPath).canonicalFilePath();
+  if (canonicalRoot.isEmpty())
+    return false;
+  const QFileInfo targetInfo(path);
+  if (!targetInfo.exists() || !targetInfo.isFile())
+    return false;
+  const QString canonicalTarget = targetInfo.canonicalFilePath();
+  if (canonicalTarget.isEmpty())
+    return false;
+  const QString rootPrefix = canonicalRoot.endsWith(QLatin1Char('/'))
+                                 ? canonicalRoot
+                                 : (canonicalRoot + QLatin1Char('/'));
+#ifdef Q_OS_WIN
+  return canonicalTarget.startsWith(rootPrefix, Qt::CaseInsensitive);
+#else
+  return canonicalTarget.startsWith(rootPrefix, Qt::CaseSensitive);
+#endif
 }
 
 void ModelLibraryBridge::routeMessage(const QString &json)
@@ -57,10 +121,13 @@ void ModelLibraryBridge::routeMessage(const QString &json)
   }
   if (linkType == 403) {
     const QJsonObject linkUrl = message.value(QStringLiteral("linkUrl")).toObject();
-    const QString url = linkUrl.value(QStringLiteral("url")).toString();
-    if (!url.isEmpty()) {
-      emit openInSystemBrowser(url);
-      QDesktopServices::openUrl(QUrl(url));
+    const QString url = linkUrl.value(QStringLiteral("url")).toString().trimmed();
+    const QUrl parsed(url);
+    if (isSafeExternalUrl(parsed)) {
+      emit openInSystemBrowser(parsed.toString());
+      QDesktopServices::openUrl(parsed);
+    } else if (!url.isEmpty()) {
+      emit bridgeEvent(QStringLiteral("bridge: blocked unsafe external URL"));
     }
     return;
   }
@@ -87,7 +154,7 @@ void ModelLibraryBridge::handleCommand(const QString &command, const QString &me
     QJsonObject userInfo;
     userInfo.insert(QStringLiteral("token"), auth_ ? auth_->token() : QString());
     userInfo.insert(QStringLiteral("nickName"), auth_ ? auth_->userName() : QString());
-    userInfo.insert(QStringLiteral("avatar"), QString());
+    userInfo.insert(QStringLiteral("avatar"), auth_ ? auth_->avatarUrl() : QString());
     userInfo.insert(QStringLiteral("userId"), auth_ ? auth_->userId() : QString());
     QJsonObject replyMsg;
     replyMsg.insert(QStringLiteral("command"), command);
@@ -174,8 +241,11 @@ void ModelLibraryBridge::handleCommand(const QString &command, const QString &me
                                 .value(QStringLiteral("message"))
                                 .toObject();
     const QString path = msg.value(QStringLiteral("path")).toString();
-    if (!path.isEmpty())
-      emit importProjectRequested(path);
+    if (isPathInsideDownloadRoot(path)) {
+      emit importProjectRequested(QFileInfo(path).canonicalFilePath());
+    } else if (!path.isEmpty()) {
+      emit bridgeEvent(QStringLiteral("bridge: rejected 3mf import outside download root"));
+    }
     return;
   }
   if (command == QLatin1String("models_download_import")) {
@@ -184,17 +254,26 @@ void ModelLibraryBridge::handleCommand(const QString &command, const QString &me
                                 .object()
                                 .value(QStringLiteral("message"))
                                 .toObject();
-    QStringList paths;
+    QStringList rawPaths;
     const QJsonArray arr = msg.value(QStringLiteral("paths")).toArray();
     for (const QJsonValue &v : arr)
-      paths << v.toString();
-    if (paths.isEmpty()) {
+      rawPaths << v.toString();
+    if (rawPaths.isEmpty()) {
       const QString single = msg.value(QStringLiteral("path")).toString();
       if (!single.isEmpty())
-        paths << single;
+        rawPaths << single;
     }
-    if (!paths.isEmpty())
-      emit importModelFilesRequested(paths);
+    QStringList safePaths;
+    safePaths.reserve(rawPaths.size());
+    for (const QString &p : rawPaths) {
+      if (!isPathInsideDownloadRoot(p)) {
+        emit bridgeEvent(QStringLiteral("bridge: rejected model import outside download root"));
+        return;
+      }
+      safePaths << QFileInfo(p).canonicalFilePath();
+    }
+    if (!safePaths.isEmpty())
+      emit importModelFilesRequested(safePaths);
     return;
   }
   // Unknown commands are logged, not fatal (the frontend degrades).

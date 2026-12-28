@@ -48,8 +48,8 @@ Rectangle {
 
         Rectangle {
             id: activityStatusDot
-            width: Theme.spacingSM
-            height: Theme.spacingSM
+            Layout.preferredWidth: Theme.spacingSM
+            Layout.preferredHeight: Theme.spacingSM
             radius: width / 2
             color: Theme.accent
             SequentialAnimation on opacity {

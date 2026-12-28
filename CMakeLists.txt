@@ -55,12 +55,6 @@ option(BUILD_CLI "Build headless CLI executable (owzx-cli)" OFF)
 option(OWZX_RENDER_BENCH "Build experimental Qt RHI render benchmark" OFF)
 
 # ── Build speed (2026-09-05) ─────────────────────────────────────────────
-# HISTORICAL NOTE (corrected 2026-10-08): the /GL premise below no longer
-# holds. A dumpbin sweep over all 122 deps libs (tbb12 included, deps tree
-# rebuilt 2026-02-28) and build.ninja itself found zero /GL and zero /LTCG —
-# no link runs LTCG today, so FASTLINK would be honored if a PDB were wanted.
-# /CGTHREADS stays: harmless without LTCG, and guards against a future /GL
-# regression silently serializing links again.
 # Match the pinned OrcaSlicer C++17 lambda semantics in all cl.exe targets.
 # The legacy MSVC parser rejects uncaptured local constexpr uses (C3493).
 if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
@@ -79,6 +73,17 @@ if(MSVC)
         set(OWZX_CPU_COUNT 8)
     endif()
     add_link_options("/CGTHREADS:${OWZX_CPU_COUNT}")
+    # Linking several independent QtTest executables with the engine can
+    # exhaust commit even after compilation has finished (MSVC LNK1102).
+    # Limit concurrent links without throttling small QML compilation jobs.
+    if(CMAKE_GENERATOR MATCHES "^Ninja" AND NOT DEFINED CMAKE_JOB_POOL_LINK)
+        set(OWZX_LINK_JOBS 2 CACHE STRING "Concurrent MSVC links in the Ninja build")
+        if(NOT OWZX_LINK_JOBS MATCHES "^[1-9][0-9]*$")
+            message(FATAL_ERROR "OWZX_LINK_JOBS must be a positive integer")
+        endif()
+        set_property(GLOBAL APPEND PROPERTY JOB_POOLS owzx_link=${OWZX_LINK_JOBS})
+        set(CMAKE_JOB_POOL_LINK owzx_link)
+    endif()
 endif()
 # Full PDBs cost ~1.1 GB per link AND a large slice of link time writing them
 # to a nearly-full disk. Default OFF — the QtTest gates don't symbolicate
@@ -549,7 +554,17 @@ endif()
     )
     qt_add_resources(owzx_app_core "slice_recommendations"
         PREFIX "/" BASE "${CMAKE_CURRENT_SOURCE_DIR}/resources"
-        FILES resources/ai/slice_recommendations.json)
+        FILES resources/ai/slice_recommendations.json resources/ai/pixal-mv-transforms.json)
+
+    qt_add_resources(owzx_app_core "vehicle_fit"
+        PREFIX "/vehicle" BASE "${CMAKE_CURRENT_SOURCE_DIR}/scripts/cad/vehicle_fit"
+        FILES scripts/cad/vehicle_fit/contours.py scripts/cad/vehicle_fit/fitting.py
+              scripts/cad/vehicle_fit/measurements.py scripts/cad/vehicle_fit/surface.py
+              scripts/cad/vehicle_fit/details.py scripts/cad/vehicle_fit/reconstruction.py
+              scripts/cad/vehicle_fit/landmarks.py scripts/cad/vehicle_fit/panel_parts.py
+              scripts/cad/vehicle_fit/review.py scripts/cad/vehicle_fit/controls.json
+              scripts/cad/vehicle_fit/sculpt.py scripts/cad/vehicle_fit/sculpt.json
+              scripts/cad/vehicle_fit/zeekr_001.py scripts/cad/vehicle_fit/run.py)
 
     if(WIN32 AND EXISTS "${CMAKE_SOURCE_DIR}/src/core/debug/CrashHandlerWin.cpp")
         target_sources(owzx_app_core PRIVATE
@@ -709,6 +724,18 @@ endif()
         src/core/viewmodels/AiViewModel.h
         src/core/viewmodels/AiViewModel.cpp
         src/core/viewmodels/AiReferenceImages.cpp
+        src/core/services/MultiViewPackage.h
+        src/core/services/MultiViewPackage.cpp
+        src/core/rendering/VehiclePreview.h
+        src/core/rendering/VehiclePreview.cpp
+        src/core/services/VehicleSolid.cpp
+        src/core/services/VehicleSolid.h
+        src/core/services/VehicleFit.h
+        src/core/services/VehicleFit.cpp
+        src/core/services/VehicleReview.h
+        src/core/services/VehicleReview.cpp
+        src/core/viewmodels/MultiViewViewModel.h
+        src/core/viewmodels/MultiViewViewModel.cpp
         src/core/viewmodels/SliceDoctorViewModel.h
         src/core/viewmodels/SliceDoctorViewModel.cpp
         # 切片医生 (pre-slice health check + post-slice G-code audit +
@@ -833,6 +860,13 @@ endif()
     )
     if(BUILD_LIBSLIC3R AND TARGET libslic3r)
         target_compile_definitions(owzx_app_core PUBLIC HAS_LIBSLIC3R=1)
+        if(WIN32 AND TARGET CGAL::CGAL)
+            # curl and FFmpeg can put an old all-in-one dependency prefix
+            # before the transitive engine includes. The GUI and its consumers
+            # must compile CGAL templates against the same headers as libslic3r.
+            target_include_directories(owzx_app_core SYSTEM BEFORE PUBLIC
+                "$<TARGET_PROPERTY:CGAL::CGAL,INTERFACE_INCLUDE_DIRECTORIES>")
+        endif()
         if(MSVC)
             target_compile_definitions(owzx_app_core PRIVATE
                 BOOST_ALL_NO_LIB
@@ -876,6 +910,8 @@ endif()
     # so its QML_FILES are listed relative to the module root; see the
     # block comment there for the full rationale (shared owzx_qml STATIC
     # target: OWzxSlicer exe + QmlSmokeTests embed the identical tree).
+    # Supply moc metadata for QML_FOREIGN declarations without a QtQml dependency in core.
+    qt6_extract_metatypes(owzx_app_core)
     add_subdirectory(src/qml_gui)
 
     # ── 主程序 ────────────────────────────────────────────────────────────
@@ -1011,33 +1047,27 @@ endif()
             src/qml_gui/Renderer/shaders/rhi_gizmo_lit.frag
     )
     if(MSVC)
-        # G-12 followup (2026-09-05), premise corrected 2026-10-08: the deps
-        # tree no longer carries /GL and no link runs /LTCG, so /DEBUG:FASTLINK
-        # WOULD be honored today. The PDB stays gated behind OWZX_ENABLE_PDB
-        # (disk + link time); flip it on, or use /DEBUG:FASTLINK here, when a
-        # symbolicated dump is needed.
+        # Use a full PDB when symbolicated crash dumps are requested.
         if(OWZX_ENABLE_PDB)
             target_compile_options(OWzxSlicer PRIVATE /Zi)
             target_link_options(OWzxSlicer PRIVATE /DEBUG:FULL)
         endif()
-    # v2.8 P2-C: libcurl(OpenSSL) 与 paho-mqtt 都带静态 SHA1 实现 → LNK2005。
-    # /FORCE:MULTIPLE 让链接器取第一个定义（paho 的 SHA1 先链接），忽略后续重复。
-    # MSVC-only flag — guarded so non-MSVC toolchains (gcc/clang) get the
-    # equivalent GNU ld duplicate-symbol tolerance instead (audit Q4).
+    endif()
+    # Static libcurl(OpenSSL) and paho-mqtt both define SHA1 symbols.
+    # MSVC needs /FORCE:MULTIPLE; GNU ld needs -Wl,--allow-multiple-definition.
+    # Apple ld tolerates duplicate symbols in static archives by default and
+    # modern ld-prime warns on obsolete -multiply_defined, so keep it empty.
     if(MSVC)
         target_link_options(OWzxSlicer PRIVATE /FORCE:MULTIPLE)
     else()
-# Multiple-definition tolerance: GNU ld needs --allow-multiple-definition;
-# Apple ld has no such flag (it tolerates duplicate symbols in archives by
-# default) — pass its legacy suppress switch instead so the option list
-# stays non-empty and symmetric across platforms.
-    if(APPLE)
-        set(OWZX_ALLOW_MULTIDEF -Wl,-multiply_defined,suppress)
-    else()
-        set(OWZX_ALLOW_MULTIDEF ${OWZX_ALLOW_MULTIDEF})
-    endif()
-        target_link_options(OWzxSlicer PRIVATE ${OWZX_ALLOW_MULTIDEF})
-    endif()
+        if(APPLE)
+            set(OWZX_ALLOW_MULTIDEF "")
+        else()
+            set(OWZX_ALLOW_MULTIDEF -Wl,--allow-multiple-definition)
+        endif()
+        if(OWZX_ALLOW_MULTIDEF)
+            target_link_options(OWzxSlicer PRIVATE ${OWZX_ALLOW_MULTIDEF})
+        endif()
     endif()
     foreach(_runtime_dll freetype.dll libmpfr-4.dll libgmp-10.dll qhull.dll qhull_p.dll qhull_r.dll)
         if(EXISTS "${DEPS_PREFIX}/bin/${_runtime_dll}")
@@ -1298,6 +1328,7 @@ if(BUILD_TESTING)
 
     qt_add_executable(MeshRepairTransactionTests tests/MeshRepairTransactionTests.cpp
         src/qml_gui/qml_assets.qrc
+        src/qml_gui/qml_web.qrc
     )
     target_link_libraries(MeshRepairTransactionTests PRIVATE owzx_app_core owzx_qml
         Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::OpenGL Qt6::Concurrent Qt6::Network Qt6::Test
@@ -1676,6 +1707,27 @@ if(BUILD_TESTING)
         TIMEOUT 300
     )
 
+    # The isolated vehicle runtime is optional. When present, drive the
+    # both production QML paths with different synthetic proportions.
+    if(DEFINED ENV{OWZX_VEHICLE_PYTHON})
+        set(_vehicle_python "$ENV{OWZX_VEHICLE_PYTHON}")
+    elseif(WIN32)
+        set(_vehicle_python "$ENV{USERPROFILE}/.cache/owzx-vehicle-fit/Scripts/python.exe")
+    else()
+        set(_vehicle_python "$ENV{HOME}/.cache/owzx-vehicle-fit/bin/python")
+    endif()
+    if(EXISTS "${_vehicle_python}")
+        add_test(NAME VehicleFitTests
+            COMMAND ${CMAKE_COMMAND} -E env "OWZX_FIT_QT_TEST=$<TARGET_FILE:QmlInteractiveUiTests>"
+                "${_vehicle_python}" -I -B "${CMAKE_SOURCE_DIR}/tests/cad/vehicle_fit_checks.py")
+        set_tests_properties(VehicleFitTests PROPERTIES
+            ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
+            TIMEOUT 420 RUN_SERIAL TRUE)
+        add_test(NAME VehiclePanelTests COMMAND "${_vehicle_python}" -I -B
+            "${CMAKE_SOURCE_DIR}/tests/cad/test_panel_parts.py")
+        set_tests_properties(VehiclePanelTests PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
+    endif()
+
     # The production build123d sandbox requires macOS process isolation.
     if(APPLE)
         qt_add_executable(CadEditPersistenceTests tests/CadEditPersistenceTests.cpp)
@@ -2001,7 +2053,9 @@ if(BUILD_TESTING)
     # AUTOMOC note: same weak-moc caveat as ViewModelSmokeTests — the canonical
     # verify script re-runs cmake configure after slot edits; for incremental
     # builds, delete build/PartPlateTests_autogen/timestamp.
-    qt_add_executable(PartPlateTests tests/PartPlateTests.cpp)
+    qt_add_executable(PartPlateTests tests/PartPlateTests.cpp
+        src/qml_gui/qml_assets.qrc
+    )
     target_link_libraries(PartPlateTests PRIVATE owzx_app_core
         Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::OpenGL Qt6::Concurrent Qt6::Network Qt6::Test
     )
@@ -2158,7 +2212,7 @@ if(BUILD_TESTING)
     if(Python3_Interpreter_FOUND)
         add_test(
             NAME ParamRegressionComparatorTests
-            COMMAND ${Python3_EXECUTABLE} -m unittest
+            COMMAND ${Python3_EXECUTABLE} -B -m unittest
                 tests.param_regression.test_gcode_compare
                 tests.param_regression.test_param_regression_runner
                 -v
@@ -2166,8 +2220,15 @@ if(BUILD_TESTING)
         )
         add_test(
             NAME CadSandboxTests
-            COMMAND ${Python3_EXECUTABLE} -m unittest
+            COMMAND ${Python3_EXECUTABLE} -B -m unittest
                 tests.cad.test_build123d_sandbox
+                -v
+            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        )
+        add_test(
+            NAME ThreejsSandboxTests
+            COMMAND ${Python3_EXECUTABLE} -B -m unittest
+                tests.cad.test_threejs_sandbox
                 -v
             WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
         )
@@ -2420,10 +2481,10 @@ if(BUILD_CLI AND BUILD_LIBSLIC3R AND TARGET libslic3r)
 endif()
 
 # Qt's executable finalizer scans the entire source directory per target to
-# discover static QML plugins. On macOS with shared Qt, our NO_PLUGIN module
+# discover static QML plugins. With shared Qt, our NO_PLUGIN module
 # is linked directly and tests load Qt plugins dynamically. Keep the app's
 # import scan for deployment and leave static Qt configurations untouched.
-if(APPLE AND BUILD_TESTING)
+if((APPLE OR WIN32) AND BUILD_TESTING)
     get_target_property(_owzx_qml_type Qt6::Qml TYPE)
     if(_owzx_qml_type STREQUAL "SHARED_LIBRARY")
         get_property(_owzx_tests DIRECTORY PROPERTY TESTS)

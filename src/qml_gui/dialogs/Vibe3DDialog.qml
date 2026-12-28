@@ -9,8 +9,8 @@ CxDialog {
     objectName: "vibeDialog"
     readonly property var vm: Backend.vibe3D
     dialogTitle: qsTr("Vibe 3D")
-    width: Overlay.overlay.width
-    height: Overlay.overlay.height
+    width: Overlay.overlay ? Overlay.overlay.width : 1024
+    height: Overlay.overlay ? Overlay.overlay.height : 768
     padding: 0
     focus: true
     header: null

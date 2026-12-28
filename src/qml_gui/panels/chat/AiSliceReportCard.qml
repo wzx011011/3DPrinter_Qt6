@@ -214,9 +214,9 @@ Rectangle {
                         spacing: Theme.spacingXS
 
                         Rectangle {
-                            width: 6
-                            height: 6
-                            radius: 3
+                            Layout.preferredWidth: 6
+                            Layout.preferredHeight: 6
+                            radius: width / 2
                             Layout.alignment: Qt.AlignVCenter
                             color: reportCard.severityColor(
                                        String(beforeFinding.modelData.severity || ""))
@@ -238,7 +238,7 @@ Rectangle {
 
                     Text {
                         Layout.fillWidth: true
-                        Layout.leftMargin: 14
+                        Layout.leftMargin: Theme.spacingSM + Theme.spacingMD
                         visible: String(beforeFinding.modelData.detail || "").length > 0
                         text: String(beforeFinding.modelData.detail || "")
                         color: Theme.textSecondary
@@ -248,7 +248,7 @@ Rectangle {
 
                     Text {
                         Layout.fillWidth: true
-                        Layout.leftMargin: 14
+                        Layout.leftMargin: Theme.spacingSM + Theme.spacingMD
                         visible: beforeFinding.modelData.metrics
                                  && beforeFinding.modelData.metrics.length > 0
                         text: reportCard.metricsLine(beforeFinding.modelData.metrics || [])
@@ -332,9 +332,9 @@ Rectangle {
                         spacing: Theme.spacingXS
 
                         Rectangle {
-                            width: 6
-                            height: 6
-                            radius: 3
+                            Layout.preferredWidth: 6
+                            Layout.preferredHeight: 6
+                            radius: width / 2
                             Layout.alignment: Qt.AlignVCenter
                             color: reportCard.severityColor(
                                        String(afterFinding.modelData.severity || ""))
@@ -358,7 +358,7 @@ Rectangle {
 
                     Text {
                         Layout.fillWidth: true
-                        Layout.leftMargin: 14
+                        Layout.leftMargin: Theme.spacingSM + Theme.spacingMD
                         visible: String(afterFinding.modelData.message || "").length > 0
                         text: String(afterFinding.modelData.message || "")
                         color: Theme.textSecondary

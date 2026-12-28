@@ -297,6 +297,7 @@ private:
   enum class ResponseFormat { Unknown, Sse, Json };
   ResponseFormat m_responseFormat = ResponseFormat::Unknown;
   QByteArray m_jsonResponse;
+  bool m_responseOverflow = false;
   AnthropicSseParser m_anthropicParser;
   OpenAiSseParser m_openAiParser;
   AiApiProtocol m_activeProtocol = AiApiProtocol::Anthropic;

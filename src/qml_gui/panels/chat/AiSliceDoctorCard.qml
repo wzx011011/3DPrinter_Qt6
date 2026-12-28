@@ -207,8 +207,8 @@ Rectangle {
 
                         // Checkbox affordance (state in the model row).
                         Rectangle {
-                            width: 16
-                            height: 16
+                            Layout.preferredWidth: 16
+                            Layout.preferredHeight: 16
                             radius: Theme.radiusSM
                             color: changeRow.modelData.checked ? Theme.accent : Theme.bgCard
                             border.width: 1

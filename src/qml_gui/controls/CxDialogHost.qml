@@ -1,5 +1,7 @@
 import QtQuick
 pragma ComponentBehavior: Bound
+import QtQuick.Controls
+import QtQuick.Dialogs
 import OWzx
 
 // CxDialogHost — on-demand lazy construction host for the shell's dialogs.
@@ -17,13 +19,25 @@ Loader {
     required property bool deferredGate
 
     active: root.deferredGate
+    // The item can be a Quick Popup, a Window or a native dialog.
+    readonly property bool showing: (item as Popup)?.visible ?? (item as Window)?.visible
+                                    ?? (item as FileDialog)?.visible ?? (item as FolderDialog)?.visible ?? false
+
+    // The host accepts Qt dialogs, native file dialogs and separate windows.
+    // Dispatch only methods implemented by the loaded instance.
+    function callIfAvailable(method) {
+        if (!root.item || typeof root.item[method] !== "function")
+            return false
+        root.item[method]()
+        return true
+    }
 
     function open()
     {
         root.active = true
         if (root.item) {
             Backend.applyIsolatedDialogFolder(root.item)
-            root.item.open()
+            root.callIfAvailable("open")
         }
     }
 
@@ -35,18 +49,13 @@ Loader {
     function show()
     {
         root.active = true
-        if (root.item && typeof root.item.present === "function")
-            root.item.present()
-        else if (root.item && typeof root.item.show === "function")
-            root.item.show()
-        else if (root.item)
-            root.item.open()
+        if (!root.callIfAvailable("present") && !root.callIfAvailable("show"))
+            root.callIfAvailable("open")
     }
 
     function close()
     {
-        if (root.item)
-            root.item.close()
+        root.callIfAvailable("close")
     }
 
     /// Property write that forces construction first (dialogs configured
@@ -63,7 +72,7 @@ Loader {
     {
         root.active = true
         if (root.item) {
-            var args = Array.prototype.slice.call(arguments, 1)
+            let args = Array.prototype.slice.call(arguments, 1)
             root.item[method].apply(root.item, args)
         }
     }

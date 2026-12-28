@@ -1,17 +1,16 @@
 import QtQuick
 pragma ComponentBehavior: Bound
 import QtQuick.Controls
-import QtQuick.Layouts
 import OWzx
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Plater.qml — Single shared GLViewport host (Prepare / Preview / Assemble)
 //
 // Phase D architecture:
-//   - Plater owns ONE persistent GLViewport (`sharedViewport`) shared across
+//   - Plater owns ONE persistent GLViewport (`viewportSurface`) shared across
 //     PreparePage (CanvasView3D=0), PreviewPage (CanvasPreview=1), and
 //     AssemblePage (CanvasAssembleView=2).
-//   - Switching viewMode reparents `sharedViewport` into the active page's
+//   - Switching viewMode reparents `viewportSurface` into the active page's
 //     `viewportHost` inside the same QQuickWindow, preserving the single
 //     QRhi context and all resident GPU buffers (zero VRAM duplication).
 //   - Per-mode camera state is isolated in RhiViewport's 3-slot ViewportCameraRig.
@@ -31,7 +30,7 @@ Item {
     property alias preparePageRef: preparePage
     property alias previewPageRef: previewPage
     property alias assemblePageRef: assemblePage
-    property alias sharedViewportRef: sharedViewport
+    property alias sharedViewportRef: viewportSurface
 
     property bool leftPanelVisible: true
     property string processCategory: ""
@@ -42,7 +41,7 @@ Item {
     property int sidebarMaxWidth: Backend ? Backend.sidebarMaxWidth : 520
     property int sidebarDockArea: 0
     property var sidebarToggleRequested: null
-    property var sidebarWidthChanged: null
+    property var sidebarWidthChangeRequested: null
     property real rightOverlayWidth: 0
     property real previewNotificationHeight: 0
     // Only requested sizes participate in this decision. Never feed the
@@ -64,9 +63,9 @@ Item {
     Label {
         objectName: "previewTargetError"
         parent: previewPage.viewportHost
-        visible: root.viewMode === root.vmPreview && sharedViewport.previewTargetFailed
+        visible: root.viewMode === root.vmPreview && viewportSurface.previewTargetFailed
         z: 6
-        readonly property rect frame: sharedViewport.previewCameraFrame
+        readonly property rect frame: viewportSurface.previewCameraFrame
         readonly property real frameWidthPx: frame.width > 0 ? parent.width * frame.width : parent.width
         readonly property real frameCenterX: frame.width > 0 ? parent.width * (frame.x + frame.width / 2) : parent.width / 2
         readonly property real frameCenterY: frame.height > 0 ? parent.height * (frame.y + frame.height / 2) : parent.height / 2
@@ -91,7 +90,7 @@ Item {
 
     // Single shared 3D viewport instance reparented into the active page's viewportHost.
     GLViewport {
-        id: sharedViewport
+        id: viewportSurface
         parent: root.viewMode === root.vmPreview ? previewPage.viewportHost
               : root.viewMode === root.vmAssembleView ? assemblePage.viewportHost
               : preparePage.viewportHost
@@ -218,7 +217,7 @@ Item {
         // Preview-mode toolpath & playback bindings
         layerMin: root.previewVm ? root.previewVm.currentLayerMin : 0
         layerMax: root.previewVm ? root.previewVm.currentLayerMax : 0
-        moveEnd: root.previewVm ? root.previewVm.currentMove : 0
+        moveEnd: root.previewVm ? root.previewVm.currentMoveEnd : 0
         showShells: root.previewVm ? root.previewVm.showShells : true
         showTravelMoves: root.previewVm ? root.previewVm.showTravelMoves : true
         roleVisibility: root.previewVm ? root.previewVm.roleVisibilityMask : []
@@ -242,7 +241,7 @@ Item {
     // Override gizmoMode while AssemblePage is active and automatically restore
     // PreparePage's imperative gizmoMode when leaving AssemblePage.
     Binding {
-        target: sharedViewport
+        target: viewportSurface
         property: "gizmoMode"
         value: assemblePage.effectiveGizmoMode
         when: root.viewMode === root.vmAssembleView
@@ -255,7 +254,7 @@ Item {
         anchors.rightMargin: root.rightOverlayWidth
         anchors.fill: parent
         visible: root.viewMode === root.vmView3D
-        sharedViewport: sharedViewport
+        sharedViewport: viewportSurface
         editorVm: root.editorVm
         configVm: root.configVm
         leftPanelVisible: root.leftPanelVisible
@@ -266,7 +265,7 @@ Item {
         sidebarMaxWidth: root.sidebarMaxWidth
         sidebarDockArea: root.sidebarDockArea
         sidebarToggleRequested: root.sidebarToggleRequested
-        sidebarWidthChanged: root.sidebarWidthChanged
+        sidebarWidthChangeRequested: root.sidebarWidthChangeRequested
     }
 
     // ═══ Preview slot (G-code preview) ═══════════════════════════════════════
@@ -275,7 +274,7 @@ Item {
         anchors.rightMargin: root.rightOverlayWidth
         anchors.fill: parent
         visible: root.viewMode === root.vmPreview
-        sharedViewport: sharedViewport
+        sharedViewport: viewportSurface
         previewVm: root.previewVm
         drawerOpen: root.rightOverlayWidth > 0
         notificationHeight: root.previewNotificationHeight
@@ -293,7 +292,7 @@ Item {
         shortcutsBlocked: root.shortcutsBlocked
         anchors.fill: parent
         visible: root.viewMode === root.vmAssembleView
-        sharedViewport: sharedViewport
+        sharedViewport: viewportSurface
         editorVm: root.editorVm
         configVm: root.configVm
         processCategory: root.processCategory

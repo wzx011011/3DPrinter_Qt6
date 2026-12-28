@@ -30,7 +30,7 @@ bool readImportModels(const QStringList &filePaths, bool failFast,
   const QSet<QString> supportedSuffixes = {
       QStringLiteral("3mf"), QStringLiteral("stl"), QStringLiteral("obj"),
       QStringLiteral("step"), QStringLiteral("stp"), QStringLiteral("amf"),
-      QStringLiteral("drc"), QStringLiteral("svg")};  // upstream pattern_drop (Plater.cpp:17321)
+      QStringLiteral("drc"), QStringLiteral("glb"), QStringLiteral("svg")};  // upstream pattern_drop (Plater.cpp:17321)
   outModels.clear();
   outLoadedPaths.clear();
   outErrors.clear();

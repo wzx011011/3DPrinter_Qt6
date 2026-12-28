@@ -1,0 +1,51 @@
+diff --git a/src/libslic3r/GCodeWriter.cpp b/src/libslic3r/GCodeWriter.cpp
+--- a/src/libslic3r/GCodeWriter.cpp
++++ b/src/libslic3r/GCodeWriter.cpp
+@@ -1712,9 +1712,22 @@
+         uv = uint64_t(v_int);
+     }
+ 
+-    const uint64_t scale = uint64_t(pow_10[digits]);
+-    const uint64_t ipart = (digits == 0) ? uv : (uv / scale);
+-    const uint64_t fpart = (digits == 0) ? 0  : (uv % scale);
++    uint64_t ipart = uv;
++    uint32_t fpart = 0;
++    if (digits != 0) {
++        const uint32_t scale = uint32_t(pow_10[digits]);
++        // Most scaled coordinates and feedrates fit in 32 bits. Keep the
++        // division narrow there, and handle large positions and absolute E
++        // values with the original wide division.
++        if (uv <= std::numeric_limits<uint32_t>::max()) {
++            const uint32_t value = uint32_t(uv);
++            ipart = value / scale;
++            fpart = value % scale;
++        } else {
++            ipart = uv / scale;
++            fpart = uint32_t(uv % scale);
++        }
++    }
+ 
+     if (ipart > 0) {
+         char tmp[24];
+@@ -1744,12 +1757,17 @@
+         // Write `digits` fractional digits, then strip trailing zeros without shifting characters.
+         char *fend = p + digits;
+         char *ft = fend;
+-        uint64_t fn = fpart;
+-        for (size_t i = 0; i < digits; ++i) {
+-            const uint64_t q = fn / 10;
+-            *--ft = char('0' + (fn - q * 10));
++        uint32_t fn = fpart;
++        // Reuse the digit pairs to emit the zero-padded fraction from right to left.
++        for (size_t pairs = digits / 2; pairs > 0; --pairs) {
++            const uint32_t q = fn / 100;
++            const size_t index = size_t(fn - q * 100) * 2;
++            ft -= 2;
++            std::memcpy(ft, digits2 + index, 2);
+             fn = q;
+         }
++        if (digits % 2 != 0)
++            *--ft = char('0' + fn);
+         while (fend > p && fend[-1] == '0')
+             --fend;
+         p = fend;

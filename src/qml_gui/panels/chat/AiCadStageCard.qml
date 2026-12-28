@@ -192,13 +192,13 @@ Rectangle {
                             required property int index
                             required property var modelData
                             readonly property string swatchHex: (modelData && modelData.color)
-                                                                ? String(modelData.color) : "#888888"
+                                                                ? String(modelData.color) : Theme.swatchFallback
                             readonly property string swatchName: (modelData && modelData.name)
                                                                  ? String(modelData.name) : ""
                             visible: index < 8
                             width: 12
                             height: 12
-                            radius: 3
+                            radius: Theme.radiusSwatch
                             color: Qt.color(swatchHex)
                             border.width: 1
                             border.color: Theme.borderSubtle

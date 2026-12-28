@@ -1,5 +1,5 @@
 import QtQuick
-import QtQuick.Controls
+pragma ComponentBehavior: Bound
 import QtQuick.Layouts
 import OWzx
 
@@ -29,7 +29,7 @@ Item {
         ColumnLayout {
             id: panelContent
             anchors.fill: parent
-            anchors.margins: 10
+            anchors.margins: Theme.insetMD
             spacing: 8
 
             Text {
@@ -52,7 +52,7 @@ Item {
                     value: root.editorVm ? root.editorVm.variableLayerHeightQuality : 0.5
                     onMoved: if (root.editorVm) root.editorVm.variableLayerHeightQuality = value
                 }
-                Text { text: qualitySlider.value.toFixed(2); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS; width: 36 }
+                Text { text: qualitySlider.value.toFixed(2); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS; Layout.preferredWidth: 36 }
             }
 
             RowLayout {
@@ -103,12 +103,12 @@ Item {
                     value: root.editorVm ? root.editorVm.variableLayerHeightSmoothRadius : 5
                     onMoved: if (root.editorVm) root.editorVm.variableLayerHeightSmoothRadius = Math.round(value)
                 }
-                Text { text: Math.round(smoothSlider.value); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS; width: 20 }
+                Text { text: Math.round(smoothSlider.value); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS; Layout.preferredWidth: 20 }
             }
 
             Rectangle {
                 Layout.fillWidth: true
-                height: 220
+                Layout.preferredHeight: 220
                 radius: Theme.radiusSM
                 color: Theme.bgPanel
                 border.color: Theme.borderSubtle
@@ -166,7 +166,7 @@ Item {
                         ctx.moveTo(nx, 0); ctx.lineTo(nx, height); ctx.stroke()
                         // samples
                         const s = samples || []
-                        for (var i = 0; i < s.length; ++i) {
+                        for (let i = 0; i < s.length; ++i) {
                             const b = s[i]
                             const y1 = yForZ(b.zMax)
                             const y2 = yForZ(b.zMin)

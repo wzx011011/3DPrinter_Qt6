@@ -1,0 +1,117 @@
+diff --git a/src/libslic3r/FilamentGroup.cpp b/src/libslic3r/FilamentGroup.cpp
+--- a/src/libslic3r/FilamentGroup.cpp
++++ b/src/libslic3r/FilamentGroup.cpp
+@@ -7,6 +7,7 @@
+ #include "PrintConfig.hpp"
+ #include "libslic3r.h"
+ #include <queue>
++#include <tbb/parallel_for.h>
+ #include <cstdint>
+ #include <cstddef>
+ #include <optional>
+@@ -56,8 +57,10 @@
+     // clear the array and heap,save the groups in heap to the array
+     static void change_memoryed_heaps_to_arrays(MemoryedGroupHeap& heap,const int total_filament_num,const std::vector<unsigned int>& used_filaments, std::vector<std::vector<int>>& arrs)
+     {
+-        // switch the label idx
++        // A priority queue does not specify the order of ties. AMS matching
++        // consumes candidates in order, so give equal scores a canonical order.
+         arrs.clear();
++        size_t run_start = 0;
+         while (!heap.empty()) {
+             auto top = heap.top();
+             heap.pop();
+@@ -65,6 +68,10 @@
+             for (size_t idx = 0; idx < top.group.size(); ++idx)
+                 labels_tmp[used_filaments[idx]] = top.group[idx];
+             arrs.emplace_back(std::move(labels_tmp));
++            if (heap.empty() || top.cost != heap.top().cost || top.prefer_level != heap.top().prefer_level) {
++                std::sort(arrs.begin() + run_start, arrs.end());
++                run_start = arrs.size();
++            }
+         }
+     }
+ 
+@@ -889,22 +896,23 @@
+             return full_evaluate(used_filaments, full_map, context);
+         };
+ 
+-        std::vector<int> best_cluster_centers = std::vector<int>(m_k, 0);
+         std::vector<int> best_cluster_labels  = std::vector<int>(m_elem_count, m_default_group_id);
+         double           best_cluster_cost    = std::numeric_limits<double>::max();
+-        int              retry_count          = 0;
+ 
+         // Run at least one restart; otherwise every filament would stay in the default group.
+         const int retry = std::max(1, budget.max_restarts);
+         auto within_budget = [&]() { return budget.timeout_ms <= 0 || T.time_machine_end() < budget.timeout_ms; };
+ 
+-        while (retry_count < retry && within_budget()) {
++        // Each restart consumes only its own seed. Replay all accepted
++        // improvements in seed order to retain the serial AMS candidate pool.
++        // The timed interactive search stays serial to respect its deadline.
++        using Improvements = std::vector<MemoryedGroup>;
++        auto search = [&](int retry_count, Improvements& accepted) {
+             std::vector<int> curr_cluster_centers = init_cluster_center(m_placeable_limits, m_unplaceable_limits, m_max_cluster_size, m_cluster_group_size, retry_count);
+             std::vector<int> curr_cluster_labels = assign_cluster_label(curr_cluster_centers, m_placeable_limits, m_unplaceable_limits, m_max_cluster_size, m_cluster_group_size);
+             double           curr_cluster_cost   = evaluate_labels(curr_cluster_labels);
+ 
+-            MemoryedGroup g(curr_cluster_labels, curr_cluster_cost, 1);
+-            update_memoryed_groups(g, m_one_change_budget, memory_threshold, memoryed_groups);
++            accepted.emplace_back(curr_cluster_labels, curr_cluster_cost, 1);
+ 
+             bool mediods_changed = true;
+             while (mediods_changed && within_budget()) {
+@@ -915,9 +923,11 @@
+ 
+                 for (size_t cluster_id = 0; cluster_id < m_k; ++cluster_id) {
+                     if (curr_cluster_centers[cluster_id] == -1) continue;
++                    const auto blocked = m_unplaceable_limits.find(static_cast<int>(cluster_id));
+                     for (int elem = 0; elem < m_elem_count; ++elem) {
+                         if (std::find(curr_cluster_centers.begin(), curr_cluster_centers.end(), elem) != curr_cluster_centers.end() ||
+-                            std::find(m_unplaceable_limits[cluster_id].begin(), m_unplaceable_limits[cluster_id].end(), elem) != m_unplaceable_limits[cluster_id].end())
++                            (blocked != m_unplaceable_limits.end() &&
++                             std::find(blocked->second.begin(), blocked->second.end(), elem) != blocked->second.end()))
+                             continue;
+                         std::vector<int> tmp_centers = curr_cluster_centers;
+                         tmp_centers[cluster_id]      = elem;
+@@ -938,17 +948,29 @@
+                     curr_cluster_labels = assign_cluster_label(curr_cluster_centers, m_placeable_limits, m_unplaceable_limits, m_max_cluster_size, m_cluster_group_size);
+                     curr_cluster_cost   = evaluate_labels(curr_cluster_labels);
+ 
+-                    MemoryedGroup g(curr_cluster_labels, curr_cluster_cost, 1);
+-                    update_memoryed_groups(g, m_one_change_budget, memory_threshold, memoryed_groups);
+-                }
+-            }
+-
+-            if (curr_cluster_cost < best_cluster_cost) {
+-                best_cluster_centers = curr_cluster_centers;
+-                best_cluster_cost    = curr_cluster_cost;
+-                best_cluster_labels  = curr_cluster_labels;
+-            }
+-            retry_count += 1;
++                    accepted.emplace_back(curr_cluster_labels, curr_cluster_cost, 1);
++                }
++            }
++        };
++        auto merge = [&](const Improvements& accepted) {
++            for (const auto& item : accepted)
++                update_memoryed_groups(item, m_one_change_budget, memory_threshold, memoryed_groups);
++            if (!accepted.empty() && accepted.back().cost < best_cluster_cost) {
++                best_cluster_cost = accepted.back().cost;
++                best_cluster_labels = accepted.back().group;
++            }
++        };
++        if (budget.timeout_ms > 0) {
++            for (int i = 0; i < retry && (i == 0 || within_budget()); ++i) {
++                Improvements accepted;
++                search(i, accepted);
++                merge(accepted);
++            }
++        } else {
++            std::vector<Improvements> results(retry);
++            tbb::parallel_for(0, retry, [&](int i) { search(i, results[i]); });
++            for (const auto& accepted : results)
++                merge(accepted);
+         }
+         m_cluster_labels = best_cluster_labels;
+     }

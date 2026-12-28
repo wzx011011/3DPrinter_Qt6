@@ -1,4 +1,5 @@
 import QtQuick
+pragma ComponentBehavior: Bound
 import QtQuick.Controls
 import QtQuick.Dialogs
 import QtQuick.Layouts
@@ -107,7 +108,7 @@ Item {
         Flickable {
             visible: !root.painting
             anchors.fill: parent
-            anchors.margins: 10
+            anchors.margins: Theme.insetMD
             anchors.topMargin: maskBar.height + 10
             contentWidth: panelContent.width
             contentHeight: panelContent.implicitHeight
@@ -156,59 +157,6 @@ Item {
                     }
                 }
 
-                // Layer add from the built-in library (file-scoped popup).
-                // 2026-12-19 UI review (P1): the popup declared the overlay
-                // as parent but no position, so it opened at the top-left
-                // corner (0,0); it opens centered over the window now.
-                Popup {
-                    id: libraryPopup
-                    parent: Overlay.overlay
-                    anchors.centerIn: Overlay.overlay
-                    width: 320
-                    height: Math.min(360, libraryList.count * 40 + 32)
-                    modal: true
-                    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-
-                    contentItem: ColumnLayout {
-                        spacing: 6
-                        Text {
-                            text: qsTr("内置纹理库")
-                            color: Theme.textPrimary
-                            font.pixelSize: Theme.fontSizeSM
-                            font.bold: true
-                        }
-                        ListView {
-                            id: libraryList
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            clip: true
-                            model: root.editorVm ? root.editorVm.availableLibraryTextures() : []
-                            delegate: ItemDelegate {
-                                required property var modelData
-                                width: libraryList.width
-                                height: 36
-                                text: modelData.name + "  (" + (modelData.source === "user" ? qsTr("用户") : qsTr("内置")) + ")"
-                                onClicked: {
-                                    if (root.editorVm) {
-                                        // The library path feeds the same import route as a
-                                        // picked file: converted to 8-bit grayscale PNG on the
-                                        // C++ side either way.
-                                        root.editorVm.addTextureLayerFromFile(modelData.path)
-                                    }
-                                    libraryPopup.close()
-                                }
-                            }
-                        }
-                        Text {
-                            text: root.editorVm && root.editorVm.textureDisplacementError.length
-                                  ? root.editorVm.textureDisplacementError : ""
-                            color: Theme.statusError
-                            font.pixelSize: Theme.fontSizeXS
-                            visible: text.length > 0
-                        }
-                    }
-                }
-
                 // ── Layer stack (slot-sorted summaries; max 8) ──
                 Text {
                     text: qsTr("纹理层 (%1/8)").arg(root.hasLayers ? root.editorVm.textureDisplacementLayers.length : 0)
@@ -231,10 +179,10 @@ Item {
                         width: layerList.width
                         height: 40
                         radius: Theme.radiusSM
-                        color: rowSelected ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.18)
+                        color: rowSelected ? Theme.tint(Theme.accent, 0.18)
                                            : Theme.bgPanel
                         readonly property bool rowSelected:
-                            root.activeLayer && root.activeLayer.slot === modelData.slot
+                            root.activeLayer && root.activeLayer.slot === layerRow.modelData.slot
                         border.color: rowSelected ? Theme.accent : Theme.borderSubtle
 
                         RowLayout {
@@ -243,7 +191,7 @@ Item {
                             spacing: 6
 
                             CxCheckBox {
-                                checked: modelData.enabled
+                                checked: layerRow.modelData.enabled
                                 onToggled: if (root.editorVm)
                                     root.editorVm.setTextureLayerEnabled(layerRow.index, checked)
                             }
@@ -251,15 +199,15 @@ Item {
                                 spacing: 0
                                 Layout.fillWidth: true
                                 Text {
-                                    text: modelData.name + (modelData.hasTexture ? "" : qsTr("（无纹理）"))
+                                    text: layerRow.modelData.name + (layerRow.modelData.hasTexture ? "" : qsTr("（无纹理）"))
                                     color: Theme.textPrimary
                                     font.pixelSize: Theme.fontSizeXS
                                     elide: Text.ElideRight
                                     Layout.fillWidth: true
                                 }
                                 Text {
-                                    text: qsTr("槽 %1 · 深度 %2mm · 已绘制 %3").arg(modelData.slot)
-                                        .arg(modelData.depth.toFixed(2)).arg(modelData.paintedFacetCount)
+                                    text: qsTr("槽 %1 · 深度 %2mm · 已绘制 %3").arg(layerRow.modelData.slot)
+                                        .arg(layerRow.modelData.depth.toFixed(2)).arg(layerRow.modelData.paintedFacetCount)
                                     color: Theme.textMuted
                                     font.pixelSize: Theme.fontSizeXS
                                 }
@@ -301,7 +249,7 @@ Item {
                                     // (EditorTextureDisplacement.cpp:234), so
                                     // the copy states the loss plainly instead
                                     // of promising Ctrl+Z.
-                                    removeLayerConfirm.message = qsTr("确定要删除纹理层“%1”吗？其已绘制数据与 UV 设置将一并移除。").arg(modelData.name)
+                                    removeLayerConfirm.message = qsTr("确定要删除纹理层“%1”吗？其已绘制数据与 UV 设置将一并移除。").arg(layerRow.modelData.name)
                                     removeLayerConfirm.confirmText = qsTr("删除")
                                     const layerIndex = layerRow.index
                                     removeLayerConfirm.openWithAction(function() {
@@ -314,9 +262,9 @@ Item {
                                 text: qsTr("选为绘制层")
                                 compact: true
                                 cxStyle: CxButton.Style.Secondary
-                                enabled: root.activeLayer === null || root.activeLayer.slot !== modelData.slot
+                                enabled: root.activeLayer === null || root.activeLayer.slot !== layerRow.modelData.slot
                                 onClicked: if (root.editorVm)
-                                    root.editorVm.activeTextureLayerIndex = modelData.slot
+                                    root.editorVm.activeTextureLayerIndex = layerRow.modelData.slot
                             }
                         }
                         MouseArea {
@@ -346,7 +294,7 @@ Item {
 
                     GridLayout {
                         columns: 4
-                        columnSpacing: 10
+                        columnSpacing: Theme.insetMD
                         rowSpacing: 6
                         width: parent.width
 
@@ -592,7 +540,7 @@ Item {
 
                     GridLayout {
                         columns: 4
-                        columnSpacing: 10
+                        columnSpacing: Theme.insetMD
                         rowSpacing: 6
                         width: parent.width
 
@@ -709,4 +657,55 @@ Item {
         editorVm: root.editorVm
         viewport3d: root.viewport3d
     }
+
+    // Library selection is a window overlay, outside the layout.
+    Popup {
+        id: libraryPopup
+        parent: Overlay.overlay
+        anchors.centerIn: Overlay.overlay
+        width: 320
+        height: Math.min(360, libraryList.count * 40 + 32)
+        modal: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+        contentItem: ColumnLayout {
+            spacing: 6
+            Text {
+                text: qsTr("内置纹理库")
+                color: Theme.textPrimary
+                font.pixelSize: Theme.fontSizeSM
+                font.bold: true
+            }
+            ListView {
+                id: libraryList
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                model: root.editorVm ? root.editorVm.availableLibraryTextures() : []
+                delegate: ItemDelegate {
+                    required property var modelData
+                    width: libraryList.width
+                    height: 36
+                    text: modelData.name + "  (" + (modelData.source === "user" ? qsTr("用户") : qsTr("内置")) + ")"
+                    onClicked: {
+                        if (root.editorVm) {
+                            // The library path feeds the same import route as a
+                            // picked file: converted to 8-bit grayscale PNG on the
+                            // C++ side either way.
+                            root.editorVm.addTextureLayerFromFile(modelData.path)
+                        }
+                        libraryPopup.close()
+                    }
+                }
+            }
+            Text {
+                text: root.editorVm && root.editorVm.textureDisplacementError.length
+                      ? root.editorVm.textureDisplacementError : ""
+                color: Theme.statusError
+                font.pixelSize: Theme.fontSizeXS
+                visible: text.length > 0
+            }
+        }
+    }
+
 }

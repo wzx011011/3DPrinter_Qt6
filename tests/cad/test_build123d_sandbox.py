@@ -50,7 +50,12 @@ RESULT = part.part
 """
 
 
-def run_runner(script_text: str, out_dir: str, extra_args: list[str] | None = None) -> dict:
+def run_runner(
+    script_text: str,
+    out_dir: str,
+    extra_args: list[str] | None = None,
+    timeout: float = 60.0,
+) -> dict:
     script_path = os.path.join(out_dir, "script.py")
     os.makedirs(out_dir, exist_ok=True)
     with open(script_path, "w", encoding="utf-8") as f:
@@ -68,7 +73,12 @@ def run_runner(script_text: str, out_dir: str, extra_args: list[str] | None = No
     ]
     if extra_args:
         cmd.extend(extra_args)
-    subprocess.run(cmd, capture_output=True, text=True, check=False)
+    try:
+        subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        raise AssertionError(
+            f"build123d sandbox runner timed out after {timeout}s"
+        ) from exc
     with open(result_path, "r", encoding="utf-8") as f:
         return json.load(f)
 

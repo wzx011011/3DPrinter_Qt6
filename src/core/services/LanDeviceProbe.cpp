@@ -71,21 +71,16 @@ LanDeviceProbe::ProbeResult LanDeviceProbe::parseInfoBody(const QByteArray &body
 
 LanDeviceProbe::LanDeviceProbe(QObject *parent)
     : QObject(parent),
-      manager_(new QNetworkAccessManager(this)),
-      ownsManager_(true)
+      manager_(new QNetworkAccessManager(this))
 {
 }
 
 LanDeviceProbe::LanDeviceProbe(QNetworkAccessManager *manager, QObject *parent)
-    : QObject(parent), manager_(manager), ownsManager_(false)
+    : QObject(parent), manager_(manager)
 {
 }
 
-LanDeviceProbe::~LanDeviceProbe()
-{
-    if (manager_ && !ownsManager_)
-        manager_->deleteLater();
-}
+LanDeviceProbe::~LanDeviceProbe() = default;
 
 QSslConfiguration LanDeviceProbe::lenientTlsConfiguration()
 {

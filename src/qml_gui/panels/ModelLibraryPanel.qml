@@ -1,5 +1,6 @@
 import QtQuick
 pragma ComponentBehavior: Bound
+import QtQuick.Controls
 import QtWebEngine
 import QtWebChannel
 import OWzx
@@ -49,6 +50,16 @@ Rectangle {
         webView.reload()
     }
 
+    // Reload the live panel only. A dialog may outlive the loader that
+    // opened it, and both views share WebEngine cookies.
+    Connections {
+        target: Backend.crealityAuthService
+        function onLoginInProgressChanged() {
+            if (!Backend.crealityAuthService.loginInProgress)
+                root.reloadPage()
+        }
+    }
+
     color: Theme.bgPanel
     border.width: 1
     border.color: Theme.borderSubtle
@@ -88,10 +99,10 @@ Rectangle {
         onLoadingChanged: function (loadRequest) {
             if (loadRequest.status === WebEngineView.LoadStartedStatus) {
                 root.pageLoading = true
-                webView.injectBridgeScripts()
+                webView.injectBridgeScripts(loadRequest.url)
             } else if (loadRequest.status === WebEngineView.LoadSucceededStatus) {
                 root.pageLoading = false
-                webView.injectBridgeScripts()
+                webView.injectBridgeScripts(webView.url)
                 webView.runJavaScript("window.scrollTo(0, 0); "
                                       + "document.documentElement.scrollTop = 0;")
             } else if (loadRequest.status === WebEngineView.LoadFailedStatus) {
@@ -118,7 +129,7 @@ Rectangle {
         // until the QWebChannel handshake settles. If a future qmlcachegen
         // accepts the value type, move these back into userScripts at
         // DocumentCreation (removes the startup race noted in the shim).
-        readonly property string cxShimSource: "(function() {
+        readonly property string cxShimSource: `(function() {
             if (window.__cxShimInstalled) return;
             window.__cxShimInstalled = true;
             var pending = [];
@@ -135,21 +146,18 @@ Rectangle {
                     window.__cxBridge.postMessage(pending[i]);
                 pending = [];
             });
-        })();"
+        })();`
 
-        function injectBridgeScripts() {
-            webView.runJavaScript(qwebchannelSource + cxShimSource)
+        function injectBridgeScripts(targetUrl) {
+            const bridgeObj = Backend ? Backend.modelLibraryBridge : null
+            if (!bridgeObj || !bridgeObj.isTrustedLibraryUrl(targetUrl))
+                return
+            webView.runJavaScript(root.qwebchannelSource + cxShimSource)
         }
 
         onNavigationRequested: function (request) {
-            const s = String(request.url)
-            const afterScheme = s.substring(s.indexOf("://") + 3)
-            const host = afterScheme.split("/")[0].split(":")[0].toLowerCase()
-            const family = host.endsWith("creality.com")
-                           || host.endsWith("crealitycloud.cn")
-                           || host.endsWith("crealitycloud.com")
-            const local = (host === "localhost" || host === "127.0.0.1")
-            if (family || local) {
+            const bridgeObj = Backend ? Backend.modelLibraryBridge : null
+            if (bridgeObj && bridgeObj.isTrustedLibraryUrl(request.url)) {
                 request.action = WebEngineView.AcceptRequest
             } else {
                 // Everything else (external help links, trackers) stays out
@@ -188,6 +196,15 @@ Rectangle {
     Connections {
         target: WebEngine.defaultProfile
         function onDownloadRequested(download) {
+            if (!root.visible || download.view !== webView)
+                return
+            const bridgeObj = Backend ? Backend.modelLibraryBridge : null
+            if (!bridgeObj
+                || !bridgeObj.isTrustedLibraryUrl(webView.url)
+                || !bridgeObj.isTrustedLibraryUrl(download.url)) {
+                download.cancel()
+                return
+            }
             if (Backend)
                 download.downloadDirectory = Backend.modelDownloadDirectory()
             download.accept()

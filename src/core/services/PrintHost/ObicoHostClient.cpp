@@ -134,79 +134,62 @@ PrintHostUploadHandle *ObicoHostClient::upload(QNetworkAccessManager *nam,
                                                const PrintHostUploadCallbacks &callbacks) const
 {
   auto *handle = new PrintHostUploadHandle();
-  auto sharedCallbacks = std::make_shared<PrintHostUploadCallbacks>(callbacks);
+  const auto session = std::make_shared<PrintHostUploadSession>(handle, callbacks);
   const QString filename =
       QFileInfo(req.uploadPath.isEmpty() ? req.sourcePath : req.uploadPath).fileName();
+  QString parentPath;
+  if (!req.uploadPath.isEmpty()) {
+    parentPath = QFileInfo(req.uploadPath).dir().path();
+    if (parentPath == QLatin1String("."))
+      parentPath.clear();
+  }
 
   // Stage 1: pre-test (:167-171). The empty-apikey short-circuit inside
   // runTest means an unkeyed upload never reaches the network.
-  runTest(nam, handle, [this, nam, req, sharedCallbacks, handle, filename](
-                           const PrintHostTestOutcome &outcome) {
-    if (handle->isCancelled()) {
-      sharedCallbacks->onCancelled();
-      return;
-    }
-    if (!outcome.ok) {
-      if (sharedCallbacks->onError)
-        sharedCallbacks->onError(outcome.message);
-      return;
-    }
-    if (req.sourcePath.isEmpty()) {
-      if (sharedCallbacks->onError)
-        sharedCallbacks->onError(QObject::tr("Upload source file is missing."));
-      return;
-    }
-    auto *sourceFile = new QFile(req.sourcePath);
-    if (!sourceFile->open(QIODevice::ReadOnly)) {
-      delete sourceFile;
-      if (sharedCallbacks->onError)
-        sharedCallbacks->onError(QObject::tr("Cannot open source file: %1")
-                                     .arg(req.sourcePath));
-      return;
-    }
+  runUploadPretest(
+      nam, req, handle, session,
+      [this, nam, req, callbacks, handle, filename, parentPath](QFile *sourceFile) {
+        // Stage 2: POST api/v1/g_code_files/ (:176-182): print, path,
+        // printer_id (= printhost_port), filename, then the "file" part.
+        auto *multiPart = new QHttpMultiPart(QHttpMultiPart::FormDataType);
+        const bool startPrint = (req.postAction & PostActionStartPrint) != 0;
 
-    // Stage 2: POST api/v1/g_code_files/ (:176-182): print, path,
-    // printer_id (= printhost_port), filename, then the "file" part.
-    auto *multiPart = new QHttpMultiPart(QHttpMultiPart::FormDataType);
-    const bool startPrint = (req.postAction & PostActionStartPrint) != 0;
+        QHttpPart printPart;
+        printPart.setHeader(QNetworkRequest::ContentDispositionHeader,
+                            QStringLiteral("form-data; name=\"print\""));
+        printPart.setBody(startPrint ? "true" : "false");
+        multiPart->append(printPart);
 
-    QHttpPart printPart;
-    printPart.setHeader(QNetworkRequest::ContentDispositionHeader,
-                        QStringLiteral("form-data; name=\"print\""));
-    printPart.setBody(startPrint ? "true" : "false");
-    multiPart->append(printPart);
+        QHttpPart pathPart;
+        pathPart.setHeader(QNetworkRequest::ContentDispositionHeader,
+                           QStringLiteral("form-data; name=\"path\""));
+        pathPart.setBody(parentPath.toUtf8());
+        multiPart->append(pathPart);
 
-    QHttpPart pathPart;
-    pathPart.setHeader(QNetworkRequest::ContentDispositionHeader,
-                       QStringLiteral("form-data; name=\"path\""));
-    pathPart.setBody(req.uploadPath.isEmpty()
-                         ? QByteArray()
-                         : QFileInfo(req.uploadPath).dir().path().toUtf8());
-    multiPart->append(pathPart);
+        QHttpPart printerIdPart;
+        printerIdPart.setHeader(QNetworkRequest::ContentDispositionHeader,
+                                QStringLiteral("form-data; name=\"printer_id\""));
+        printerIdPart.setBody(m_config.port.toUtf8());
+        multiPart->append(printerIdPart);
 
-    QHttpPart printerIdPart;
-    printerIdPart.setHeader(QNetworkRequest::ContentDispositionHeader,
-                            QStringLiteral("form-data; name=\"printer_id\""));
-    printerIdPart.setBody(m_config.port.toUtf8());
-    multiPart->append(printerIdPart);
+        QHttpPart filenamePart;
+        filenamePart.setHeader(QNetworkRequest::ContentDispositionHeader,
+                               QStringLiteral("form-data; name=\"filename\""));
+        filenamePart.setBody(filename.toUtf8());
+        multiPart->append(filenamePart);
 
-    QHttpPart filenamePart;
-    filenamePart.setHeader(QNetworkRequest::ContentDispositionHeader,
-                           QStringLiteral("form-data; name=\"filename\""));
-    filenamePart.setBody(filename.toUtf8());
-    multiPart->append(filenamePart);
+        QHttpPart filePart;
+        filePart.setHeader(QNetworkRequest::ContentDispositionHeader,
+                           QStringLiteral("form-data; name=\"file\"; filename=\"%1\"")
+                               .arg(filename));
+        filePart.setBodyDevice(sourceFile);
+        sourceFile->setParent(multiPart);
+        multiPart->append(filePart);
 
-    QHttpPart filePart;
-    filePart.setHeader(QNetworkRequest::ContentDispositionHeader,
-                       QStringLiteral("form-data; name=\"file\"; filename=\"%1\"")
-                           .arg(filename));
-    filePart.setBodyDevice(sourceFile);
-    sourceFile->setParent(multiPart);
-    multiPart->append(filePart);
-
-    requestPostMultiPart(nam, QUrl(makeHostUrl(m_config.url, QStringLiteral("api/v1/g_code_files/"))),
-                         multiPart, handle, *sharedCallbacks);
-  });
+        requestPostMultiPart(
+            nam, QUrl(makeHostUrl(m_config.url, QStringLiteral("api/v1/g_code_files/"))),
+            multiPart, handle, callbacks);
+      });
   return handle;
 }
 

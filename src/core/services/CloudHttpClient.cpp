@@ -56,23 +56,16 @@ CloudHttpClient::HttpResponse finishReply(QNetworkReply *reply)
 
 CloudHttpClient::CloudHttpClient(QObject *parent)
     : QObject(parent),
-      manager_(new QNetworkAccessManager(this)),
-      ownsManager_(true)
+      manager_(new QNetworkAccessManager(this))
 {
 }
 
 CloudHttpClient::CloudHttpClient(QNetworkAccessManager *manager, QObject *parent)
-    : QObject(parent), manager_(manager), ownsManager_(false)
+    : QObject(parent), manager_(manager)
 {
 }
 
-CloudHttpClient::~CloudHttpClient()
-{
-    // manager_ is child-managed only when we created it; an injected one
-    // belongs to the caller (tests).
-    if (manager_ && !ownsManager_)
-        manager_->deleteLater();
-}
+CloudHttpClient::~CloudHttpClient() = default;
 
 CloudHttpClient::HeaderMap CloudHttpClient::toHeaderMap(const QVariantMap &variantHeaders)
 {

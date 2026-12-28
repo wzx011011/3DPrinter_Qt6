@@ -61,4 +61,5 @@ private:
   QString fileName_;
   int objectCount_ = 0;
   std::atomic<bool> presenterAttached_{false};
+  std::atomic<bool> shuttingDown_{false};
 };

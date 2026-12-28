@@ -1,0 +1,1085 @@
+diff --git a/src/libslic3r/Support/TreeSupport.cpp b/src/libslic3r/Support/TreeSupport.cpp
+--- a/src/libslic3r/Support/TreeSupport.cpp
++++ b/src/libslic3r/Support/TreeSupport.cpp
+@@ -52,7 +52,6 @@
+ #include <mutex>
+ #include <tbb/blocked_range.h>
+ #include <tbb/concurrent_unordered_set.h>
+-#include <tbb/concurrent_vector.h>
+ #include <tbb/parallel_for.h>
+ #include <tbb/parallel_for_each.h>
+ 
+@@ -151,11 +150,6 @@
+     STAGE_DROP_DOWN_NODES,
+     STAGE_DRAW_CIRCLES,
+     STAGE_GENERATE_TOOLPATHS,
+-    STAGE_MinimumSpanningTree,
+-    STAGE_GET_AVOIDANCE,
+-    STAGE_projection_onto_ex,
+-    STAGE_get_collision,
+-    STAGE_intersection_ln,
+     STAGE_total,
+     NUM_STAGES
+ };
+@@ -164,10 +158,6 @@
+ {
+ public:
+     uint32_t stage_durations[NUM_STAGES] = { 0 };
+-    uint32_t stage_index = 0;
+-    boost::posix_time::ptime tic_time;
+-    boost::posix_time::ptime toc_time;
+-
+     TreeSupportProfiler()
+     {
+         for (uint32_t& item : stage_durations) {
+@@ -190,18 +180,6 @@
+ 
+         boost::posix_time::ptime time = boost::posix_time::microsec_clock::local_time();
+         stage_durations[stage] = (time - m_stage_start_times[stage]).total_milliseconds();
+-    }
+-
+-    void tic() { tic_time = boost::posix_time::microsec_clock::local_time(); }
+-    uint32_t toc() {
+-        toc_time = boost::posix_time::microsec_clock::local_time();
+-        return (toc_time - tic_time).total_milliseconds();
+-    }
+-    void stage_add(TreeSupportStage stage)
+-    {
+-        if (stage > NUM_STAGES)
+-            return;
+-        stage_durations[stage] += toc();
+     }
+ 
+     std::string report()
+@@ -212,19 +190,13 @@
+             << "; STAGE_GENERATE_CONTACT_NODES: " << stage_durations[STAGE_GENERATE_CONTACT_NODES]
+             << "; STAGE_DROP_DOWN_NODES: " << stage_durations[STAGE_DROP_DOWN_NODES]
+             << "; STAGE_DRAW_CIRCLES: " << stage_durations[STAGE_DRAW_CIRCLES]
+-            << "; STAGE_GENERATE_TOOLPATHS: " << stage_durations[STAGE_GENERATE_TOOLPATHS]
+-            << "; STAGE_MinimumSpanningTree: " << stage_durations[STAGE_MinimumSpanningTree]
+-            << "; STAGE_GET_AVOIDANCE: " << stage_durations[STAGE_GET_AVOIDANCE]
+-            << "; STAGE_projection_onto_ex: " << stage_durations[STAGE_projection_onto_ex]
+-            << "; STAGE_get_collision: " << stage_durations[STAGE_get_collision]
+-            << "; STAGE_intersection_ln: " << stage_durations[STAGE_intersection_ln];
++            << "; STAGE_GENERATE_TOOLPATHS: " << stage_durations[STAGE_GENERATE_TOOLPATHS];
+ 
+         return ss.str();
+     }
+ private:
+     boost::posix_time::ptime m_stage_start_times[NUM_STAGES];
+ };
+-TreeSupportProfiler profiler;
+ 
+ Lines spanning_tree_to_lines(const std::vector<MinimumSpanningTree>& spanning_trees)
+ {
+@@ -640,12 +612,39 @@
+     return false;
+ }
+ 
++// Select the same closest point even if equivalent boundaries start at a
++// different vertex or are returned in a different order by clipping.
++static Point project_to_support_boundary(const ExPolygons &polygons, const Point &from)
++{
++    Point closest = from;
++    double best_distance = std::numeric_limits<double>::max();
++    for (const ExPolygon &poly : polygons) {
++        for (int i = 0; i < poly.num_contours(); ++i) {
++            const Points &points = poly.contour_or_hole(i).points;
++            if (points.empty())
++                continue;
++            Point prev = points.back();
++            for (const Point &point : points) {
++                const Line edge = point < prev ? Line(point, prev) : Line(prev, point);
++                const Point projected = from.projection_onto(edge);
++                const double distance = (projected - from).cast<double>().squaredNorm();
++                if (distance < best_distance || (distance == best_distance && projected < closest)) {
++                    best_distance = distance;
++                    closest = projected;
++                }
++                prev = point;
++            }
++        }
++    }
++    return closest;
++}
++
+ // use project_onto which is more accurate but more expensive
+ static bool move_out_expolys(const ExPolygons& polygons, Point& from, double distance, double max_move_distance)
+ {
+     Point from0 = from;
+     ExPolygons polys_dilated = union_ex(offset_ex(polygons, scale_(distance)));
+-    Point pt = projection_onto(polys_dilated, from);// find_closest_ex(from, polys_dilated);
++    Point pt = project_to_support_boundary(polys_dilated, from);
+     Point outward_dir = pt - from;
+     Point pt_max = from + normal(outward_dir, scale_(max_move_distance));
+     double dist2 = vsize2_with_unscale(outward_dir);
+@@ -757,8 +756,8 @@
+     const coordf_t max_bridge_length = scale_(config.max_bridge_length.value);
+     const bool bridge_no_support = max_bridge_length > 0;
+     const bool support_critical_regions_only = config.support_critical_regions_only.value;
+-    bool config_remove_small_overhangs = config.support_remove_small_overhang.value;
+-    bool config_detect_sharp_tails = g_config_support_sharp_tails;
++    const bool config_remove_small_overhangs = config.support_remove_small_overhang.value;
++    const bool config_detect_sharp_tails = g_config_support_sharp_tails;
+     const int enforce_support_layers = config.enforce_support_layers.value;
+     const double area_thresh_well_supported = SQ(scale_(6));
+     const double length_thresh_well_supported = scale_(6);
+@@ -876,7 +875,10 @@
+     if (!is_tree(stype)) return;
+ 
+     max_cantilever_dist = 0;
++    has_sharp_tails = false;
++    has_cantilever = false;
+     m_highest_overhang_layer = 0;
++    overhang_types.clear();
+ 
+     // calc the extrudable expolygons of each layer
+     tbb::parallel_for(tbb::blocked_range<size_t>(0, m_object->layer_count()),
+@@ -888,14 +890,23 @@
+                 // Filter out areas whose diameter that is smaller than extrusion_width, but we don't want to lose any details.
+                 layer->lslices_extrudable = intersection_ex(layer->lslices, offset2_ex(layer->lslices, -extrusion_width_scaled / 2, extrusion_width_scaled));
+                 layer->loverhangs.clear();
++                layer->sharp_tails.clear();
++                layer->sharp_tails_height.clear();
++                layer->cantilevers.clear();
+             }
+         });
+ 
+-    typedef std::chrono::high_resolution_clock clock_;
+-    typedef std::chrono::duration<double, std::ratio<1> > second_;
+-    std::chrono::time_point<clock_> t0{ clock_::now() };
+-    // main part of overhang detection can be parallel
+-    tbb::concurrent_vector<ExPolygons> overhangs_all_layers(m_object->layer_count());
++    if (m_object->print()->canceled())
++        return;
++
++    // Each layer owns its geometry and diagnostic results. Runtime and the
++    // number of islands on another layer must not change support decisions.
++    struct LayerOverhangs {
++        ExPolygons overhangs;
++        double max_cantilever_dist = 0;
++        bool has_floating_sharp_tails = false;
++    };
++    std::vector<LayerOverhangs> layer_results(m_object->layer_count());
+     tbb::parallel_for(tbb::blocked_range<size_t>(0, m_object->layer_count()),
+         [&](const tbb::blocked_range<size_t>& range) {
+             for (size_t layer_nr = range.begin(); layer_nr < range.end(); layer_nr++) {
+@@ -907,11 +918,15 @@
+ 
+                 Layer* layer = m_object->get_layer(layer_nr);
+ 
++                if (layer->lslices_extrudable.empty())
++                    continue;
++                LayerOverhangs &result = layer_results[layer_nr];
++
+                 if (layer->lower_layer == nullptr) {
+                     for (auto& slice : layer->lslices_extrudable) {
+                         auto bbox_size = get_extents(slice).size();
+                         if (!((bbox_size.x() > length_thresh_well_supported && bbox_size.y() > length_thresh_well_supported))
+-                            && g_config_support_sharp_tails) {
++                            && config_detect_sharp_tails) {
+                             layer->sharp_tails.push_back(slice);
+                             layer->sharp_tails_height.push_back(layer->height);
+                         }
+@@ -923,8 +938,8 @@
+                 coordf_t lower_layer_offset = layer_nr < enforce_support_layers ? -0.15 * extrusion_width : (float)lower_layer->height / tan(threshold_rad);
+                 //lower_layer_offset = std::min(lower_layer_offset, extrusion_width);
+                 coordf_t support_offset_scaled = scale_(lower_layer_offset);
+-                ExPolygons& curr_polys = layer->lslices_extrudable;
+-                ExPolygons& lower_polys = lower_layer->lslices_extrudable;
++                const ExPolygons& curr_polys = layer->lslices_extrudable;
++                const ExPolygons& lower_polys = lower_layer->lslices_extrudable;
+ 
+                 // Apply build plate tilt: shift lower layer polygons to simulate tilted gravity
+                 //
+@@ -972,7 +987,8 @@
+                     Polygons belt_surface = ovh_belt_ctx.surface_polygon(layer->print_z - layer->height);
+                     if (! belt_surface.empty()) {
+                         BoundingBox clip_bb = get_extents(curr_polys);
+-                        clip_bb.merge(get_extents(lower_polys));
++                        if (!lower_polys.empty())
++                            clip_bb.merge(get_extents(lower_polys));
+                         clip_bb.offset(scale_(10.));
+                         belt_surface = intersection(belt_surface, Polygons{ clip_bb.polygon() });
+                         if (! belt_surface.empty()) {
+@@ -984,15 +1000,8 @@
+ 
+                 // normal overhang
+                 ExPolygons lower_layer_offseted = offset_ex(effective_lower, support_offset_scaled, SUPPORT_SURFACES_OFFSET_PARAMETERS);
+-                overhangs_all_layers[layer_nr] = diff_ex(curr_polys, lower_layer_offseted);
+-
+-                double duration{ std::chrono::duration_cast<second_>(clock_::now() - t0).count() };
+-                if (duration > 30 || overhangs_all_layers[layer_nr].size() > 100) {
+-                    BOOST_LOG_TRIVIAL(info) << "detect_overhangs takes more than 30 secs, skip cantilever and sharp tails detection: layer_nr=" << layer_nr << " duration=" << duration;
+-                    config_detect_sharp_tails = false;
+-                    config_remove_small_overhangs = false;
+-                    continue;
+-                }
++                result.overhangs = diff_ex(curr_polys, lower_layer_offseted);
++
+                 if (is_auto(stype) && config_detect_sharp_tails)
+                 {
+                     // BBS detect sharp tail
+@@ -1008,6 +1017,8 @@
+                     for (const ExPolygon &lower : tail_lower)
+                         lower_bboxes.emplace_back(get_extents(lower));
+                     for (const ExPolygon& expoly : curr_polys) {
++                        if (m_object->print()->canceled())
++                            return;
+                         bool  is_sharp_tail = false;
+                         // 1. nothing below
+                         // this is a sharp tail region if it's floating and non-ignorable
+@@ -1043,7 +1054,7 @@
+                             layer->sharp_tails.push_back(expoly);
+                             layer->sharp_tails_height.push_back(0);
+ 
+-                            has_sharp_tails = true;
++                            result.has_floating_sharp_tails = true;
+ #ifdef SUPPORT_TREE_DEBUG_TO_SVG
+ 							SVG::export_expolygons(debug_out_path("sharp_tail_orig_%.02f.svg", layer->print_z), { expoly });
+ #endif
+@@ -1052,10 +1063,14 @@
+                 }
+ 
+ 
++                if (result.overhangs.empty())
++                    continue;
+                 // check cantilever
+                 // lower_layer_offset may be very small, so we need to do max and then add 0.1
+                 lower_layer_offseted = offset_ex(lower_layer_offseted, scale_(std::max(extrusion_width - lower_layer_offset, 0.) + 0.1));
+-                for (ExPolygon& poly : overhangs_all_layers[layer_nr]) {
++                for (const ExPolygon& poly : result.overhangs) {
++                    if (m_object->print()->canceled())
++                        return;
+                     auto cluster_boundary_ex = intersection_ex(poly, lower_layer_offseted);
+                     Polygons cluster_boundary = to_polygons(cluster_boundary_ex);
+                     if (cluster_boundary.empty()) continue;
+@@ -1069,15 +1084,22 @@
+                         dist_max = std::max(dist_max, dist_pt);
+                     }
+                     if (dist_max > scale_(3)) {  // is cantilever if the farmost point is larger than 3mm away from base
+-                        max_cantilever_dist = std::max(max_cantilever_dist, dist_max);
++                        result.max_cantilever_dist = std::max(result.max_cantilever_dist, dist_max);
+                         layer->cantilevers.emplace_back(poly);
+                         BOOST_LOG_TRIVIAL(debug) << "found a cantilever cluster. layer_nr=" << layer_nr << dist_max;
+-                        has_cantilever = true;
+                     }
+                 }
+             }
+         }
+     ); // end tbb::parallel_for
++
++    if (m_object->print()->canceled())
++        return;
++    for (const LayerOverhangs &result : layer_results) {
++        max_cantilever_dist = std::max(max_cantilever_dist, result.max_cantilever_dist);
++        has_sharp_tails |= result.has_floating_sharp_tails;
++    }
++    has_cantilever = max_cantilever_dist > 0;
+ 
+     BOOST_LOG_TRIVIAL(info) << "max_cantilever_dist=" << max_cantilever_dist;
+     if (check_support_necessity)
+@@ -1087,7 +1109,7 @@
+     if (is_auto(stype) && config_detect_sharp_tails) {
+         for (size_t layer_nr = 0; layer_nr < m_object->layer_count(); layer_nr++) {
+             if (m_object->print()->canceled())
+-                break;
++                return;
+ 
+             Layer* layer = m_object->get_layer(layer_nr);
+             Layer* lower_layer = layer->lower_layer;
+@@ -1127,12 +1149,14 @@
+                     }
+ 
+                     // 2.3 check whether sharp tail exceed the max height
+-                    for(size_t i=0;i<lower_layer_sharptails.size();i++) {
+-                        if (lower_layer_sharptails[i].overlaps(expoly)) {
+-                            accum_height += lower_layer_sharptails_height[i];
+-                            break;
+-                        }
+-                    }
++                    // A region can continue a tail while any intersecting
++                    // predecessor is within the height limit.
++                    float lowest_tail_height = std::numeric_limits<float>::infinity();
++                    for (size_t i = 0; i < lower_layer_sharptails.size(); ++i)
++                        if (lower_layer_sharptails[i].overlaps(expoly))
++                            lowest_tail_height = std::min(lowest_tail_height, lower_layer_sharptails_height[i]);
++                    if (std::isfinite(lowest_tail_height))
++                        accum_height += lowest_tail_height;
+                     if (accum_height > sharp_tail_max_support_height) {
+                         is_sharp_tail = false;
+                         break;
+@@ -1162,9 +1186,9 @@
+     // group overhang clusters
+     for (size_t layer_nr = 0; layer_nr < m_object->layer_count(); layer_nr++) {
+         if (m_object->print()->canceled())
+-            break;
++            return;
+         Layer* layer = m_object->get_layer(layer_nr);
+-        for (auto& overhang : overhangs_all_layers[layer_nr]) {
++        for (auto& overhang : layer_results[layer_nr].overhangs) {
+             OverhangCluster* cluster = find_and_insert_cluster(overhangClusters, overhang, layer_nr, extrusion_width_scaled);
+             if (overlaps({ overhang }, layer->cantilevers))
+                 cluster->is_cantilever = true;
+@@ -1180,6 +1204,8 @@
+     if (is_auto(stype) && config_remove_small_overhangs) {
+         // remove small overhangs
+         for (auto& cluster : overhangClusters) {
++            if (m_object->print()->canceled())
++                return;
+             // 3. check whether the small overhang is sharp tail
+             cluster.is_sharp_tail = false;
+             for (size_t layer_id = cluster.min_layer; layer_id <= cluster.max_layer; layer_id++) {
+@@ -1227,7 +1253,7 @@
+     int layers_with_enforcers = 0;
+     for (int layer_nr = 0; layer_nr < m_object->layer_count(); layer_nr++) {
+         if (m_object->print()->canceled())
+-            break;
++            return;
+ 
+         auto layer = m_object->get_layer(layer_nr);
+         auto lower_layer = layer->lower_layer;
+@@ -1900,19 +1926,22 @@
+ 
+ void TreeSupport::generate()
+ {
+-    if (!is_tree(m_object_config->support_type.value)) return;
++    if (!is_tree(m_object_config->support_type.value) || m_object->layers().empty()) return;
+ 
+     if (m_support_params.support_style == smsTreeOrganic) {
+         generate_tree_support_3D(*m_object, this, this->throw_on_cancel);
+         return;
+     }
+ 
++    TreeSupportProfiler profiler;
+     profiler.stage_start(STAGE_total);
+ 
+     // Generate overhang areas
+     profiler.stage_start(STAGE_DETECT_OVERHANGS);
+     m_object->print()->set_status(55, _u8L("Generating support"));
+     detect_overhangs();
++    if (m_object->print()->canceled())
++        return;
+     profiler.stage_finish(STAGE_DETECT_OVERHANGS);
+ 
+     create_tree_support_layers();
+@@ -1926,6 +1955,8 @@
+     profiler.stage_start(STAGE_GENERATE_CONTACT_NODES);
+     m_object->print()->set_status(56, _u8L("Support: generate contact points"));
+     generate_contact_points();
++    if (m_object->print()->canceled())
++        return;
+     profiler.stage_finish(STAGE_GENERATE_CONTACT_NODES);
+ 
+     m_ts_data->layer_heights = plan_layer_heights();
+@@ -1934,6 +1965,8 @@
+     profiler.stage_start(STAGE_DROP_DOWN_NODES);
+     m_object->print()->set_status(60, _u8L("Generating support"));
+     drop_nodes();
++    if (m_object->print()->canceled())
++        return;
+     profiler.stage_finish(STAGE_DROP_DOWN_NODES);
+ 
+     smooth_nodes();// , tree_support_3d_config);
+@@ -1942,6 +1975,8 @@
+     profiler.stage_start(STAGE_DRAW_CIRCLES);
+     m_object->print()->set_status(65, _u8L("Generating support"));
+     draw_circles();
++    if (m_object->print()->canceled())
++        return;
+     profiler.stage_finish(STAGE_DRAW_CIRCLES);
+ 
+ 
+@@ -2790,8 +2825,10 @@
+                 return false;
+                 };
+ 
+-            // polygon pointer: depth, direction, farPoint
+-            std::map<const Polygon*, std::tuple<int, Point, Point>> holePropagationInfos;
++            // A lower polygon may gain several holes and reallocate its
++            // storage. Track each hole by layer, area group and index.
++            using HoleId = std::tuple<int, size_t, size_t>;
++            std::map<HoleId, std::tuple<int, Point, Point>> holePropagationInfos;
+             for (int layer_nr = contact_nodes.size() - 1; layer_nr > 0; layer_nr--) {
+                 if (print->canceled()) break;
+                 //m_object->print()->set_status(66, (boost::format(_u8L("Support: fix holes at layer %d")) % layer_nr).str());
+@@ -2812,12 +2849,15 @@
+                 if (layer_nr_lower < 0) continue;
+                 auto& area_groups_lower = m_object->get_support_layer(layer_nr_lower + m_raft_layers)->area_groups;
+ 
+-                for (const auto& area_group : ts_layer->area_groups) {
++                for (size_t group_nr = 0; group_nr < ts_layer->area_groups.size(); ++group_nr) {
++                    const auto &area_group = ts_layer->area_groups[group_nr];
+                     if (area_group.type != SupportLayer::BaseType) continue;
+                     const auto& area = area_group.area;
+-                    for (const auto& hole : area->holes) {
+-                        // auto hole_bbox = get_extents(hole).polygon();
+-                        for (auto& area_group_lower : area_groups_lower) {
++                    for (size_t hole_nr = 0; hole_nr < area->holes.size(); ++hole_nr) {
++                        const Polygon &hole = area->holes[hole_nr];
++                        const auto propagation = holePropagationInfos.find({layer_nr, group_nr, hole_nr});
++                        for (size_t lower_group_nr = 0; lower_group_nr < area_groups_lower.size(); ++lower_group_nr) {
++                            auto &area_group_lower = area_groups_lower[lower_group_nr];
+                             if (area_group.type != SupportLayer::BaseType) continue;
+                             auto& base_area_lower = *area_group_lower.area;
+                             Point pt_on_poly, pt_on_expoly, pt_far_on_poly;
+@@ -2830,21 +2870,23 @@
+                                 auto hole_expanded = offset(hole_lower, -line_width_scaled / 4, jtSquare);
+                                 if (!hole_expanded.empty()) {
+                                     base_area_lower.holes.push_back(std::move(hole_expanded[0]));
+-                                    holePropagationInfos.insert({ &base_area_lower.holes.back(), {25, direction, pt_far_on_poly} });
++                                    holePropagationInfos.emplace(HoleId{layer_nr_lower, lower_group_nr, base_area_lower.holes.size() - 1},
++                                        std::make_tuple(25, direction, pt_far_on_poly));
+                                     }
+                                 break;
+                                 }
+-                            else if (holePropagationInfos.find(&hole) != holePropagationInfos.end() && std::get<0>(holePropagationInfos[&hole]) > 0 &&
+-                                base_area_lower.contour.contains(std::get<2>(holePropagationInfos[&hole]))) {
++                            else if (propagation != holePropagationInfos.end() && std::get<0>(propagation->second) > 0 &&
++                                base_area_lower.contour.contains(std::get<2>(propagation->second))) {
+                                 Polygon hole_lower = hole;
+-                                auto&& direction = std::get<1>(holePropagationInfos[&hole]);
++                                auto&& direction = std::get<1>(propagation->second);
+                                 hole_lower.translate(direction);
+                                 // note to shrink a hole, we need to do positive offset
+                                 auto  hole_expanded = offset(hole_lower, line_width_scaled / 2, jtSquare);
+-                                Point farPoint = std::get<2>(holePropagationInfos[&hole]) + direction * 2;
++                                Point farPoint = std::get<2>(propagation->second) + direction * 2;
+                                 if (!hole_expanded.empty()) {
+                                     base_area_lower.holes.push_back(std::move(hole_expanded[0]));
+-                                    holePropagationInfos.insert({ &base_area_lower.holes.back(), {std::get<0>(holePropagationInfos[&hole]) - 1, direction, farPoint} });
++                                    holePropagationInfos.emplace(HoleId{layer_nr_lower, lower_group_nr, base_area_lower.holes.size() - 1},
++                                        std::make_tuple(std::get<0>(propagation->second) - 1, direction, farPoint));
+                                     }
+                                 break;
+                                 }
+@@ -2908,8 +2950,6 @@
+     }
+ }
+ 
+-double SupportNode::diameter_angle_scale_factor;
+-
+ void TreeSupport::drop_nodes()
+ {
+     const PrintObjectConfig &config = m_object->config();
+@@ -2926,7 +2966,6 @@
+     const bool support_on_buildplate_only = config.support_on_build_plate_only.value;
+     const bool has_belt_floor = std::abs(m_slicing_params.belt_floor_shear_factor) > EPSILON;
+     const size_t bottom_interface_layers = number_of_support_interface_bottom_layers(config);
+-    SupportNode::diameter_angle_scale_factor = diameter_angle_scale_factor;
+     float        DO_NOT_MOVER_UNDER_MM       = is_slim ? 0 : 5;                     // do not move contact points under 5mm
+ 
+     auto get_max_move_dist = [this, tan_angle, support_extrusion_width](const SupportNode *node, int power = 1) {
+@@ -2940,7 +2979,7 @@
+     };
+ 
+     std::vector<LayerHeightData> &layer_heights = m_ts_data->layer_heights;
+-    if (layer_heights.empty()) return;
++    if (layer_heights.empty() || contact_nodes.empty()) return;
+ 
+     // precalculate avoidance of all possible radii.
+     // This will cause computing more (radius, layer_nr) pairs, but it's worth to do so since we are doning this in parallel.
+@@ -2971,13 +3010,15 @@
+         // parallel pre-compute avoidance
+         tbb::parallel_for(tbb::blocked_range<size_t>(0, contact_nodes.size() - 1), [&](const tbb::blocked_range<size_t> &range) {
+             for (size_t layer_nr = range.begin(); layer_nr < range.end(); layer_nr++) {
+-            for (auto node_radius : all_layer_radius[layer_nr]) {
+-                size_t obj_layer_nr= layer_heights[layer_nr].obj_layer_nr;
+-                m_ts_data->get_avoidance(node_radius, obj_layer_nr);
+-                get_collision(0, obj_layer_nr);
+-                get_collision(node_radius, obj_layer_nr);
+-            }
+-        }
++                for (auto node_radius : all_layer_radius[layer_nr]) {
++                    if (m_object->print()->canceled())
++                        return;
++                    size_t obj_layer_nr = layer_heights[layer_nr].obj_layer_nr;
++                    m_ts_data->get_avoidance(node_radius, obj_layer_nr);
++                    get_collision(0, obj_layer_nr);
++                    get_collision(node_radius, obj_layer_nr);
++                }
++            }
+         });
+ 
+         double duration{ std::chrono::duration_cast<second_>(clock_::now() - t0).count() };
+@@ -3009,30 +3050,26 @@
+         m_object->print()->set_status(60 + int(10 * (1 - float(layer_nr) / contact_nodes.size())), _u8L("Generating support"));// (boost::format(_u8L("Support: propagate branches at layer %d")) % layer_nr).str());
+ 
+         Polygons layer_contours = m_ts_data->get_contours_with_holes(obj_layer_nr);
+-        //std::unordered_map<Line, bool, LineHash>& mst_line_x_layer_contour_cache = m_mst_line_x_layer_contour_caches[layer_nr];
+         tbb::concurrent_unordered_map<Line, bool, LineHash> mst_line_x_layer_contour_cache;
+-        auto is_line_cut_by_contour = [&mst_line_x_layer_contour_cache,&layer_contours](Point a, Point b)
+-        {
+-            auto iter = mst_line_x_layer_contour_cache.find({ a, b });
+-            if (iter != mst_line_x_layer_contour_cache.end()) {
+-                if (iter->second)
+-                    return true;
+-            }
+-            else {
+-                profiler.tic();
+-                Line ln(b, a);
+-                Lines pls_intersect = intersection_ln(ln, layer_contours);
+-                mst_line_x_layer_contour_cache.insert({ {a, b}, !pls_intersect.empty() });
+-                mst_line_x_layer_contour_cache.insert({ ln, !pls_intersect.empty() });
+-                profiler.stage_add(STAGE_intersection_ln);
+-                if (!pls_intersect.empty())
+-                    return true;
+-            }
+-            return false;
++        auto is_line_cut_by_contour = [&](Point a, Point b) {
++            // Ensure lookup and evaluation use the same direction, regardless
++            // of which endpoint's worker computes the intersection first.
++            const Line line = b < a ? Line(b, a) : Line(a, b);
++            const auto it = mst_line_x_layer_contour_cache.find(line);
++            if (it != mst_line_x_layer_contour_cache.end())
++                return it->second;
++            const bool cuts_contour = !intersection_ln(line, layer_contours).empty();
++            return mst_line_x_layer_contour_cache.insert({line, cuts_contour}).first->second;
+         };
+ 
+         //Group together all nodes for each part.
+         const ExPolygons& parts = m_ts_data->m_layer_outlines_below[obj_layer_nr];
++        Points part_keys;
++        part_keys.reserve(parts.size());
++        for (const ExPolygon &part : parts) {
++            const Points &contour = part.contour.points;
++            part_keys.push_back(contour.empty() ? Point{} : *std::min_element(contour.begin(), contour.end()));
++        }
+         std::vector<std::unordered_map<Point, SupportNode*, PointHash>> nodes_per_part(1 + parts.size()); //All nodes that aren't inside a part get grouped together in the 0th part.
+         for (SupportNode* p_node : layer_contact_nodes)
+         {
+@@ -3070,9 +3107,12 @@
+                     break;
+                 }
+ 
+-                Point closest_point = *parts[part_index].contour.closest_point(node.position);
+-                const coordf_t distance2 = vsize2_with_unscale(node.position - closest_point);
+-                if (distance2 < closest_part_distance2)
++                const Point *closest_point = parts[part_index].contour.closest_point(node.position);
++                if (closest_point == nullptr)
++                    continue;
++                const coordf_t distance2 = vsize2_with_unscale(node.position - *closest_point);
++                if (distance2 < closest_part_distance2 ||
++                    (distance2 == closest_part_distance2 && closest_part != size_t(-1) && part_keys[part_index] < part_keys[closest_part]))
+                 {
+                     closest_part_distance2 = distance2;
+                     closest_part = part_index;
+@@ -3082,20 +3122,22 @@
+             nodes_per_part[closest_part + 1][node.position] = p_node; //Index + 1 because the 0th index is the outside part.
+         }
+ 
+-        //Create a MST for every part.
+-        profiler.tic();
+-        //std::vector<MinimumSpanningTree>& spanning_trees = m_spanning_trees[layer_nr];
++        // Create a MST for each part. Prim uses the first point as the root.
++        // Reuse that coordinate order for merge priority and move commits.
++        std::vector<std::vector<Point>> ordered_positions(nodes_per_part.size());
+         std::vector<MinimumSpanningTree> spanning_trees;
+-        for (const std::unordered_map<Point, SupportNode*, PointHash>& group : nodes_per_part)
+-        {
+-            std::vector<Point> points_to_buildplate;
+-            for (const std::pair<const Point, SupportNode*>& entry : group)
+-            {
+-                points_to_buildplate.emplace_back(entry.first); //Just the position of the node.
+-            }
+-            spanning_trees.emplace_back(points_to_buildplate);
+-        }
+-        profiler.stage_add(STAGE_MinimumSpanningTree);
++        spanning_trees.reserve(nodes_per_part.size());
++        for (size_t group_index = 0; group_index < nodes_per_part.size(); ++group_index) {
++            if (m_object->print()->canceled())
++                return;
++            const auto &group = nodes_per_part[group_index];
++            auto &positions = ordered_positions[group_index];
++            positions.reserve(group.size());
++            for (const auto &entry : group)
++                positions.push_back(entry.first);
++            std::sort(positions.begin(), positions.end());
++            spanning_trees.emplace_back(positions);
++        }
+ 
+ #ifdef SUPPORT_TREE_DEBUG_TO_SVG
+         coordf_t branch_radius_temp = 0;
+@@ -3104,24 +3146,26 @@
+ #endif
+         for (size_t group_index = 0; group_index < nodes_per_part.size(); group_index++)
+         {
+-            auto& nodes_this_part = nodes_per_part[group_index];
++            const auto &nodes_this_part = nodes_per_part[group_index];
++            const auto &positions = ordered_positions[group_index];
+             const MinimumSpanningTree& mst = spanning_trees[group_index];
+             //In the first pass, merge all nodes that are close together.
+-            std::vector<std::pair<const Point, SupportNode*>> nodes_vec(nodes_this_part.begin(), nodes_this_part.end());
+             // Sequential: nodes merge into and invalidate each other in place, so parallel execution
+             // makes the merge order (and thus the result) depend on thread scheduling.
+-            std::for_each(nodes_vec.begin(), nodes_vec.end(), [&](const std::pair<const Point, SupportNode*>& entry) {
+-                SupportNode* p_node = entry.second;
++            for (const Point &position : positions) {
++                if (m_object->print()->canceled())
++                    return;
++                SupportNode* p_node = nodes_this_part.at(position);
+                 SupportNode& node = *p_node;
+                 if (!p_node->valid)
+                 {
+-                    return; //Delete this node (don't create a new node for it on the next layer).
++                    continue; // Do not drop a node that has been merged.
+                 }
+                 const std::vector<Point>& neighbours = mst.adjacent_nodes(node.position);
+                 if (node.type == ePolygon) {
+                     // Remove all circle neighbours that are completely inside the polygon and merge them into this node.
+                     for (const Point &neighbour : neighbours) {
+-                        SupportNode *    neighbour_node          = nodes_this_part[neighbour];
++                        SupportNode *    neighbour_node          = nodes_this_part.at(neighbour);
+                         if (neighbour_node->valid == false) continue;
+                         if (neighbour_node->type == ePolygon) continue;
+                         coord_t    neighbour_radius = scale_(neighbour_node->radius);
+@@ -3139,7 +3183,8 @@
+                     }
+                 } else if (neighbours.size() == 1 && vsize2_with_unscale(neighbours[0] - node.position) < get_max_move_dist(p_node, 2) &&
+                            mst.adjacent_nodes(neighbours[0]).size() == 1 &&
+-                           nodes_this_part[neighbours[0]]->type!=ePolygon) // We have just two nodes left, and they're very close, and the only neighbor is not ePolygon
++                           nodes_this_part.at(neighbours[0])->valid &&
++                           nodes_this_part.at(neighbours[0])->type != ePolygon) // We have just two nodes left, and they're very close, and the only neighbor is not ePolygon
+                 {
+                     //Insert a completely new node and let both original nodes fade.
+                     Point next_position = (node.position + neighbours[0]) / 2; //Average position of the two nodes.
+@@ -3152,7 +3197,7 @@
+                         move_out_expolys(avoid_layer, next_position, radius_sample_resolution + EPSILON, max_move_between_samples);
+                     }
+ 
+-                    SupportNode* neighbour = nodes_this_part[neighbours[0]];
++                    SupportNode* neighbour = nodes_this_part.at(neighbours[0]);
+                     SupportNode* node_parent;
+                     if (p_node->parent && neighbour->parent)
+                         node_parent = (node.dist_mm_to_top >= neighbour->dist_mm_to_top) ? p_node : neighbour;
+@@ -3166,7 +3211,6 @@
+                     // (not buildplate) so the node gets floor/interface areas instead of
+                     // base pads.
+                     if (has_belt_floor && belt_node_landed(next_position, std::max(node.radius, neighbour->radius), print_z_next)) {
+-                        std::scoped_lock lock(m_ts_data->m_mutex);
+                         node_parent->to_buildplate = false;
+                         neighbour->valid = false;
+                         p_node->valid = false;
+@@ -3176,7 +3220,6 @@
+                             node_parent->support_roof_layers_below - (node_parent->distance_to_top >= 0 ? 1 : 0),
+                             to_buildplate, node_parent, print_z_next, height_next);
+                         get_max_move_dist(next_node);
+-                        std::scoped_lock lock(m_ts_data->m_mutex);
+                         contact_nodes[layer_nr_next].push_back(next_node);
+                         neighbour->valid = false;
+                         p_node->valid = false;
+@@ -3189,24 +3232,18 @@
+                     {
+                         if (vsize2_with_unscale(neighbour - node.position) < get_max_move_dist(&node,2))
+                         {
+-                            SupportNode* neighbour_node = nodes_this_part[neighbour];
+-                            if (neighbour_node->type == ePolygon) continue;
++                            SupportNode* neighbour_node = nodes_this_part.at(neighbour);
++                            if (!neighbour_node->valid || neighbour_node->type == ePolygon) continue;
+                             // only allow bigger node to merge smaller nodes. See STUDIO-6326
+                             if(node.dist_mm_to_top < neighbour_node->dist_mm_to_top) continue;
+ 
+-                            m_ts_data->m_mutex.lock();
+-                            if (p_node->valid)
+-                            {  // since we are processing all nodes in parallel, p_node may have been deleted by another thread. In this case, we should not delete neighbour_node.
+-                                node.merged_neighbours.push_front(neighbour_node);
+-                                node.merged_neighbours.insert(node.merged_neighbours.end(), neighbour_node->merged_neighbours.begin(), neighbour_node->merged_neighbours.end());
+-                                neighbour_node->valid = false;
+-                            }
+-                            m_ts_data->m_mutex.unlock();
++                            node.merged_neighbours.push_front(neighbour_node);
++                            node.merged_neighbours.insert(node.merged_neighbours.end(), neighbour_node->merged_neighbours.begin(), neighbour_node->merged_neighbours.end());
++                            neighbour_node->valid = false;
+                         }
+                     }
+                 }
+             }
+-            );
+ 
+             //In the second pass, move all middle nodes.
+             // Still parallel: this pass only reads other nodes. Side effects (invalidation, new
+@@ -3229,14 +3266,14 @@
+             struct PassTwoResult {
+                 bool                     invalidate       = false;
+                 bool                     unsupported_leaf = false;
++                bool                     landed_on_belt = false;
+                 std::vector<PendingNode> pending;
+             };
+-            std::vector<PassTwoResult> pass2_results(nodes_vec.size());
++            std::vector<PassTwoResult> pass2_results(positions.size());
+             auto pass2_body = [&](size_t node_idx) {
+-                const std::pair<const Point, SupportNode*>& entry = nodes_vec[node_idx];
+                 PassTwoResult& pass2_out = pass2_results[node_idx];
+ 
+-                SupportNode* p_node = entry.second;
++                SupportNode* p_node = nodes_this_part.at(positions[node_idx]);
+                 const SupportNode& node = *p_node;
+                 if (!p_node->valid)
+                 {
+@@ -3252,7 +3289,7 @@
+                         // Belt floor: a polygon node ends once all of it is in the belt.
+                         // Treat as object-surface termination (not buildplate).
+                         if (has_belt_floor && belt_polygon_landed(overhang, print_z_next)) {
+-                            p_node->to_buildplate = false;
++                            pass2_out.landed_on_belt = true;
+                             continue;
+                         }
+                         PendingNode pending;
+@@ -3273,9 +3310,8 @@
+                 //If the branch falls completely inside a collision area (the entire branch would be removed by the X/Y offset), delete it.
+                 if (group_index > 0 && is_inside_ex(get_collision(0, obj_layer_nr), node.position))
+                 {
+-                    std::scoped_lock lock(m_ts_data->m_mutex);
+                     const coordf_t branch_radius_node = get_radius(p_node);
+-                    Point to_outside = projection_onto(get_collision(0, obj_layer_nr), node.position);
++                    Point to_outside = project_to_support_boundary(get_collision(0, obj_layer_nr), node.position);
+                     double dist2_to_outside = vsize2_with_unscale(node.position - to_outside);
+                     if (dist2_to_outside >= branch_radius_node * branch_radius_node) //Too far inside.
+                     {
+@@ -3310,7 +3346,7 @@
+                     Point sum_direction(0, 0);
+                     for (const Point &neighbour : neighbours) {
+                         // do not move to the neighbor to be deleted
+-                        SupportNode *neighbour_node = nodes_this_part[neighbour];
++                        SupportNode *neighbour_node = nodes_this_part.at(neighbour);
+                         if (!neighbour_node->valid) continue;
+ 
+                         Point direction = neighbour - node.position;
+@@ -3341,16 +3377,10 @@
+                     }
+                 }
+ 
+-#ifdef SUPPORT_TREE_DEBUG_TO_SVG
+-                if (node.position(1) > max_y) {
+-                    max_y              = node.position(1);
+-                    branch_radius_temp = get_radius(p_node);
+-                }
+-#endif
+                 coordf_t next_radius = calc_radius(node.dist_mm_to_top + height_next);
+                 const ExPolygons& avoidance_next = get_avoidance(next_radius, obj_layer_nr_next);
+ 
+-                Point  to_outside         = projection_onto(avoidance_next, node.position);
++                Point  to_outside         = project_to_support_boundary(avoidance_next, node.position);
+                 Point  direction_to_outer = to_outside - node.position;
+                 double dist2_to_outer     = vsize2_with_unscale(direction_to_outer);
+                 // don't move if
+@@ -3407,15 +3437,14 @@
+                 // to the belt plane, so the branch tapers to a tip on the belt.
+                 // Treat as object-surface termination (not buildplate).
+                 if (has_belt_floor && belt_node_landed(next_layer_vertex, node.radius, print_z_next)) {
+-                    p_node->to_buildplate = false;
+-                    return; // from parallel_for_each lambda
++                    pass2_out.landed_on_belt = true;
++                    return;
+                 }
+                 const ExPolygons& next_collision = get_collision(0, obj_layer_nr_next);
+                 const bool to_buildplate = !is_inside_ex(next_collision, next_layer_vertex);
+                 // don't increase radius if next node will collide partially with the object (STUDIO-7883)
+-                to_outside             = projection_onto(next_collision, next_layer_vertex);
+-                direction_to_outer     = to_outside - node.position;
+-                double dist_to_outer   = unscale_(direction_to_outer.cast<double>().norm());
++                const double dist_to_outer = next_collision.empty() ? std::numeric_limits<double>::infinity() :
++                    unscale_((project_to_support_boundary(next_collision, next_layer_vertex) - node.position).cast<double>().norm());
+                 PendingNode pending;
+                 pending.position                  = next_layer_vertex;
+                 pending.distance_to_top           = node.distance_to_top + 1;
+@@ -3427,14 +3456,29 @@
+                 pending.dist_to_outer             = dist_to_outer;
+                 pass2_out.pending.emplace_back(std::move(pending));
+             };
+-            tbb::parallel_for(tbb::blocked_range<size_t>(0, nodes_vec.size()),
+-                [&pass2_body](const tbb::blocked_range<size_t>& node_range) {
+-                    for (size_t node_idx = node_range.begin(); node_idx < node_range.end(); ++ node_idx)
++            tbb::parallel_for(tbb::blocked_range<size_t>(0, positions.size()),
++                [&](const tbb::blocked_range<size_t>& node_range) {
++                    for (size_t node_idx = node_range.begin(); node_idx < node_range.end(); ++node_idx) {
++                        if (m_object->print()->canceled())
++                            return;
+                         pass2_body(node_idx);
++                    }
+                 });
++            if (m_object->print()->canceled())
++                return;
++
+             // Apply the recorded side effects in node order.
+-            for (size_t node_idx = 0; node_idx < nodes_vec.size(); ++ node_idx) {
++            for (size_t node_idx = 0; node_idx < positions.size(); ++node_idx) {
+                 PassTwoResult& pass2_out = pass2_results[node_idx];
++                SupportNode *node = nodes_this_part.at(positions[node_idx]);
++                if (pass2_out.landed_on_belt)
++                    node->to_buildplate = false;
++#ifdef SUPPORT_TREE_DEBUG_TO_SVG
++                if (node->valid && node->type != ePolygon && node->position.y() > max_y) {
++                    max_y = node->position.y();
++                    branch_radius_temp = node->radius;
++                }
++#endif
+                 for (PendingNode& pending : pass2_out.pending) {
+                     SupportNode* next_node = m_ts_data->create_node(pending.position, pending.distance_to_top, obj_layer_nr_next,
+                         pending.support_roof_layers_below, pending.to_buildplate, pending.parent, print_z_next, height_next);
+@@ -3449,9 +3493,9 @@
+                     contact_nodes[layer_nr_next].push_back(next_node);
+                 }
+                 if (pass2_out.unsupported_leaf)
+-                    unsupported_branch_leaves.push_front({ layer_nr, nodes_vec[node_idx].second });
++                    unsupported_branch_leaves.push_front({ layer_nr, node });
+                 if (pass2_out.invalidate)
+-                    nodes_vec[node_idx].second->valid = false;
++                    node->valid = false;
+             }
+         }
+ 
+@@ -3712,6 +3756,12 @@
+ 
+ void TreeSupport::generate_contact_points()
+ {
++    contact_nodes.clear();
++    avg_node_per_layer = 0;
++    nodes_angle = 0;
++    if (m_object->layer_count() < 2)
++        return;
++
+     const PrintObjectConfig &config = m_object->config();
+     const coordf_t point_spread = scale_(config.tree_support_branch_distance.value);
+     const coordf_t max_bridge_length = scale_(config.max_bridge_length.value);
+@@ -3765,10 +3815,7 @@
+     if (m_object->layers().size() <= z_distance_top_layers + 1)
+         return;
+ 
+-    contact_nodes.clear();
+     contact_nodes.resize(m_object->layers().size());
+-
+-    tbb::spin_mutex mtx;
+ 
+     // add vertical enforcer points
+     std::vector<float> zs = zs_from_layers(m_object->layers());
+@@ -3785,25 +3832,18 @@
+         }
+     }
+ 
+-    int      nonempty_layers = 0;
+-    tbb::concurrent_vector<Slic3r::Vec3f> all_nodes;
++    std::vector<std::vector<std::unique_ptr<SupportNode>>> pending_contacts(contact_nodes.size());
++    const auto &types = overhang_types;
+     tbb::parallel_for(tbb::blocked_range<size_t>(1, m_object->layers().size()), [&](const tbb::blocked_range<size_t>& range) {
+         for (size_t layer_nr = range.begin(); layer_nr < range.end(); layer_nr++) {
+             if (m_object->print()->canceled())
+                 break;
+             Layer* layer = m_object->get_layer(layer_nr);
+-            auto& curr_nodes = contact_nodes[layer_nr-1];
++            auto& curr_nodes = pending_contacts[layer_nr - 1];
+ 
+             std::unordered_set<Point, PointHash> already_inserted;
+             auto                                 bottom_z = m_object->get_layer(layer_nr)->bottom_z();
+-            bool                                 added = false; // Did we add a point this way?
+             bool                                 is_sharp_tail = false;
+-
+-            // take the least restrictive avoidance possible
+-            ExPolygons relevant_forbidden = offset_ex(m_ts_data->m_layer_outlines[layer_nr - 1], scale_(MIN_BRANCH_RADIUS));
+-            // prevent rounding errors down the line, points placed directly on the line of the forbidden area may not be added otherwise.
+-            relevant_forbidden = offset_ex(union_ex(relevant_forbidden), scaled<float>(0.005), jtMiter, 1.2);
+-
+ 
+             auto insert_point = [&](Point pt, const ExPolygon& overhang, double radius, bool force_add = false, bool add_interface=true) {
+                 // Belt floor: skip contact points whose bottom_z is at or below
+@@ -3821,18 +3861,20 @@
+                     // print_z=object_layer->bottom_z: it directly contacts the bottom
+                     // height=z_distance_top: it's height is exactly the gap distance
+                     // dist_mm_to_top=0: it directly contacts the bottom
+-                    contact_node = m_ts_data->create_node(pt, -gap_layers, layer_nr-1, roof_layers, to_buildplate, SupportNode::NO_PARENT, bottom_z, z_distance_top, 0,
+-                                                          radius);
++                    auto node = std::make_unique<SupportNode>(pt, -gap_layers, layer_nr - 1, roof_layers,
++                        to_buildplate, SupportNode::NO_PARENT, bottom_z, z_distance_top, 0, radius, 0);
++                    contact_node = node.get();
+                     contact_node->overhang = overhang;
+                     contact_node->is_sharp_tail = is_sharp_tail;
+-                    curr_nodes.emplace_back(contact_node);
+-                    added = true;
+-                };
++                    curr_nodes.emplace_back(std::move(node));
++                }
+                 return contact_node;
+                 };
+ 
+             for (const auto& overhang_part : layer->loverhangs)  {
+-                const auto& overhang_type = this->overhang_types[&overhang_part];
++                if (m_object->print()->canceled())
++                    return;
++                const auto overhang_type = types.at(&overhang_part);
+                 is_sharp_tail = overhang_type == OverhangType::SharpTail;
+                 ExPolygons overhangs_regular;
+                 if (m_support_params.support_style == smsTreeHybrid && overhang_part.area() > m_support_params.thresh_big_overhang && !is_sharp_tail) {
+@@ -3847,7 +3889,6 @@
+                             SupportNode *contact_node    = insert_point(candidate, overhang, radius, true, true);
+                             if (contact_node) {
+                                 contact_node->type           = ePolygon;
+-                                curr_nodes.emplace_back(contact_node);
+                             }
+                         }
+                     }else{
+@@ -3918,38 +3959,54 @@
+                 if (node)
+                     node->skin_direction = pt_and_normal.second;
+             }
+-            if (!curr_nodes.empty()) nonempty_layers++;
+-            for (auto node : curr_nodes) { all_nodes.emplace_back(node->position(0), node->position(1), scale_(node->print_z)); }
+-#ifdef SUPPORT_TREE_DEBUG_TO_SVG
+-            if (!curr_nodes.empty())
+-            draw_contours_and_nodes_to_svg(debug_out_path("init_contact_points_%.2f.svg", bottom_z), layer->loverhangs,layer->lslices_extrudable, m_ts_data->m_layer_outlines_below[layer_nr],
+-                contact_nodes[layer_nr], contact_nodes[layer_nr - 1], { "overhang","lslices","outlines_below"});
+-#endif
+-        }}
+-    ); // end tbb::parallel_for
+-
+-
+-
+-    int nNodes = all_nodes.size();
+-    avg_node_per_layer = nodes_angle = 0;
+-    if (nNodes > 0) {
+-        avg_node_per_layer = nNodes / nonempty_layers;
+-        // get orientation of nodes by line fitting
+-        // line: y=kx+b, where
+-        //       k=tan(nodes_angle)=(n\sum{xy}-\sum{x}\sum{y})/(n\sum{x^2}-\sum{x}^2)
+-        float mx = 0, my = 0, mxy = 0, mx2 = 0;
+-        for (auto &pt : all_nodes) {
+-            float x = unscale_(pt(0));
+-            float y = unscale_(pt(1));
++        }
++    });
++
++    if (m_object->print()->canceled())
++        return;
++
++    // Publish ownership and calculate the count and fit in layer and insertion
++    // order, independent of when each TBB task finishes.
++    size_t nonempty_layers = 0;
++    size_t node_count = 0;
++    double mx = 0, my = 0, mxy = 0, mx2 = 0;
++    for (size_t layer_nr = 0; layer_nr < pending_contacts.size(); ++layer_nr) {
++        auto &pending = pending_contacts[layer_nr];
++        if (pending.empty())
++            continue;
++        ++nonempty_layers;
++        node_count += pending.size();
++
++        auto &nodes = contact_nodes[layer_nr];
++        nodes.reserve(pending.size());
++        for (auto &node : pending) {
++            const double x = unscale_(node->position.x() - center.x());
++            const double y = unscale_(node->position.y() - center.y());
+             mx += x;
+             my += y;
+             mxy += x * y;
+             mx2 += x * x;
+-        }
+-        nodes_angle = atan2(nNodes * mxy - mx * my, nNodes * mx2 - SQ(mx));
+-
++            nodes.push_back(node.get());
++            m_ts_data->contact_nodes.emplace_back(std::move(node));
++        }
++    }
++
++    if (nonempty_layers != 0) {
++        avg_node_per_layer = node_count / nonempty_layers;
++        nodes_angle = std::atan2(node_count * mxy - mx * my, node_count * mx2 - mx * mx);
+         BOOST_LOG_TRIVIAL(info) << "avg_node_per_layer=" << avg_node_per_layer << ", nodes_angle=" << nodes_angle;
+     }
++
++#ifdef SUPPORT_TREE_DEBUG_TO_SVG
++    for (size_t layer_nr = 1; layer_nr < contact_nodes.size(); ++layer_nr) {
++        if (contact_nodes[layer_nr - 1].empty())
++            continue;
++        const Layer *layer = m_object->get_layer(layer_nr);
++        draw_contours_and_nodes_to_svg(debug_out_path("init_contact_points_%.2f.svg", layer->bottom_z()),
++            layer->loverhangs, layer->lslices_extrudable, m_ts_data->m_layer_outlines_below[layer_nr],
++            contact_nodes[layer_nr - 1], contact_nodes[layer_nr], {"overhang", "lslices", "outlines_below"});
++    }
++#endif
+ }
+ 
+ void TreeSupport::insert_dropped_node(std::vector<SupportNode*>& nodes_layer, SupportNode* p_node)
+@@ -3967,7 +4024,10 @@
+ }
+ 
+ TreeSupportData::TreeSupportData(const PrintObject &object, coordf_t xy_distance, coordf_t radius_sample_resolution)
+-    : m_xy_distance(xy_distance), m_radius_sample_resolution(radius_sample_resolution)
++    : m_diameter_angle_scale_factor(std::clamp<double>(
++        object.config().tree_support_branch_diameter_angle * M_PI / 180., 0., 0.5 * M_PI - EPSILON))
++    , m_xy_distance(xy_distance)
++    , m_radius_sample_resolution(radius_sample_resolution)
+ {
+     branch_scale_factor = tan(object.config().tree_support_branch_angle.value * M_PI / 180.);
+     clear_nodes();
+@@ -3999,25 +4059,18 @@
+ 
+ const ExPolygons& TreeSupportData::get_collision(coordf_t radius, size_t layer_nr) const
+ {
+-    profiler.tic();
+     radius = ceil_radius(radius);
+     RadiusLayerPair key{radius, layer_nr};
+     const auto it = m_collision_cache.find(key);
+-    const ExPolygons& collision = it != m_collision_cache.end() ? it->second : calculate_collision(key);
+-    profiler.stage_add(STAGE_get_collision);
+-    return collision;
++    return it != m_collision_cache.end() ? it->second : calculate_collision(key);
+ }
+ 
+ const ExPolygons& TreeSupportData::get_avoidance(coordf_t radius, size_t layer_nr, int recursions) const
+ {
+-    profiler.tic();
+     radius = ceil_radius(radius);
+     RadiusLayerPair key{radius, layer_nr, recursions };
+     const auto it = m_avoidance_cache.find(key);
+-    const ExPolygons& avoidance = it != m_avoidance_cache.end() ? it->second : calculate_avoidance(key);
+-
+-    profiler.stage_add(STAGE_GET_AVOIDANCE);
+-    return avoidance;
++    return it != m_avoidance_cache.end() ? it->second : calculate_avoidance(key);
+ }
+ 
+ Polygons TreeSupportData::get_contours(size_t layer_nr) const
+@@ -4043,11 +4096,11 @@
+ SupportNode* TreeSupportData::create_node(const Point position, const int distance_to_top, const int obj_layer_nr, const int support_roof_layers_below, const bool to_buildplate, SupportNode* parent, coordf_t print_z_, coordf_t height_, coordf_t dist_mm_to_top_, coordf_t radius_)
+ {
+     // this function may be called from multiple threads, need to lock
+-    m_mutex.lock();
+-    std::unique_ptr<SupportNode> node = std::make_unique<SupportNode>(position, distance_to_top, obj_layer_nr, support_roof_layers_below, to_buildplate, parent, print_z_, height_, dist_mm_to_top_, radius_);
++    tbb::spin_mutex::scoped_lock lock(m_mutex);
++    auto node = std::make_unique<SupportNode>(position, distance_to_top, obj_layer_nr, support_roof_layers_below,
++        to_buildplate, parent, print_z_, height_, dist_mm_to_top_, radius_, m_diameter_angle_scale_factor);
+     SupportNode* raw_ptr = node.get();
+     contact_nodes.emplace_back(std::move(node));
+-    m_mutex.unlock();
+     if (parent)
+         raw_ptr->movement = position - parent->position;
+     return raw_ptr;
+diff --git a/src/libslic3r/Support/TreeSupport.hpp b/src/libslic3r/Support/TreeSupport.hpp
+--- a/src/libslic3r/Support/TreeSupport.hpp
++++ b/src/libslic3r/Support/TreeSupport.hpp
+@@ -77,7 +77,7 @@
+ 
+     // when dist_mm_to_top_==0, new node's dist_mm_to_top=parent->dist_mm_to_top + parent->height;
+     SupportNode(const Point position, const int distance_to_top, const int obj_layer_nr, const int support_roof_layers_below, const bool to_buildplate, SupportNode* parent,
+-        coordf_t     print_z_, coordf_t height_, coordf_t dist_mm_to_top_ = 0, coordf_t radius_ = 0)
++        coordf_t     print_z_, coordf_t height_, coordf_t dist_mm_to_top_, coordf_t radius_, double diameter_angle_scale_factor)
+         : distance_to_top(distance_to_top)
+         , position(position)
+         , obj_layer_nr(obj_layer_nr)
+@@ -122,9 +122,6 @@
+     int distance_to_top;
+     coordf_t dist_mm_to_top = 0;  // dist to bottom contact in mm
+ 
+-    // all nodes will have same diameter_angle_scale_factor because it's defined by user
+-    static double diameter_angle_scale_factor;
+-
+     /*!
+      * \brief The position of this node on the layer.
+      */
+@@ -308,6 +305,7 @@
+     const ExPolygons& calculate_avoidance(const RadiusLayerPair& key) const;
+ 
+     tbb::spin_mutex  m_mutex;
++    const double     m_diameter_angle_scale_factor = 0;
+ 
+ public:
+     bool is_slim = false;

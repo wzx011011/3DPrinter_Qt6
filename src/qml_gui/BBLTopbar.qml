@@ -256,6 +256,8 @@ Item {
                     title: qsTr("导入")
                     MenuItem { enabled: Backend.canImport; text: qsTr("导入 3MF"); onTriggered: root.importModelRequested(qsTr("3MF 文件 (*.3mf)")) }
                     MenuItem { enabled: Backend.canImport; text: qsTr("导入 STL"); onTriggered: root.importModelRequested(qsTr("STL 文件 (*.stl)")) }
+                    MenuItem { enabled: Backend.canImport; text: qsTr("多视角重建"); onTriggered: Backend.multiView.open() }
+                    MenuItem { enabled: Backend.canImport; text: "GLB"; onTriggered: root.importModelRequested(qsTr("GLB (*.glb)")) }
                     MenuItem { enabled: Backend.canImport; text: qsTr("导入 OBJ"); onTriggered: root.importModelRequested(qsTr("OBJ 文件 (*.obj)")) }
                     MenuItem { enabled: Backend.canImport; text: qsTr("导入 STEP"); onTriggered: root.importModelRequested(qsTr("STEP 文件 (*.step *.stp)")) }
                     MenuItem { enabled: Backend.canImport; text: qsTr("导入 AMF"); onTriggered: root.importModelRequested(qsTr("AMF 文件 (*.amf)")) }
@@ -723,12 +725,13 @@ Item {
                         Repeater {
                             model: root.calibEntries
                             delegate: Column {
+                                id: menuColumn
                                 required property var modelData
                                 width: parent ? parent.width : 0
                                 spacing: 2
 
                                 Rectangle {
-                                    visible: modelData.separatorBefore
+                                    visible: menuColumn.modelData.separatorBefore
                                     width: parent.width - 2 * Theme.spacingSM
                                     height: 1
                                     anchors.horizontalCenter: parent.horizontalCenter
@@ -736,8 +739,8 @@ Item {
                                 }
 
                                 CalibMenuRow {
-                                    label: modelData.label
-                                    calibId: modelData.calibId
+                                    label: menuColumn.modelData.label
+                                    calibId: menuColumn.modelData.calibId
                                 }
                             }
                         }
@@ -807,7 +810,7 @@ Item {
             // Bell icon (notification center)
             Item {
                 Layout.alignment: Qt.AlignVCenter
-                width: 30; height: 30
+                Layout.preferredWidth: 30; Layout.preferredHeight: 30
 
                 CxIconButton {
                     id: bellButton
@@ -1359,7 +1362,7 @@ Item {
         MenuSeparator {}
         CxMenuItem {
             text: qsTr("导出项目 (.3mf)...")
-            enabled: Backend.canExport
+            enabled: Backend.canSave && !!Backend.editorViewModel && Backend.editorViewModel.modelCount > 0
             onTriggered: root.exportProjectRequested()
         }
         CxMenuItem {
@@ -1440,6 +1443,16 @@ Item {
                 enabled: Backend.canImport
                 text: qsTr("导入 STL")
                 onTriggered: root.importModelRequested(qsTr("STL 文件 (*.stl)"))
+            }
+            CxMenuItem {
+                enabled: Backend.canImport
+                text: qsTr("多视角重建")
+                onTriggered: Backend.multiView.open()
+            }
+            CxMenuItem {
+                enabled: Backend.canImport
+                text: "GLB"
+                onTriggered: root.importModelRequested(qsTr("GLB (*.glb)"))
             }
             CxMenuItem {
                 enabled: Backend.canImport

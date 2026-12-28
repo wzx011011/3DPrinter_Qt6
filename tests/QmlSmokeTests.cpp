@@ -199,18 +199,6 @@ void QmlSmokeTests::initTestCase()
                            QStringLiteral("/crash_dumps"));
 #endif
 
-  // Mirror the runtime type registrations main_qml.cpp performs into the OWzx
-  // QML module (S8: the former OWzxGL / OWzx.Models URIs are retired).
-  // GLViewport is registered as RhiViewport unconditionally instead of
-  // replaying selectRhiBackendFromEnvironment(): this suite never renders a
-  // frame, so the render-path difference between RhiViewport/SoftwareViewport
-  // is not under test, and the unconditional registration keeps the suite
-  // independent of GPU probe availability. The app's selector remains the
-  // authority in main_qml.cpp.
-  qmlRegisterType<RhiViewport>("OWzx", 1, 0, "GLViewport");
-  qmlRegisterType<ConfigOptionFilterProxy>("OWzx", 1, 0,
-                                           "ConfigOptionFilterProxy");
-
   // Same bundled-font setup as main_qml.cpp:463-476 so QML text items resolve
   // the same family (missing fonts there silently fall back to YaHei).
   QFontDatabase::addApplicationFont(

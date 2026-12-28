@@ -186,9 +186,9 @@ public:
       return false;
     QObject::connect(&server_, &QTcpServer::newConnection, this, [this]() {
       QTcpSocket *socket = server_.nextPendingConnection();
-      QObject::connect(socket, &QTcpSocket::readyRead, this, [this, socket]() {
-        buffer_ += socket->readAll();
-        if (!buffer_.contains("\r\n\r\n"))
+      QObject::connect(socket, &QTcpSocket::readyRead, socket, [this, socket, buffer = QByteArray{}]() mutable {
+        buffer += socket->readAll();
+        if (!buffer.contains("\r\n\r\n"))
           return;
         ++hits;
         const QByteArray head = "HTTP/1.1 " + QByteArray::number(status)
@@ -206,7 +206,7 @@ public:
           socket->write(payload);
           socket->disconnectFromHost();
         }
-        buffer_.clear();
+        buffer.clear();
       });
       QObject::connect(socket, &QTcpSocket::disconnected, socket, &QTcpSocket::deleteLater);
     });
@@ -220,7 +220,6 @@ public:
 
 private:
   QTcpServer server_;
-  QByteArray buffer_;
 };
 
 }  // namespace

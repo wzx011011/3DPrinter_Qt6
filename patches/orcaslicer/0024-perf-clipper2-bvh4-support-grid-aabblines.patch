@@ -681,7 +681,7 @@ index f3f95a73..2e9b7356 100644
            double t, u, v;
            if (AABBTreeIndirect::detail::intersect_triangle(
                    orig, dir, tri.v0.cast<double>(), tri.v1.cast<double>(), tri.v2.cast<double>(), t, u, v, eps) &&
-@@ -379,47 +583,125 @@ public:
+@@ -379,47 +583,128 @@ public:
              const float ft = float(t);
              if (double(ft) < min_t) {
                min_t = double(ft);
@@ -717,7 +717,8 @@ index f3f95a73..2e9b7356 100644
 +      uint32_t count; // 0 => inner Bvh4Node, >0 => leaf packet count
 +      float    t_enter;
 +    };
-+    StackItem stack[128];
++    constexpr int kBvh4StackCap = 192;
++    StackItem stack[kBvh4StackCap];
 +    int sp = 0;
 +
 +    uint32_t cur_node = 0;
@@ -808,8 +809,10 @@ index f3f95a73..2e9b7356 100644
          }
        }
 +      // Push farthest first so nearest is popped first; if nearest is an inner node, descend directly.
-+      for (int a = nh - 1; a >= 0; --a)
-+        stack[sp++] = hits[a];
++      for (int a = nh - 1; a >= 0; --a) {
++        if (sp < kBvh4StackCap)
++          stack[sp++] = hits[a];
++      }
  
 -      bool popped = false;
 +      bool have_next = false;
@@ -833,7 +836,7 @@ index f3f95a73..2e9b7356 100644
          break;
      }
      return found;
-@@ -482,8 +764,10 @@ public:
+@@ -482,8 +767,10 @@ public:
    }
  
  private:
@@ -846,7 +849,7 @@ index f3f95a73..2e9b7356 100644
  };
  
  std::vector<float> raycast_visibility(const FastSeamBVH &bvh,
-@@ -668,12 +952,196 @@ struct PaintedContour {
+@@ -668,12 +955,196 @@ struct PaintedContour {
    }
  };
  
@@ -1043,7 +1046,7 @@ index f3f95a73..2e9b7356 100644
    float mesh_samples_radius;
  
    indexed_triangle_set enforcers;
-@@ -715,25 +1183,7 @@ struct GlobalModelInfo {
+@@ -715,25 +1186,7 @@ struct GlobalModelInfo {
    }
  
    float calculate_point_visibility(const Vec3f &position) const {
@@ -1070,7 +1073,7 @@ index f3f95a73..2e9b7356 100644
    }
  
  #ifdef DEBUG_FILES
-@@ -1352,8 +1802,6 @@ void compute_global_occlusion(GlobalModelInfo &result, const PrintObject *po,
+@@ -1352,8 +1805,6 @@ void compute_global_occlusion(GlobalModelInfo &result, const PrintObject *po,
    result.mesh_samples = sample_its_uniform_parallel(SeamPlacer::raycasting_visibility_samples_count,
                                                      triangle_set);
    result.mesh_samples_coordinate_functor = CoordinateFunctor(&result.mesh_samples.positions);
@@ -1079,7 +1082,7 @@ index f3f95a73..2e9b7356 100644
  
    // The following code determines search area for random visibility samples on the mesh when calculating visibility of each perimeter point
    // number of random samples in the given radius (area) is approximately poisson distribution
-@@ -1386,6 +1834,7 @@ void compute_global_occlusion(GlobalModelInfo &result, const PrintObject *po,
+@@ -1386,6 +1837,7 @@ void compute_global_occlusion(GlobalModelInfo &result, const PrintObject *po,
        << "SeamPlacer: build AABB tree: end";
    result.mesh_samples_visibility = raycast_visibility(raycasting_bvh, triangle_set, result.mesh_samples,
                                                        negative_volumes_start_index, seam_position);

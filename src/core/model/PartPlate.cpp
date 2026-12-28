@@ -17,6 +17,22 @@ namespace {
 constexpr double kBedEpsilon = 3.0 * 1e-4;
 }  // namespace
 
+PlateSpiralMode PartPlate::spiralModeFromConfig(const Slic3r::DynamicPrintConfig &config)
+{
+  const auto *option = config.option<Slic3r::ConfigOptionBool>("spiral_mode");
+  if (!option)
+    return PlateSpiralMode::Default;
+  return option->value ? PlateSpiralMode::On : PlateSpiralMode::Off;
+}
+
+void PartPlate::setSpiralMode(int mode)
+{
+  if (mode == int(PlateSpiralMode::Default))
+    m_config.erase("spiral_mode");
+  else if (mode == int(PlateSpiralMode::On) || mode == int(PlateSpiralMode::Off))
+    m_config.option<Slic3r::ConfigOptionBool>("spiral_mode", true)->value = mode == int(PlateSpiralMode::On);
+}
+
 bool PartPlate::hasObject(int objIdx) const {
   // An object is on this plate if ANY of its instances is in the membership set.
   // The set is keyed by (objectIndex, instanceIndex) pairs.

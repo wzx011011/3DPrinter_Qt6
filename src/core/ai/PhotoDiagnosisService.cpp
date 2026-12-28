@@ -194,6 +194,7 @@ QVariantList normalizeParameterChanges(const QJsonValue &value)
 PhotoDiagnosisService::PhotoDiagnosisService(QObject *parent)
     : QObject(parent), m_nam(new QNetworkAccessManager(this))
 {
+  m_nam->setRedirectPolicy(QNetworkRequest::SameOriginRedirectPolicy);
 }
 
 PhotoDiagnosisService::~PhotoDiagnosisService()
@@ -316,6 +317,17 @@ QVariantMap PhotoDiagnosisService::preparePhoto(const QString &localFilePath)
 
   QImageReader reader(localFilePath);
   reader.setAutoTransform(true);
+  // Check header dimensions before decoding to prevent decompression bombs.
+  const QSize declaredSize = reader.size();
+  if (declaredSize.isValid()
+      && (declaredSize.width() > kMaxSourceEdgePx
+          || declaredSize.height() > kMaxSourceEdgePx)) {
+    out.insert(QStringLiteral("error"),
+               tr("图片尺寸过大（%1×%2 像素），请缩小后重试。")
+                   .arg(declaredSize.width())
+                   .arg(declaredSize.height()));
+    return out;
+  }
   const QImage source = reader.read();
   if (source.isNull()) {
     out.insert(QStringLiteral("error"),
@@ -401,7 +413,7 @@ QByteArray PhotoDiagnosisService::buildRequestPayload(const QString &note) const
                 + capped(note, kCapNote);
 
   QJsonArray userContent;
-  {
+  if (resolvedProtocol() == AiApiProtocol::Anthropic) {
     QJsonObject src;
     src.insert(QStringLiteral("type"), QStringLiteral("base64"));
     src.insert(QStringLiteral("media_type"), QStringLiteral("image/jpeg"));
@@ -409,6 +421,14 @@ QByteArray PhotoDiagnosisService::buildRequestPayload(const QString &note) const
     QJsonObject image;
     image.insert(QStringLiteral("type"), QStringLiteral("image"));
     image.insert(QStringLiteral("source"), src);
+    userContent.append(image);
+  } else {
+    QJsonObject imageUrl;
+    imageUrl.insert(QStringLiteral("url"),
+                    QStringLiteral("data:image/jpeg;base64,") + m_pendingBase64);
+    QJsonObject image;
+    image.insert(QStringLiteral("type"), QStringLiteral("image_url"));
+    image.insert(QStringLiteral("image_url"), imageUrl);
     userContent.append(image);
   }
   {

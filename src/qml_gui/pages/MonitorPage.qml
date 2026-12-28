@@ -71,7 +71,7 @@ Item {
             if (!/^\[[^\[\]]*\](?::\d{1,5})?$/.test(authority))
                 return ""
         } else {
-            var colon = authority.lastIndexOf(":")
+            let colon = authority.lastIndexOf(":")
             if (colon !== -1
                     && !/^\d{1,5}$/.test(authority.substring(colon + 1)))
                 return ""
@@ -115,7 +115,7 @@ Item {
         var vm = root.monitorVm
         var n = vm ? vm.filteredDeviceCount : 0
         var arr = new Array(n)
-        for (var i = 0; i < n; i++)
+        for (let i = 0; i < n; i++)
             arr[i] = { row: i, data: vm.deviceAt(i) }
         var col = root.deviceSortColumn
         var asc = root.deviceSortAscending
@@ -149,7 +149,7 @@ Item {
             spacing: Theme.spacingSM
 
             Item {
-                width: 20; height: 20
+                Layout.preferredWidth: 20; Layout.preferredHeight: 20
                 Layout.alignment: Qt.AlignVCenter
                 TapHandler { onTapped: root.groupExpanded = !root.groupExpanded }
                 // The sidebutton_dropdown.svg chevron is stroked white for the
@@ -191,7 +191,7 @@ Item {
             Item { Layout.fillWidth: true }
 
             Item {
-                width: 20; height: 20
+                Layout.preferredWidth: 20; Layout.preferredHeight: 20
                 Layout.alignment: Qt.AlignVCenter
                 opacity: 0.45
                 Image {
@@ -791,8 +791,8 @@ Item {
 
                                         // Online status indicator dot
                                         Rectangle {
-                                            width: 8; height: 8; radius: Theme.radiusSM
-                                            color: devData.online ? Theme.statusSuccess : Theme.textDisabled
+                                            Layout.preferredWidth: 8; Layout.preferredHeight: 8; radius: Theme.radiusSM
+                                            color: deviceDelegate.devData.online ? Theme.statusSuccess : Theme.textDisabled
                                             Layout.alignment: root.deviceGridView ? Qt.AlignTop : Qt.AlignVCenter
                                             Layout.topMargin: root.deviceGridView ? 12 : 0
                                         }
@@ -804,7 +804,7 @@ Item {
 
                                             // Device name (bold)
                                             Text {
-                                                text: devData.name || ""
+                                                text: deviceDelegate.devData.name || ""
                                                 color: Theme.textPrimary
                                                 font.pixelSize: Theme.fontSizeLG
                                                 font.bold: true
@@ -814,7 +814,7 @@ Item {
 
                                             // Model type
                                             Text {
-                                                text: devData.model || ""
+                                                text: deviceDelegate.devData.model || ""
                                                 color: Theme.textTertiary
                                                 font.pixelSize: Theme.fontSizeSM
                                                 elide: Text.ElideRight
@@ -834,31 +834,31 @@ Item {
                                                     height: 18
                                                     radius: Theme.radiusLG
                                                     color: {
-                                                        if (devData.status === "printing") return Theme.bgCard
+                                                        if (deviceDelegate.devData.status === "printing") return Theme.bgCard
                                                         // chromePressed is pinned to the dark top chrome: a
                                                         // dark pill with blue text on the light page.
-                                                        if (devData.status === "idle")     return Theme.bgElevated
-                                                        if (devData.status === "offline")  return Theme.bgFloating
-                                                        if (devData.status === "connecting") return Theme.bgWarningSubtle
+                                                        if (deviceDelegate.devData.status === "idle")     return Theme.bgElevated
+                                                        if (deviceDelegate.devData.status === "offline")  return Theme.bgFloating
+                                                        if (deviceDelegate.devData.status === "connecting") return Theme.bgWarningSubtle
                                                         return Theme.bgElevated
                                                     }
-                                                    visible: devData.status !== undefined
+                                                    visible: deviceDelegate.devData.status !== undefined
 
                                                     Text {
                                                         id: statusText
                                                         anchors.centerIn: parent
                                                         text: {
-                                                            if (devData.status === "printing")   return qsTr("打印中")
-                                                            if (devData.status === "idle")       return qsTr("空闲")
-                                                            if (devData.status === "offline")    return qsTr("离线")
-                                                            if (devData.status === "connecting") return qsTr("连接中")
-                                                            return devData.status || ""
+                                                            if (deviceDelegate.devData.status === "printing")   return qsTr("打印中")
+                                                            if (deviceDelegate.devData.status === "idle")       return qsTr("空闲")
+                                                            if (deviceDelegate.devData.status === "offline")    return qsTr("离线")
+                                                            if (deviceDelegate.devData.status === "connecting") return qsTr("连接中")
+                                                            return deviceDelegate.devData.status || ""
                                                         }
                                                         color: {
-                                                            if (devData.status === "printing")   return Theme.statusSuccess
-                                                            if (devData.status === "idle")       return Theme.statusInfo
-                                                            if (devData.status === "offline")    return Theme.textDisabled
-                                                            if (devData.status === "connecting") return Theme.statusWarning
+                                                            if (deviceDelegate.devData.status === "printing")   return Theme.statusSuccess
+                                                            if (deviceDelegate.devData.status === "idle")       return Theme.statusInfo
+                                                            if (deviceDelegate.devData.status === "offline")    return Theme.textDisabled
+                                                            if (deviceDelegate.devData.status === "connecting") return Theme.statusWarning
                                                             return Theme.textSecondary
                                                         }
                                                         font.pixelSize: Theme.fontSizeXS
@@ -868,7 +868,7 @@ Item {
                                                 // Signal strength indicator
                                                 RowLayout {
                                                     spacing: Theme.spacingXXS
-                                                    visible: devData.online
+                                                    visible: deviceDelegate.devData.online
                                                     Repeater {
                                                         model: 4
                                                         Rectangle {
@@ -877,7 +877,7 @@ Item {
                                                             Layout.preferredHeight: 4 + index * 2
                                                             Layout.alignment: Qt.AlignBottom
                                                             radius: Theme.radiusXS
-                                                            color: index < (devData.signalStrength || 0)
+                                                            color: index < (deviceDelegate.devData.signalStrength || 0)
                                                                    ? Theme.statusSuccess
                                                                    : Theme.borderSubtle
                                                         }
@@ -891,24 +891,24 @@ Item {
                                         Text {
                                             visible: !root.deviceGridView
                                             text: {
-                                                if (devData.status === "printing")   return qsTr("打印中")
-                                                if (devData.status === "idle")       return qsTr("空闲")
-                                                if (devData.status === "offline")    return qsTr("离线")
-                                                if (devData.status === "connecting") return qsTr("连接中")
-                                                return devData.status || ""
+                                                if (deviceDelegate.devData.status === "printing")   return qsTr("打印中")
+                                                if (deviceDelegate.devData.status === "idle")       return qsTr("空闲")
+                                                if (deviceDelegate.devData.status === "offline")    return qsTr("离线")
+                                                if (deviceDelegate.devData.status === "connecting") return qsTr("连接中")
+                                                return deviceDelegate.devData.status || ""
                                             }
-                                            color: devData.online ? Theme.textSecondary : Theme.textDisabled
+                                            color: deviceDelegate.devData.online ? Theme.textSecondary : Theme.textDisabled
                                             font.pixelSize: Theme.fontSizeSM
                                         }
 
                                         // Progress indicator (for printing devices)
                                         Column {
-                                            visible: root.deviceGridView && devData.status === "printing"
+                                            visible: root.deviceGridView && deviceDelegate.devData.status === "printing"
                                             Layout.alignment: Qt.AlignVCenter
                                             spacing: Theme.spacingXXS
 
                                             Text {
-                                                text: devData.progress + "%"
+                                                text: deviceDelegate.devData.progress + "%"
                                                 color: Theme.accent
                                                 font.pixelSize: Theme.fontSizeMD
                                                 font.bold: true
@@ -922,7 +922,7 @@ Item {
                                                 color: Theme.borderSubtle
 
                                                 Rectangle {
-                                                    width: parent.width * (devData.progress / 100)
+                                                    width: parent.width * (deviceDelegate.devData.progress / 100)
                                                     height: parent.height
                                                     radius: 1.5
                                                     color: Theme.accent
@@ -985,7 +985,7 @@ Item {
 
                         // Network status dot
                         Rectangle {
-                            width: 6; height: 6; radius: Theme.radiusSM
+                            Layout.preferredWidth: 6; Layout.preferredHeight: 6; radius: Theme.radiusSM
                             color: root.monitorVm.networkOnline ? Theme.statusSuccess : Theme.statusError
                         }
 
@@ -1264,7 +1264,7 @@ Item {
                         // replaced with the shared vector printer icon so it
                         // matches the rest of the icon set and both themes.
                         Rectangle {
-                            width: 36; height: 36; radius: Theme.radiusLG
+                            Layout.preferredWidth: 36; Layout.preferredHeight: 36; radius: Theme.radiusLG
                             color: Theme.bgElevated
                             border.width: 1; border.color: Theme.borderSubtle
                             Image {
@@ -1344,7 +1344,7 @@ Item {
 
                         // Online/Offline badge
                         Rectangle {
-                            width: onlineText.implicitWidth + 16; height: 22; radius: Theme.radiusXL
+                            Layout.preferredWidth: onlineText.implicitWidth + 16; Layout.preferredHeight: 22; radius: Theme.radiusXL
                             color: root.monitorVm.selectedDeviceOnline ? Theme.bgCard : Theme.bgFloating
                             border.width: 1
                             border.color: root.monitorVm.selectedDeviceOnline
@@ -1441,7 +1441,7 @@ Item {
                                 Rectangle {
                                     width: parent.width; height: 2
                                     anchors.bottom: parent.bottom
-                                    color: tabBar.currentIndex === index ? Theme.accent : "transparent"
+                                    color: tabBar.currentIndex === detailTabCell.index ? Theme.accent : "transparent"
                                 }
 
                                 Text {
@@ -1449,11 +1449,11 @@ Item {
                                     anchors.centerIn: parent
                                     // monitor-11: unread marker moved out of the
                                     // label into the monitor_hms_new badge.
-                                    text: modelData
-                                    color: tabBar.currentIndex === index
+                                    text: detailTabCell.modelData
+                                    color: tabBar.currentIndex === detailTabCell.index
                                            ? Theme.textPrimary : Theme.textTertiary
                                     font.pixelSize: Theme.fontSizeMD
-                                    font.bold: tabBar.currentIndex === index
+                                    font.bold: tabBar.currentIndex === detailTabCell.index
                                 }
 
                                 // monitor-11: "monitor_hms_new" badge bitmap
@@ -1461,7 +1461,7 @@ Item {
                                 // 7px, TabButton.cpp:46; visibility follows
                                 // Monitor.cpp:394-411 update_hms_tag).
                                 Image {
-                                    visible: index === 4 && root.monitorVm.selectedUnreadHmsCount > 0
+                                    visible: detailTabCell.index === 4 && root.monitorVm.selectedUnreadHmsCount > 0
                                     anchors.left: tabText.right
                                     anchors.leftMargin: 2
                                     anchors.top: tabText.top
@@ -1472,7 +1472,7 @@ Item {
                                 }
 
                                 TapHandler {
-                                    onTapped: tabBar.currentIndex = index
+                                    onTapped: tabBar.currentIndex = detailTabCell.index
                                 }
                             }
                         }
@@ -1847,6 +1847,7 @@ Item {
                             // three stacked rows: status+actions / error
                             // banner / Moonraker control strip.
                             Rectangle {
+                                id: timePanel
                                 Layout.fillWidth: true
                                 implicitHeight: printControlCol.implicitHeight + 24
                                 radius: Theme.radiusXL
@@ -1884,7 +1885,7 @@ Item {
 
                                         Text {
                                             text: root.monitorVm.selectedPrintTimeLeft > 0
-                                                  ? qsTr("剩余 %1").arg(formatTimeLeft(root.monitorVm.selectedPrintTimeLeft))
+                                                  ? qsTr("剩余 %1").arg(timePanel.formatTimeLeft(root.monitorVm.selectedPrintTimeLeft))
                                                   : ""
                                             color: Theme.textSecondary
                                             font.pixelSize: Theme.fontSizeSM
@@ -2268,7 +2269,7 @@ Item {
                                                         width: 36
                                                         height: 20
                                                         radius: Theme.radiusSM
-                                                        color: slotData.color || Theme.borderSubtle
+                                                        color: amsSlotRect.slotData.color || Theme.borderSubtle
                                                         border.width: 1
                                                         border.color: Theme.borderSubtle
                                                         anchors.horizontalCenter: parent.horizontalCenter
@@ -2276,7 +2277,7 @@ Item {
                                                         // Empty indicator
                                                         Text {
                                                             anchors.centerIn: parent
-                                                            text: slotData.filamentType === "" ? qsTr("空") : ""
+                                                            text: amsSlotRect.slotData.filamentType === "" ? qsTr("空") : ""
                                                             color: Theme.textDisabled
                                                             font.pixelSize: Theme.fontSizeXS
                                                         }
@@ -2284,16 +2285,16 @@ Item {
 
                                                     // Filament type
                                                     Text {
-                                                        text: slotData.filamentType || "--"
-                                                        color: slotData.active ? Theme.accent : Theme.textSecondary
+                                                        text: amsSlotRect.slotData.filamentType || "--"
+                                                        color: amsSlotRect.slotData.active ? Theme.accent : Theme.textSecondary
                                                         font.pixelSize: Theme.fontSizeXS
-                                                        font.bold: slotData.active
+                                                        font.bold: amsSlotRect.slotData.active
                                                         anchors.horizontalCenter: parent.horizontalCenter
                                                     }
 
                                                     // Remaining weight
                                                     Text {
-                                                        text: slotData.remainingWeight > 0 ? Math.round(slotData.remainingWeight) + "g" : ""
+                                                        text: amsSlotRect.slotData.remainingWeight > 0 ? Math.round(amsSlotRect.slotData.remainingWeight) + "g" : ""
                                                         color: Theme.textTertiary
                                                         font.pixelSize: Theme.fontSizeXS
                                                         anchors.horizontalCenter: parent.horizontalCenter
@@ -2302,7 +2303,7 @@ Item {
 
                                                 // Active indicator
                                                 Rectangle {
-                                                    visible: slotData.active
+                                                    visible: amsSlotRect.slotData.active
                                                     width: 6
                                                     height: 6
                                                     radius: Theme.radiusSM
@@ -2317,7 +2318,7 @@ Item {
                                                     anchors.fill: parent
                                                     hoverEnabled: true
                                                     cursorShape: Qt.PointingHandCursor
-                                                    onClicked: root.monitorVm.setActiveAmsSlot(modelData)
+                                                    onClicked: root.monitorVm.setActiveAmsSlot(amsSlotRect.modelData)
                                                 }
                                             }
                                         }
@@ -2336,8 +2337,8 @@ Item {
                                         }
                                         Text {
                                             text: {
-                                                for (var i = 0; i < root.monitorVm.selectedAmsSlotCount; i++) {
-                                                    var slot = root.monitorVm.amsSlotAt(i)
+                                                for (let i = 0; i < root.monitorVm.selectedAmsSlotCount; i++) {
+                                                    let slot = root.monitorVm.amsSlotAt(i)
                                                     if (slot.active) {
                                                         return slot.filamentType + " " + qsTr("槽") + (i + 1)
                                                     }
@@ -2385,8 +2386,8 @@ Item {
                                 target: Backend
                                 function onLanDeviceFilesReady(files) {
                                     lanFilesModel.clear()
-                                    for (var i = 0; i < files.length; ++i) {
-                                        var f = files[i]
+                                    for (let i = 0; i < files.length; ++i) {
+                                        let f = files[i]
                                         lanFilesModel.append({
                                             name: f.name || "",
                                             size: f.size || 0,
@@ -2405,6 +2406,8 @@ Item {
                                 model: ListModel { id: lanFilesModel }
 
                                 delegate: Rectangle {
+                                    id: deviceFile
+                                    required property var model
                                     width: lanFilesList.width
                                     height: 40
                                     radius: Theme.radiusSM
@@ -2419,15 +2422,15 @@ Item {
                                         ColumnLayout {
                                             spacing: 0
                                             Text {
-                                                text: model.name
+                                                text: deviceFile.model.name
                                                 color: Theme.textPrimary
                                                 font.pixelSize: Theme.fontSizeSM
                                                 elide: Text.ElideMiddle
                                                 Layout.fillWidth: true
                                             }
                                             Text {
-                                                text: model.size > 0
-                                                      ? (model.size / 1048576).toFixed(1) + " MB"
+                                                text: deviceFile.model.size > 0
+                                                      ? (deviceFile.model.size / 1048576).toFixed(1) + " MB"
                                                       : ""
                                                 color: Theme.textTertiary
                                                 font.pixelSize: Theme.fontSizeXS
@@ -2437,14 +2440,14 @@ Item {
                                         CxButton {
                                             text: qsTr("打印")
                                             compact: true
-                                            onClicked: root.monitorVm.printDeviceFile(model.name)
+                                            onClicked: root.monitorVm.printDeviceFile(deviceFile.model.name)
                                         }
                                         CxButton {
                                             text: qsTr("删除")
                                             compact: true
                                             cxStyle: CxButton.Style.Danger
                                             onClicked: {
-                                                deleteDeviceFileConfirm.pendingDeleteFile = model.name
+                                                deleteDeviceFileConfirm.pendingDeleteFile = deviceFile.model.name
                                                 deleteDeviceFileConfirm.open()
                                             }
                                         }
@@ -2634,13 +2637,13 @@ Item {
                                             height: 24
                                             radius: Theme.radiusXL
                                             color: root.monitorVm.cameraRecordingStatus >= 3
-                                                    ? Qt.rgba(239/255, 68/255, 68/255, 0.85) : "transparent"
+                                                    ? Theme.monitorRecordingBadge : "transparent"
                                             visible: root.monitorVm.cameraRecordingStatus >= 3
 
                                             RowLayout {
                                                 anchors.centerIn: parent
                                                 spacing: 4
-                                                Rectangle { width: 8; height: 8; radius: Theme.radiusSM; color: Theme.statusError }
+                                                Rectangle { Layout.preferredWidth: 8; Layout.preferredHeight: 8; radius: Theme.radiusSM; color: Theme.statusError }
                                                 Text {
                                                     id: recordingLabel
                                                     text: qsTr("REC")
@@ -2660,7 +2663,7 @@ Item {
                                             height: 24
                                             radius: Theme.radiusXL
                                             color: root.monitorVm.cameraTimelapseStatus >= 3
-                                                    ? Qt.rgba(59/255, 130/255, 246/255, 0.85) : "transparent"
+                                                    ? Theme.monitorTimelapseBadge : "transparent"
                                             visible: root.monitorVm.cameraTimelapseStatus >= 3
 
                                             RowLayout {
@@ -2873,7 +2876,7 @@ Item {
                             font.pixelSize: Theme.fontSizeXS
                         }
 
-                        Rectangle { Layout.fillWidth: true; height: 1; color: Theme.borderSubtle }
+                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.borderSubtle }
 
                         // HMS list
                         ScrollView {
@@ -2890,6 +2893,7 @@ Item {
                                     model: root.monitorVm.selectedHmsCount
 
                                     delegate: Rectangle {
+                                        id: hmsRow
                                         required property int index
                                         width: parent.width - 4
                                         height: 64
@@ -2914,26 +2918,26 @@ Item {
 
                                             // Severity icon
                                             Rectangle {
-                                                width: 32; height: 32; radius: Theme.radiusMD
+                                                Layout.preferredWidth: 32; Layout.preferredHeight: 32; radius: Theme.radiusMD
                                                 color: {
-                                                    if (hmsData.msgLevel === 1) return Theme.bgPanel
-                                                    if (hmsData.msgLevel === 2) return Theme.bgPanel
-                                                    if (hmsData.msgLevel === 3) return Theme.bgWarningSubtle
+                                                    if (hmsRow.hmsData.msgLevel === 1) return Theme.bgPanel
+                                                    if (hmsRow.hmsData.msgLevel === 2) return Theme.bgPanel
+                                                    if (hmsRow.hmsData.msgLevel === 3) return Theme.bgWarningSubtle
                                                     return Theme.bgPanel
                                                 }
                                                 Text {
                                                     anchors.centerIn: parent
                                                     text: {
-                                                        if (hmsData.msgLevel === 1) return "\u{1F6A8}"
-                                                        if (hmsData.msgLevel === 2) return "\u26A0"
-                                                        if (hmsData.msgLevel === 3) return "\u26A0"
+                                                        if (hmsRow.hmsData.msgLevel === 1) return "\u{1F6A8}"
+                                                        if (hmsRow.hmsData.msgLevel === 2) return "\u26A0"
+                                                        if (hmsRow.hmsData.msgLevel === 3) return "\u26A0"
                                                         return "\u2139"
                                                     }
                                                     font.pixelSize: Theme.fontSizeXL
                                                     color: {
-                                                        if (hmsData.msgLevel === 1) return Theme.statusError
-                                                        if (hmsData.msgLevel === 2) return Theme.statusWarning
-                                                        if (hmsData.msgLevel === 3) return Theme.statusWarning
+                                                        if (hmsRow.hmsData.msgLevel === 1) return Theme.statusError
+                                                        if (hmsRow.hmsData.msgLevel === 2) return Theme.statusWarning
+                                                        if (hmsRow.hmsData.msgLevel === 3) return Theme.statusWarning
                                                         return Theme.accent
                                                     }
                                                 }
@@ -2949,24 +2953,24 @@ Item {
                                                     Rectangle {
                                                         width: levelBadge.implicitWidth + 10; height: 16; radius: Theme.radiusLG
                                                         color: {
-                                                            if (hmsData.msgLevel === 1) return Theme.bgPanel
-                                                            if (hmsData.msgLevel === 2) return Theme.bgPanel
-                                                            if (hmsData.msgLevel === 3) return Theme.bgWarningSubtle
+                                                            if (hmsRow.hmsData.msgLevel === 1) return Theme.bgPanel
+                                                            if (hmsRow.hmsData.msgLevel === 2) return Theme.bgPanel
+                                                            if (hmsRow.hmsData.msgLevel === 3) return Theme.bgWarningSubtle
                                                             return Theme.bgPanel
                                                         }
                                                         Text {
                                                             id: levelBadge
                                                             anchors.centerIn: parent
                                                             text: {
-                                                                if (hmsData.msgLevel === 1) return qsTr("严重")
-                                                                if (hmsData.msgLevel === 2) return qsTr("警告")
-                                                                if (hmsData.msgLevel === 3) return qsTr("一般")
+                                                                if (hmsRow.hmsData.msgLevel === 1) return qsTr("严重")
+                                                                if (hmsRow.hmsData.msgLevel === 2) return qsTr("警告")
+                                                                if (hmsRow.hmsData.msgLevel === 3) return qsTr("一般")
                                                                 return qsTr("信息")
                                                             }
                                                             color: {
-                                                                if (hmsData.msgLevel === 1) return Theme.statusError
-                                                                if (hmsData.msgLevel === 2) return Theme.statusWarning
-                                                                if (hmsData.msgLevel === 3) return Theme.statusWarning
+                                                                if (hmsRow.hmsData.msgLevel === 1) return Theme.statusError
+                                                                if (hmsRow.hmsData.msgLevel === 2) return Theme.statusWarning
+                                                                if (hmsRow.hmsData.msgLevel === 3) return Theme.statusWarning
                                                                 return Theme.accent
                                                             }
                                                             font.pixelSize: Theme.fontSizeXS
@@ -2976,14 +2980,14 @@ Item {
 
                                                     Rectangle {
                                                         width: 6; height: 6; radius: Theme.radiusSM
-                                                        visible: !hmsData.alreadyRead
+                                                        visible: !hmsRow.hmsData.alreadyRead
                                                         color: Theme.accent
                                                         anchors.verticalCenter: parent.verticalCenter
                                                     }
 
                                                     Text {
-                                                        visible: hmsData.msgCode > 0
-                                                        text: "#" + hmsData.msgCode
+                                                        visible: hmsRow.hmsData.msgCode > 0
+                                                        text: "#" + hmsRow.hmsData.msgCode
                                                         color: Theme.textDisabled
                                                         font.pixelSize: Theme.fontSizeXS
                                                         anchors.verticalCenter: parent.verticalCenter
@@ -2992,7 +2996,7 @@ Item {
 
                                                 Text {
                                                     Layout.fillWidth: true
-                                                    text: hmsData.message || ""
+                                                    text: hmsRow.hmsData.message || ""
                                                     color: Theme.textPrimary
                                                     font.pixelSize: Theme.fontSizeSM
                                                     wrapMode: Text.Wrap
@@ -3005,9 +3009,9 @@ Item {
 
                                             Text {
                                                 text: {
-                                                    if (hmsData.moduleId === 0) return qsTr("喷头")
-                                                    if (hmsData.moduleId === 1) return qsTr("热床")
-                                                    if (hmsData.moduleId === 2) return qsTr("挤出机")
+                                                    if (hmsRow.hmsData.moduleId === 0) return qsTr("喷头")
+                                                    if (hmsRow.hmsData.moduleId === 1) return qsTr("热床")
+                                                    if (hmsRow.hmsData.moduleId === 2) return qsTr("挤出机")
                                                     return qsTr("其他")
                                                 }
                                                 color: Theme.textDisabled
@@ -3018,7 +3022,7 @@ Item {
                                         MouseArea {
                                             anchors.fill: parent
                                             cursorShape: Qt.PointingHandCursor
-                                            onClicked: root.monitorVm.markHmsRead(index)
+                                            onClicked: root.monitorVm.markHmsRead(hmsRow.index)
                                         }
                                     }
                                 }
@@ -3061,7 +3065,7 @@ Item {
                             compact: true
                             cxStyle: CxButton.Style.Secondary
                             onClicked: {
-                                for (var i = 0; i < root.monitorVm.selectedHmsCount; ++i)
+                                for (let i = 0; i < root.monitorVm.selectedHmsCount; ++i)
                                     root.monitorVm.markHmsRead(i)
                             }
                         }
@@ -3237,7 +3241,7 @@ Item {
 
                                     Image {
                                         Layout.alignment: Qt.AlignHCenter
-                                        width: 48; height: 48
+                                        Layout.preferredWidth: 48; Layout.preferredHeight: 48
                                         source: "qrc:/qml/assets/icons/box.svg"
                                         fillMode: Image.PreserveAspectFit
                                         smooth: true

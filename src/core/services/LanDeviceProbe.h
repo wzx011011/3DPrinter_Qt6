@@ -79,6 +79,5 @@ private:
   void deliver(const ProbeResult &result, const ProbeCallback &callback);
 
   QNetworkAccessManager *manager_ = nullptr;
-  bool ownsManager_ = false;
   bool httpsDisabled_ = false;
 };

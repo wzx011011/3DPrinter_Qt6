@@ -128,7 +128,7 @@ CxDialog {
     readonly property string editSn: {
         if (editSlot < 0) return ""
         if (amsVm && amsVm.slotSn) {
-            var sn = amsVm.slotSn(editSlot)
+            let sn = amsVm.slotSn(editSlot)
             if (sn !== undefined && sn !== null && sn !== "") return String(sn)
         }
         return "--"
@@ -467,8 +467,8 @@ CxDialog {
 
                         Rectangle {
                             id: colorSwatch
-                            width: 25
-                            height: 25
+                            Layout.preferredWidth: 25
+                            Layout.preferredHeight: 25
                             radius: Theme.radiusSM
                             color: root.editColor
                             border.color: Theme.borderDefault
@@ -661,6 +661,7 @@ CxDialog {
                     model: root._slotCount
 
                     Rectangle {
+                        id: traySlot
                         required property int index
                         Layout.fillWidth: true
                         implicitHeight: slotCol.implicitHeight + 16
@@ -683,16 +684,16 @@ CxDialog {
                                 Layout.fillWidth: true
                                 spacing: Theme.spacingSM
                                 Rectangle {
-                                    width: 16
-                                    height: 16
+                                    Layout.preferredWidth: 16
+                                    Layout.preferredHeight: 16
                                     radius: Theme.radiusLG
-                                    color: root._slotColors[index] || Theme.borderDefault
+                                    color: root._slotColors[traySlot.index] || Theme.borderDefault
                                     border.color: Theme.borderDefault
                                     border.width: 1
                                 }
 
                                 Text {
-                                    text: qsTr("槽位 %1").arg(index + 1)
+                                    text: qsTr("槽位 %1").arg(traySlot.index + 1)
                                     color: Theme.textPrimary
                                     font.pixelSize: Theme.fontSizeSM
                                     font.bold: true
@@ -708,10 +709,10 @@ CxDialog {
                                     // onCheckedChanged -- the programmatic checked
                                     // refresh (VM stateChanged) no longer writes
                                     // back, so only user interaction mutates the VM.
-                                    checked: root._slotAutoSwap[index] === true
+                                    checked: root._slotAutoSwap[traySlot.index] === true
                                     onToggled: {
                                         if (root.amsVm)
-                                            root.amsVm.setSlotAutoSwap(index, checked)
+                                            root.amsVm.setSlotAutoSwap(traySlot.index, checked)
                                     }
                                 }
 
@@ -721,7 +722,7 @@ CxDialog {
                                     text: qsTr("编辑")
                                     cxStyle: CxButton.Style.Secondary
                                     compact: true
-                                    onClicked: root.openSlotEditor(index)
+                                    onClicked: root.openSlotEditor(traySlot.index)
                                 }
                             }
 
@@ -730,10 +731,10 @@ CxDialog {
                                 Layout.fillWidth: true
                                 implicitHeight: 24
                                 font.pixelSize: Theme.fontSizeSM
-                                text: root._slotNames[index] || ""
+                                text: root._slotNames[traySlot.index] || ""
                                 onEditingFinished: {
                                     if (root.amsVm)
-                                        root.amsVm.setSlotName(index, text)
+                                        root.amsVm.setSlotName(traySlot.index, text)
                                 }
                             }
 
@@ -747,12 +748,12 @@ CxDialog {
                                     font.pixelSize: Theme.fontSizeSM
                                     model: root._materialTypes
                                     currentIndex: {
-                                        var m = root._slotMaterials[index] || ""
+                                        var m = root._slotMaterials[traySlot.index] || ""
                                         return root._materialTypes.indexOf(m)
                                     }
                                     onActivated: function(idx) {
                                         if (root.amsVm)
-                                            root.amsVm.setSlotMaterial(index, root._materialTypes[idx])
+                                            root.amsVm.setSlotMaterial(traySlot.index, root._materialTypes[idx])
                                     }
                                 }
 
@@ -814,6 +815,7 @@ CxDialog {
                     interactive: false
 
                     delegate: Rectangle {
+                        id: mappingRow
                         required property int index
                         required property var modelData
                         width: ListView.view.width
@@ -831,7 +833,7 @@ CxDialog {
                             anchors.rightMargin: Theme.spacingMD
                             spacing: Theme.spacingMD
                             Text {
-                                text: qsTr("槽位 %1").arg(modelData.slot)
+                                text: qsTr("槽位 %1").arg(mappingRow.modelData.slot)
                                 color: Theme.textPrimary
                                 font.pixelSize: Theme.fontSizeSM
                                 font.bold: true
@@ -844,7 +846,7 @@ CxDialog {
                             }
 
                             Text {
-                                text: qsTr("挤出机 %1").arg(modelData.extruder)
+                                text: qsTr("挤出机 %1").arg(mappingRow.modelData.extruder)
                                 color: Theme.textSecondary
                                 font.pixelSize: Theme.fontSizeSM
                             }
@@ -858,7 +860,7 @@ CxDialog {
                                 compact: true
                                 onClicked: {
                                     if (root.amsVm)
-                                        root.amsVm.removeMappingRule(index)
+                                        root.amsVm.removeMappingRule(mappingRow.index)
                                 }
                             }
                         }
@@ -879,20 +881,21 @@ CxDialog {
                 model: root._slotCount
 
                 RowLayout {
+                    id: channelRow
                     required property int index
                     Layout.fillWidth: true
                     spacing: Theme.spacingMD
                     Rectangle {
-                        width: 12
-                        height: 12
+                        Layout.preferredWidth: 12
+                        Layout.preferredHeight: 12
                         radius: Theme.radiusMD
-                        color: root._slotColors[index] || Theme.borderDefault
+                        color: root._slotColors[channelRow.index] || Theme.borderDefault
                         border.color: Theme.borderDefault
                         border.width: 1
                     }
 
                     Text {
-                        text: qsTr("槽位 %1:").arg(index + 1)
+                        text: qsTr("槽位 %1:").arg(channelRow.index + 1)
                         color: Theme.textSecondary
                         font.pixelSize: Theme.fontSizeSM
                         Layout.preferredWidth: 50
@@ -908,11 +911,11 @@ CxDialog {
                         border.width: 1
 
                         Rectangle {
-                            width: parent.width * ((root._remainingPct[index] || 0) / 100)
+                            width: parent.width * ((root._remainingPct[channelRow.index] || 0) / 100)
                             height: parent.height
                             radius: Theme.radiusMD
                             color: {
-                                var pct = root._remainingPct[index] || 0
+                                var pct = root._remainingPct[channelRow.index] || 0
                                 if (pct <= 20) return Theme.statusError
                                 if (pct <= 50) return Theme.statusWarning
                                 return Theme.accent
@@ -921,9 +924,9 @@ CxDialog {
                     }
 
                     Text {
-                        text: (root._remainingPct[index] || 0) + "%"
+                        text: (root._remainingPct[channelRow.index] || 0) + "%"
                         color: {
-                            var pct = root._remainingPct[index] || 0
+                            var pct = root._remainingPct[channelRow.index] || 0
                             if (pct <= 20) return Theme.statusError
                             if (pct <= 50) return Theme.statusWarning
                             return Theme.textPrimary
@@ -1037,6 +1040,7 @@ CxDialog {
             Repeater {
                 model: root._slotColors
                 Rectangle {
+                    id: paletteSwatch
                     required property int index
                     required property string modelData
                     implicitWidth: 22
@@ -1051,7 +1055,7 @@ CxDialog {
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
                         onClicked: {
-                            root.editColor = modelData
+                            root.editColor = paletteSwatch.modelData
                             colorPopup.close()
                         }
                     }

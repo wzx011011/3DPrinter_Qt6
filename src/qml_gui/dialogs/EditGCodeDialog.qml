@@ -147,7 +147,7 @@ CxDialog {
     function rowRichText(node) {
         var body = escapeHtml(node.text)
         if (root.searching && node.kind === "param" && root.searchText !== "") {
-            var idx = node.text.toLowerCase().indexOf(root.searchText)
+            let idx = node.text.toLowerCase().indexOf(root.searchText)
             if (idx >= 0) {
                 body = escapeHtml(node.text.slice(0, idx))
                     + '<span style="background-color: ' + Theme.accent + '">'
@@ -186,9 +186,9 @@ CxDialog {
     // (:233) and which carries its params directly (no subgroups).
     function rebuildTree() {
         var tree = []
-        for (var gi = 0; gi < root.groupData.length; ++gi) {
-            var g = root.groupData[gi]
-            var gNode = {
+        for (let gi = 0; gi < root.groupData.length; ++gi) {
+            let g = root.groupData[gi]
+            let gNode = {
                 nodeId: "g" + gi,
                 kind: "group",
                 depth: 0,
@@ -197,13 +197,13 @@ CxDialog {
                 expanded: true,
                 children: []
             }
-            var params = g.params || []
-            for (var pi = 0; pi < params.length; ++pi)
+            let params = g.params || []
+            for (let pi = 0; pi < params.length; ++pi)
                 gNode.children.push(makeParamNode(params[pi], 1, gNode.nodeId, pi))
-            var subs = g.subgroups || []
-            for (var si = 0; si < subs.length; ++si) {
-                var s = subs[si]
-                var sNode = {
+            let subs = g.subgroups || []
+            for (let si = 0; si < subs.length; ++si) {
+                let s = subs[si]
+                let sNode = {
                     nodeId: gNode.nodeId + "/s" + si,
                     kind: "subgroup",
                     depth: 1,
@@ -212,8 +212,8 @@ CxDialog {
                     expanded: false,
                     children: []
                 }
-                var sParams = s.params || []
-                for (var spi = 0; spi < sParams.length; ++spi)
+                let sParams = s.params || []
+                for (let spi = 0; spi < sParams.length; ++spi)
                     sNode.children.push(makeParamNode(sParams[spi], 2, sNode.nodeId, spi))
                 gNode.children.push(sNode)
             }
@@ -228,10 +228,10 @@ CxDialog {
 
     function captureExpanded() {
         var snap = {}
-        for (var gi = 0; gi < root.paramTree.length; ++gi) {
-            var g = root.paramTree[gi]
+        for (let gi = 0; gi < root.paramTree.length; ++gi) {
+            let g = root.paramTree[gi]
             snap[g.nodeId] = g.expanded
-            for (var ci = 0; ci < g.children.length; ++ci)
+            for (let ci = 0; ci < g.children.length; ++ci)
                 snap[g.children[ci].nodeId] = g.children[ci].expanded
         }
         return snap
@@ -240,12 +240,12 @@ CxDialog {
     function applyExpandedSnapshot() {
         // Upstream ParamsNode::FinishSearch (:536-545) restores the expansion
         // each node had before the search started.
-        for (var gi = 0; gi < root.paramTree.length; ++gi) {
-            var g = root.paramTree[gi]
+        for (let gi = 0; gi < root.paramTree.length; ++gi) {
+            let g = root.paramTree[gi]
             if (g.nodeId in root.expandedSnapshot)
                 g.expanded = root.expandedSnapshot[g.nodeId]
-            for (var ci = 0; ci < g.children.length; ++ci) {
-                var s = g.children[ci]
+            for (let ci = 0; ci < g.children.length; ++ci) {
+                let s = g.children[ci]
                 if (s.nodeId in root.expandedSnapshot)
                     s.expanded = root.expandedSnapshot[s.nodeId]
             }
@@ -264,17 +264,17 @@ CxDialog {
     //    substring highlighted.
     function rebuildDisplayRows() {
         var rows = []
-        for (var gi = 0; gi < root.paramTree.length; ++gi) {
-            var g = root.paramTree[gi]
-            var gRows = []
-            var groupHasMatch = false
-            for (var ci = 0; ci < g.children.length; ++ci) {
-                var child = g.children[ci]
+        for (let gi = 0; gi < root.paramTree.length; ++gi) {
+            let g = root.paramTree[gi]
+            let gRows = []
+            let groupHasMatch = false
+            for (let ci = 0; ci < g.children.length; ++ci) {
+                let child = g.children[ci]
                 if (child.kind === "subgroup") {
-                    var sRows = []
-                    var subHasMatch = false
-                    for (var pi = 0; pi < child.children.length; ++pi) {
-                        var p = child.children[pi]
+                    let sRows = []
+                    let subHasMatch = false
+                    for (let pi = 0; pi < child.children.length; ++pi) {
+                        let p = child.children[pi]
                         if (root.searching && !nodeMatches(p))
                             continue
                         if (root.searching)
@@ -288,7 +288,7 @@ CxDialog {
                     if (!root.searching && !child.expanded)
                         continue
                     gRows.push(child)
-                    for (var si = 0; si < sRows.length; ++si)
+                    for (let si = 0; si < sRows.length; ++si)
                         gRows.push(sRows[si])
                 } else {
                     if (root.searching && !nodeMatches(child))
@@ -301,18 +301,18 @@ CxDialog {
             if (root.searching && !groupHasMatch)
                 continue
             rows.push(g)
-            for (var ri = 0; ri < gRows.length; ++ri)
+            for (let ri = 0; ri < gRows.length; ++ri)
                 rows.push(gRows[ri])
         }
 
-        for (var fi = 0; fi < rows.length; ++fi)
+        for (let fi = 0; fi < rows.length; ++fi)
             rows[fi].richText = rowRichText(rows[fi])
         root.displayRows = rows
 
         // Keep the visual selection on the same node across rebuilds.
         paramListView.currentIndex = -1
         if (root.selectedNodeId !== "") {
-            for (var i = 0; i < rows.length; ++i) {
+            for (let i = 0; i < rows.length; ++i) {
                 if (rows[i].nodeId === root.selectedNodeId) {
                     paramListView.currentIndex = i
                     break
@@ -379,7 +379,7 @@ CxDialog {
         gcodeEditor.insert(cursorPos, insertText)
 
         if (val.charAt(val.length - 1) === "]") {
-            var newPos = gcodeEditor.cursorPosition
+            let newPos = gcodeEditor.cursorPosition
             if (val.charAt(val.length - 2) === "[")
                 gcodeEditor.cursorPosition = newPos - 1          // into the brackets
             else

@@ -278,7 +278,7 @@ Item {
             id: measureLabel
             visible: false
             width: entry.messageWidth
-            text: modelData.message !== undefined ? modelData.message : ""
+            text: entry.modelData.message !== undefined ? entry.modelData.message : ""
             font.pixelSize: Theme.fontSizeMD
             lineHeight: entry.lineHeight
             lineHeightMode: Text.FixedHeight
@@ -343,8 +343,8 @@ Item {
                 Text {
                     id: titleLabel
                     objectName: "toastTitle"
-                    visible: modelData.title !== undefined && modelData.title !== ""
-                    text: modelData.title !== undefined ? modelData.title : ""
+                    visible: entry.modelData.title !== undefined && entry.modelData.title !== ""
+                    text: entry.modelData.title !== undefined ? entry.modelData.title : ""
                     color: entry.titleColor
                     font.pixelSize: Theme.fontSizeSM
                     font.bold: true
@@ -366,7 +366,7 @@ Item {
                     Text {
                         id: messageLabel
                         objectName: "toastMessage"
-                        text: modelData.message !== undefined ? modelData.message : ""
+                        text: entry.modelData.message !== undefined ? entry.modelData.message : ""
                         color: entry.textColor
                         font.pixelSize: Theme.fontSizeMD
                         lineHeight: entry.lineHeight

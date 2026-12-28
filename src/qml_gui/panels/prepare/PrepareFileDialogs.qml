@@ -81,7 +81,7 @@ Item {
                 }
             }
 
-            Rectangle { Layout.fillWidth: true; height: 1; color: Theme.borderSubtle }
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.borderSubtle }
 
             // 对象间距
             RowLayout {
@@ -180,7 +180,7 @@ Item {
                 }
             }
 
-            Rectangle { Layout.fillWidth: true; height: 1; color: Theme.borderSubtle }
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.borderSubtle }
 
             // 按钮行
             RowLayout {
@@ -209,7 +209,7 @@ Item {
         objectName: "prepareOpenFileDialog"
         title: qsTr("打开模型文件")
         nameFilters: [
-            qsTr("模型 (*.stl *.3mf *.obj *.amf *.step *.stp)"),
+            qsTr("模型 (*.stl *.3mf *.obj *.glb *.amf *.step *.stp)"),
             qsTr("3MF 文件 (*.3mf)"),
             qsTr("STL 文件 (*.stl)"),
             qsTr("OBJ 文件 (*.obj)"),
@@ -276,13 +276,13 @@ Item {
         title: qsTr("Add models to this plate")
         fileMode: FileDialog.OpenFiles
         nameFilters: [
-            qsTr("3D model files (*.3mf *.stl *.obj *.step *.stp *.amf *.drc)"),
+            qsTr("3D model files (*.3mf *.stl *.obj *.glb *.step *.stp *.amf *.drc)"),
             qsTr("All files (*)")
         ]
         onAccepted: {
             if (root.editorVm) {
-                var paths = []
-                for (var i = 0; i < selectedFiles.length; ++i)
+                let paths = []
+                for (let i = 0; i < selectedFiles.length; ++i)
                     paths.push(selectedFiles[i].toString())
                 root.editorVm.addFilesToContextPlate(paths)
             }
@@ -307,13 +307,13 @@ Item {
         title: qsTr("Replace all models on this plate")
         fileMode: FileDialog.OpenFiles
         nameFilters: [
-            qsTr("3D model files (*.3mf *.stl *.obj *.step *.stp *.amf *.drc)"),
+            qsTr("3D model files (*.3mf *.stl *.obj *.glb *.step *.stp *.amf *.drc)"),
             qsTr("All files (*)")
         ]
         onAccepted: {
             if (root.editorVm) {
-                var paths = []
-                for (var i = 0; i < selectedFiles.length; ++i)
+                let paths = []
+                for (let i = 0; i < selectedFiles.length; ++i)
                     paths.push(selectedFiles[i].toString())
                 root.editorVm.replaceAllOnContextPlate(paths)
             }

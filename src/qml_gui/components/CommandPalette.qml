@@ -133,6 +133,7 @@ Rectangle {
                 model: root.filteredCommands
                 currentIndex: 0
                 delegate: Item {
+                    id: commandRow
                     required property var modelData
                     required property int index
                     width: listView.width
@@ -140,7 +141,7 @@ Rectangle {
                     Rectangle {
                         anchors.fill: parent
                         radius: Theme.radiusSM
-                        color: listView.currentIndex === index ? Theme.tint(Theme.accent, 0.18)
+                        color: listView.currentIndex === commandRow.index ? Theme.tint(Theme.accent, 0.18)
                              : rowHover.containsMouse ? Theme.bgHover : "transparent"
                     }
                     Row {
@@ -151,7 +152,7 @@ Rectangle {
                             width: parent.width - hintLabel.width
                             height: parent.height
                             verticalAlignment: Text.AlignVCenter
-                            text: modelData.label
+                            text: commandRow.modelData.label
                             color: Theme.textPrimary
                             font.pixelSize: Theme.fontSizeMD
                             elide: Text.ElideRight
@@ -160,7 +161,7 @@ Rectangle {
                             id: hintLabel
                             height: parent.height
                             verticalAlignment: Text.AlignVCenter
-                            text: modelData.hint || ""
+                            text: commandRow.modelData.hint || ""
                             color: Theme.textTertiary
                             font.pixelSize: Theme.fontSizeSM
                             font.family: Theme.fontMono
@@ -170,8 +171,8 @@ Rectangle {
                         id: rowHover
                         anchors.fill: parent
                         hoverEnabled: true
-                        onClicked: { listView.currentIndex = index; root.runCurrent() }
-                        onPositionChanged: listView.currentIndex = index
+                        onClicked: { listView.currentIndex = commandRow.index; root.runCurrent() }
+                        onPositionChanged: listView.currentIndex = commandRow.index
                     }
                 }
             }

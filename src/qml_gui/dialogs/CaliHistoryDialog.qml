@@ -83,8 +83,8 @@ CxDialog {
     function findByIdentity(identity) {
         if (!identity)
             return -1
-        for (var i = 0; i < root._allItems.length; ++i) {
-            var it = root._allItems[i]
+        for (let i = 0; i < root._allItems.length; ++i) {
+            let it = root._allItems[i]
             if (it.filamentId === identity.filamentId
                     && it.name === identity.name
                     && Math.abs(it.kValue - identity.k) < 1e-9) {
@@ -220,7 +220,7 @@ CxDialog {
                         // Duplicate interception (upstream :969-993 asks to
                         // overwrite; the mock store has no dedup, so block)
                         var filament = newFilamentCombo.currentText
-                        for (var i = 0; i < root._allItems.length; ++i) {
+                        for (let i = 0; i < root._allItems.length; ++i) {
                             if (root._allItems[i].name === name
                                     && root._allItems[i].filamentId === filament) {
                                 newErrorText.text = qsTr("同名且同耗材的记录已存在，请更换名称")
@@ -350,7 +350,7 @@ CxDialog {
                         // Duplicate interception, excluding the entry itself
                         // (upstream :666-686: name must be unique within the
                         // same filament)
-                        for (var i = 0; i < root._allItems.length; ++i) {
+                        for (let i = 0; i < root._allItems.length; ++i) {
                             if (i === root._editSrcIndex) continue
                             if (root._allItems[i].name === name
                                     && root._allItems[i].filamentId === item.filamentId) {
@@ -388,7 +388,7 @@ CxDialog {
         // Q_INVOKABLE -- calling it as a function threw a TypeError and the
         // history dialog never populated.
         var n = calibrationVm ? calibrationVm.historyCount : 0
-        for (var i = 0; i < n; ++i) {
+        for (let i = 0; i < n; ++i) {
             all.push({
                 srcIndex: i,
                 name: calibrationVm.historyName(i),
@@ -411,7 +411,7 @@ CxDialog {
     function applyFilter() {
         var f = calibrationVm ? calibrationVm.historyNozzleFilter : 0
         var arr = []
-        for (var i = 0; i < _allItems.length; ++i) {
+        for (let i = 0; i < _allItems.length; ++i) {
             if (f <= 0 || Math.abs(_allItems[i].nozzleDiameter - f) < 1e-3)
                 arr.push(_allItems[i])
         }
@@ -430,7 +430,7 @@ CxDialog {
             // K) — and close only when that record really no longer exists.
             // In-progress edits in the name/K fields are preserved.
             if (editEntryDialog.visible) {
-                var found = root.findByIdentity(root._editIdentity)
+                let found = root.findByIdentity(root._editIdentity)
                 if (found >= 0 && root._allItems[found].canEditK) {
                     root._editSrcIndex = found
                     editFilamentText.text = root.calibrationVm
@@ -441,7 +441,7 @@ CxDialog {
                 }
             }
             if (deleteConfirm.opened) {
-                var delFound = root.findByIdentity(root._pendingDeleteIdentity)
+                let delFound = root.findByIdentity(root._pendingDeleteIdentity)
                 if (delFound >= 0) {
                     root._pendingDeleteSrcIndex = delFound
                     root._pendingDeleteName = root._allItems[delFound].name
@@ -451,15 +451,15 @@ CxDialog {
                 }
             }
         }
-        function onHistoryFilterChanged() { applyFilter() }
+        function onHistoryFilterChanged() { root.applyFilter() }
     }
 
     onOpened: {
         // Default filter = the machine's current nozzle diameter
         // (upstream :247-255 selection default)
         if (root.calibrationVm) {
-            var cur = root.calibrationVm.currentNValue
-            var idx = Math.max(0, Math.min(3, Math.round((cur - 0.2) / 0.2)))
+            let cur = root.calibrationVm.currentNValue
+            let idx = Math.max(0, Math.min(3, Math.round((cur - 0.2) / 0.2)))
             root.calibrationVm.historyNozzleFilter = root._nozzleChoices[idx]
             nozzleFilterCombo.currentIndex = idx
         }
@@ -499,7 +499,7 @@ CxDialog {
                 cxStyle: CxButton.Style.Primary
                 // UI-review fix (2026-12-19): drop the hardcoded width —
                 // CxButton sizes to its label, no more clipping.
-                height: 26
+                Layout.preferredHeight: 26
                 onClicked: newEntryDialog.open()
             }
             Item { Layout.fillWidth: true }
@@ -571,7 +571,7 @@ CxDialog {
 
         Rectangle {
             Layout.fillWidth: true
-            height: 1
+            Layout.preferredHeight: 1
             // UI-review fix (2026-12-19): bgCard-on-bgCard separator was
             // invisible; borders use the border token.
             color: Theme.borderSubtle
@@ -592,6 +592,7 @@ CxDialog {
             }
 
             delegate: Rectangle {
+                id: resultRow
                 required property var modelData
                 width: historyListView.width
                 height: 68
@@ -609,7 +610,7 @@ CxDialog {
                     // Type icon: tintable SVG glyph (replaces the coloured
                     // gear emoji)
                     Rectangle {
-                        width: 36; height: 36; radius: Theme.radiusMD
+                        Layout.preferredWidth: 36; Layout.preferredHeight: 36; radius: Theme.radiusMD
                         color: Theme.chromePressed
                         Image {
                             anchors.centerIn: parent
@@ -625,7 +626,7 @@ CxDialog {
                         Layout.fillWidth: true
                         spacing: Theme.spacingXS
                         Text {
-                            text: modelData.name
+                            text: resultRow.modelData.name
                             color: Theme.textPrimary
                             font.pixelSize: Theme.fontSizeMD
                             font.bold: true
@@ -636,22 +637,22 @@ CxDialog {
                         RowLayout {
                             spacing: Theme.spacingLG
                             Text {
-                                visible: modelData.flowRate > 0
-                                text: qsTr("Flow: %1").arg(modelData.flowRate.toFixed(3))
+                                visible: resultRow.modelData.flowRate > 0
+                                text: qsTr("Flow: %1").arg(resultRow.modelData.flowRate.toFixed(3))
                                 color: Theme.textTertiary
                                 font.pixelSize: Theme.fontSizeXS
                             }
                             Text {
-                                text: qsTr("喷嘴: %1mm").arg(modelData.nozzleDiameter.toFixed(2))
+                                text: qsTr("喷嘴: %1mm").arg(resultRow.modelData.nozzleDiameter.toFixed(2))
                                 color: Theme.textTertiary
                                 font.pixelSize: Theme.fontSizeXS
                             }
                             Text {
                                 text: {
-                                    var ts = modelData.timestamp
+                                    var ts = resultRow.modelData.timestamp
                                     if (!ts) return ""
                                     try {
-                                        var dt = new Date(ts)
+                                        let dt = new Date(ts)
                                         return Qt.formatDateTime(dt, "yyyy-MM-dd hh:mm")
                                     } catch (e) {
                                         return ts
@@ -667,7 +668,7 @@ CxDialog {
                     // get_preset_name_by_filament_id)
                     Text {
                         text: root.calibrationVm
-                              ? root.calibrationVm.historyFilamentName(modelData.srcIndex) : ""
+                              ? root.calibrationVm.historyFilamentName(resultRow.modelData.srcIndex) : ""
                         color: Theme.textSecondary
                         font.pixelSize: Theme.fontSizeXS
                         elide: Text.ElideRight
@@ -676,7 +677,7 @@ CxDialog {
 
                     // Factor K column (upstream "%.3f" format, :413)
                     Text {
-                        text: modelData.canEditK ? modelData.kValue.toFixed(4) : qsTr("--")
+                        text: resultRow.modelData.canEditK ? resultRow.modelData.kValue.toFixed(4) : qsTr("--")
                         color: Theme.textSecondary
                         font.pixelSize: Theme.fontSizeSM
                         Layout.preferredWidth: root._kColWidth
@@ -690,15 +691,15 @@ CxDialog {
 
                         CxButton {
                             text: qsTr("加载")
-                            enabled: modelData.hasResult
+                            enabled: resultRow.modelData.hasResult
                             cxStyle: CxButton.Style.Secondary
-                            height: 24
+                            Layout.preferredHeight: 24
                             toolTipText: qsTr("将此记录载入校准参数")
                             onClicked: {
                                 // index = the record's index in the full
                                 // (unfiltered) history; the filtered view
                                 // delegate position differs from it
-                                var index = modelData.srcIndex
+                                var index = resultRow.modelData.srcIndex
                                 if (root.calibrationVm.loadHistoryEntry(index))
                                     root.close()
                             }
@@ -706,19 +707,19 @@ CxDialog {
                         CxButton {
                             text: qsTr("删除")
                             cxStyle: CxButton.Style.Danger
-                            height: 24
+                            Layout.preferredHeight: 24
                             onClicked: {
-                                var index = modelData.srcIndex
+                                var index = resultRow.modelData.srcIndex
                                 root.openDeleteConfirm(index)
                             }
                         }
                         CxButton {
                             text: qsTr("编辑")
-                            enabled: modelData.canEditK
+                            enabled: resultRow.modelData.canEditK
                             cxStyle: CxButton.Style.Primary
-                            height: 24
+                            Layout.preferredHeight: 24
                             onClicked: {
-                                var index = modelData.srcIndex
+                                var index = resultRow.modelData.srcIndex
                                 root.openEditDialog(index)
                             }
                         }
@@ -732,7 +733,7 @@ CxDialog {
         // Footer with clear button
         Rectangle {
             // UI-review fix (2026-12-19): bgCard-on-bgCard separator → border token.
-            Layout.fillWidth: true; height: 1; color: Theme.borderSubtle
+            Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.borderSubtle
             visible: root._historyItems.length > 0
         }
 

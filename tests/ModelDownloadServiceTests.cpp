@@ -24,9 +24,9 @@ public:
       return false;
     connect(&server_, &QTcpServer::newConnection, this, [this]() {
       QTcpSocket *socket = server_.nextPendingConnection();
-      connect(socket, &QTcpSocket::readyRead, this, [this, socket]() {
-        buffer_ += socket->readAll();
-        if (!buffer_.contains("\r\n\r\n"))
+      connect(socket, &QTcpSocket::readyRead, socket, [this, socket, buffer = QByteArray{}]() mutable {
+        buffer += socket->readAll();
+        if (!buffer.contains("\r\n\r\n"))
           return;
         hits++;
         const QByteArray head = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: "
@@ -37,7 +37,7 @@ public:
           socket->write(head + payload);
           socket->disconnectFromHost();
         }
-        buffer_.clear();
+        buffer.clear();
       });
       connect(socket, &QTcpSocket::disconnected, socket, &QTcpSocket::deleteLater);
     });
@@ -47,7 +47,6 @@ public:
 
 private:
   QTcpServer server_;
-  QByteArray buffer_;
 };
 
 class ModelDownloadServiceTests : public QObject
@@ -74,7 +73,10 @@ private slots:
     QSignalSpy failedSpy(&svc, &ModelDownloadService::downloadFailed);
 
     QEventLoop loop;
+    QTimer::singleShot(5000, &loop, &QEventLoop::quit);
     connect(&svc, &ModelDownloadService::downloadFinished, &loop,
+            &QEventLoop::quit);
+    connect(&svc, &ModelDownloadService::downloadFailed, &loop,
             &QEventLoop::quit);
     svc.startDownload(QStringLiteral("http://127.0.0.1:%1/file.bin").arg(stub.port()),
                       QStringLiteral("u1"), QStringLiteral("m1"),
@@ -180,6 +182,8 @@ private slots:
     svc.setDownloadRoot(dir_.path());
     QStringList paths;
     QEventLoop loop;
+    QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+    connect(&svc, &ModelDownloadService::downloadFailed, &loop, &QEventLoop::quit);
     connect(&svc, &ModelDownloadService::downloadFinished,
             [&](const QString &, const QString &path) {
               paths << path;
@@ -253,6 +257,7 @@ private slots:
     // Traversal in every component: neutralised, lands under the root.
     QEventLoop loop;
     connect(&svc, &ModelDownloadService::downloadFinished, &loop, &QEventLoop::quit);
+    connect(&svc, &ModelDownloadService::downloadFailed, &loop, &QEventLoop::quit);
     svc.startDownload(QStringLiteral("http://127.0.0.1:%1/x.bin").arg(stub.port()),
                       QStringLiteral("../../u"), QStringLiteral("..\\..\\m"),
                       QStringLiteral("../f"), QStringLiteral(".STL"),

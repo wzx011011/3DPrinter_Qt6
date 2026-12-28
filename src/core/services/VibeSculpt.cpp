@@ -213,6 +213,7 @@ PartPreview sculptPart(const PartTarget &target, const SurfaceView &view, const 
   }
   excludeHidden(mesh, Eigen::Affine3d::Identity(), mesh, ray, move);
   for (const auto &part : target.others) {
+    if (!part.mesh) continue;
     const Eigen::Affine3d sibling(Eigen::Map<const Eigen::Matrix4d>(part.matrix.data()));
     if (std::abs(sibling.linear().determinant()) < 1e-12) return reject();
     excludeHidden(part.mesh->its, sibling.inverse()*Eigen::Affine3d(transform), mesh, ray, move);

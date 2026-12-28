@@ -61,6 +61,7 @@ ComboBox {
     // One slot chip: the colour block with the black/white slot number by
     // luminance (wxExtensions.cpp:572-620); light colours get the gray rim.
     component SwatchChip: Rectangle {
+        id: swatch
         property string chipColor: ""
         property string chipText: ""
         readonly property color parsedColor: chipColor !== "" ? Qt.color(chipColor) : "transparent"
@@ -68,16 +69,16 @@ ComboBox {
             && (0.299 * parsedColor.r + 0.587 * parsedColor.g + 0.114 * parsedColor.b) >= 0.51
         implicitWidth: 16
         implicitHeight: 16
-        radius: 3
+        radius: Theme.radiusSwatch
         color: chipColor !== "" ? chipColor : "transparent"
         border.width: chipColor !== "" && lightChip ? 1 : 0
-        border.color: "#999999"
+        border.color: Theme.swatchOutline
 
         Text {
             anchors.centerIn: parent
-            visible: chipText !== ""
-            text: chipText
-            color: lightChip ? "#000000" : "#FFFFFF"
+            visible: swatch.chipText !== ""
+            text: swatch.chipText
+            color: swatch.lightChip ? Theme.textOnLightSwatch : Theme.textOnAccent
             font.pixelSize: Theme.fontSizeXS
             font.bold: true
         }
@@ -229,13 +230,14 @@ ComboBox {
         return Math.min(Math.max(maxW, root.width), 380)
     }
 
+    readonly property var popupWindow: Window.window
     popup: Popup {
         y: root.height + 2
         width: root._autoPopupWidth
         // Keep the widened popup inside the window horizontally (e.g. narrow
         // right-edge combos like bedTypeCombo shift left instead of clipping).
         x: {
-            const win = root.Window.window
+            const win = root.popupWindow
             if (!win)
                 return 0
             const globalX = root.mapToItem(null, 0, 0).x
@@ -301,7 +303,7 @@ ComboBox {
             // solid fill (StateColor.cpp:50-51: checked item #BFE1DE = 25%
             // accent, hovered item #E5F0EE = 10%).
             color: !comboItem.enabled ? "transparent"
-                 : highlighted ? Theme.tint(Theme.accent, 0.25)
+                 : comboItem.highlighted ? Theme.tint(Theme.accent, 0.25)
                  : comboItem.hovered ? Theme.tint(Theme.accent, 0.1)
                  : "transparent"
         }

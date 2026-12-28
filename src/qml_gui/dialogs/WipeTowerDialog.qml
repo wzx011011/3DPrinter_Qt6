@@ -90,9 +90,9 @@ CxDialog {
     // Flat default (uniform) matrix for N extruders.
     function defaultMatrix(n) {
         var m = []
-        for (var i = 0; i < n; ++i) {
-            var row = []
-            for (var j = 0; j < n; ++j)
+        for (let i = 0; i < n; ++i) {
+            let row = []
+            for (let j = 0; j < n; ++j)
                 row.push(i === j ? 0 : 140)
             m.push(row)
         }
@@ -107,7 +107,7 @@ CxDialog {
 
     function copyMatrix(matrix) {
         var copy = []
-        for (var row = 0; row < matrix.length; ++row)
+        for (let row = 0; row < matrix.length; ++row)
             copy.push(matrix[row].slice())
         return copy
     }
@@ -116,9 +116,9 @@ CxDialog {
     function flatToMatrix(flat, n) {
         if (!flat || flat.length === 0) return defaultMatrix(n)
         var m = []
-        for (var i = 0; i < n; ++i) {
-            var row = []
-            for (var j = 0; j < n; ++j)
+        for (let i = 0; i < n; ++i) {
+            let row = []
+            for (let j = 0; j < n; ++j)
                 row.push(flat[i * n + j])
             m.push(row)
         }
@@ -148,11 +148,11 @@ CxDialog {
     // True when any off-diagonal cell sits outside the suggested window
     // (turns the volume-range panel red, WipingDialog.html:659-666).
     readonly property bool hasOutOfRangeCell: {
-        for (var i = 0; i < flushMatrix.length; ++i) {
-            for (var j = 0; j < flushMatrix[i].length; ++j) {
+        for (let i = 0; i < flushMatrix.length; ++i) {
+            for (let j = 0; j < flushMatrix[i].length; ++j) {
                 if (i === j)
                     continue
-                var v = Number(flushMatrix[i][j])
+                let v = Number(flushMatrix[i][j])
                 if (v < minFlushVolume || v > maxFlushVolume)
                     return true
             }
@@ -160,12 +160,17 @@ CxDialog {
         return false
     }
 
-    Component.onCompleted: {
+    function parseLocaleNumber(raw) {
+        const s = String(raw === undefined || raw === null ? "" : raw).trim().replace(",", ".")
+        return s.length > 0 ? Number(s) : NaN
+    }
+
+    function hydrateFromConfig() {
         if (configVm) {
-            var flat = configVm.wizardFlushMatrix()
+            let flat = configVm.wizardFlushMatrix()
             if (flat && flat.length > 0) {
-                var n = Math.sqrt(flat.length)
-                var nR = Math.round(n)
+                let n = Math.sqrt(flat.length)
+                let nR = Math.round(n)
                 if (nR >= 2 && nR <= maxExtruderCount && Math.abs(n - nR) < 1e-9) {
                     extruderCount = nR
                     flushMatrix = flatToMatrix(flat, nR)
@@ -173,7 +178,7 @@ CxDialog {
             }
             // Real filament colours for the badges (upstream feeds
             // filament_colour into the table, WipingDialog.html:492).
-            var colours = configVm.wizardFilamentColours()
+            let colours = configVm.wizardFilamentColours()
             if (colours && colours.length > 0)
                 extruderColors = colours.slice(0, maxExtruderCount)
             // Read the persisted flush multiplier back on open
@@ -186,6 +191,9 @@ CxDialog {
         // snapshot whatever the service loaded as the deviation reference.
         referenceMatrix = copyMatrix(flushMatrix)
     }
+
+    Component.onCompleted: hydrateFromConfig()
+    onAboutToShow: hydrateFromConfig()
 
     // Wiping settings
     property real flushMultiplier: 1.0
@@ -236,16 +244,16 @@ CxDialog {
                 cxStyle: CxButton.Style.Secondary
                 compact: true
                 // v5.12: recompute flush matrix from filament colours.
-                enabled: configVm !== null
+                enabled: root.configVm !== null
                 onClicked: {
-                    if (!configVm) return
-                    var flat = configVm.wizardFlushMatrix()
+                    if (!root.configVm) return
+                    var flat = root.configVm.wizardFlushMatrix()
                     if (flat && flat.length > 0) {
-                        var n = Math.sqrt(flat.length)
-                        var nR = Math.round(n)
-                        if (nR >= 2 && nR <= maxExtruderCount && Math.abs(n - nR) < 1e-9) {
-                            extruderCount = nR
-                            flushMatrix = flatToMatrix(flat, nR)
+                        let n = Math.sqrt(flat.length)
+                        let nR = Math.round(n)
+                        if (nR >= 2 && nR <= root.maxExtruderCount && Math.abs(n - nR) < 1e-9) {
+                            root.extruderCount = nR
+                            root.flushMatrix = root.flatToMatrix(flat, nR)
                         }
                     }
                 }
@@ -301,6 +309,7 @@ CxDialog {
                         model: matrixWrap.n
 
                         Rectangle {
+                            id: sourceSlot
                             required property int index
                             width: matrixWrap.cellWidth
                             height: matrixWrap.cellHeight
@@ -311,15 +320,15 @@ CxDialog {
                                 width: 16
                                 height: 16
                                 radius: Theme.radiusMD
-                                color: root.filamentColourAt(index)
+                                color: root.filamentColourAt(sourceSlot.index)
                                 border.color: Theme.borderDefault
                                 border.width: 1
 
                                 Text {
                                     anchors.centerIn: parent
-                                    text: index + 1
+                                    text: sourceSlot.index + 1
                                     color: root.badgeTextColour(
-                                                root.filamentColourAt(index))
+                                                root.filamentColourAt(sourceSlot.index))
                                     font.pixelSize: Theme.fontSizeXS
                                     font.bold: true
                                 }
@@ -345,6 +354,7 @@ CxDialog {
                         model: matrixWrap.n
 
                         Rectangle {
+                            id: targetSlot
                             required property int index
                             width: matrixWrap.cornerWidth
                             height: matrixWrap.cellHeight
@@ -358,15 +368,15 @@ CxDialog {
                                 width: 16
                                 height: 16
                                 radius: Theme.radiusMD
-                                color: root.filamentColourAt(index)
+                                color: root.filamentColourAt(targetSlot.index)
                                 border.color: Theme.borderDefault
                                 border.width: 1
 
                                 Text {
                                     anchors.centerIn: parent
-                                    text: index + 1
+                                    text: targetSlot.index + 1
                                     color: root.badgeTextColour(
-                                                root.filamentColourAt(index))
+                                                root.filamentColourAt(targetSlot.index))
                                     font.pixelSize: Theme.fontSizeXS
                                     font.bold: true
                                 }
@@ -429,8 +439,8 @@ CxDialog {
                                     color: {
                                         if (!enabled)
                                             return Theme.textTertiary
-                                        var v = Number(text)
-                                        if (v < root.minFlushVolume
+                                        var v = root.parseLocaleNumber(text)
+                                        if (!isFinite(v) || v < root.minFlushVolume
                                                 || v > root.maxFlushVolume)
                                             return Theme.statusError
                                         var reference = root.referenceMatrix[cellRect.rowIndex][cellRect.columnIndex]
@@ -439,9 +449,14 @@ CxDialog {
                                         return Theme.textPrimary
                                     }
                                     onEditingFinished: {
-                                        var value = Number(text)
-                                        if (!isFinite(value))
+                                        var value = root.parseLocaleNumber(text)
+                                        if (!isFinite(value)) {
+                                            text = Qt.binding(function() {
+                                                return root.flushMatrix[cellRect.rowIndex] !== undefined
+                                                    ? root.flushMatrix[cellRect.rowIndex][cellRect.columnIndex] : "0"
+                                            })
                                             return
+                                        }
                                         // Clamp into the valid window before
                                         // writing back (limitDisplayVal,
                                         // WipingDialog.html:481-489: [0,
@@ -450,8 +465,12 @@ CxDialog {
                                                              value,
                                                              root.maxFlushVolume))
                                         var matrix = root.copyMatrix(root.flushMatrix)
-                                        matrix[rowIndex][columnIndex] = value
+                                        matrix[cellRect.rowIndex][cellRect.columnIndex] = value
                                         root.flushMatrix = matrix
+                                        text = Qt.binding(function() {
+                                            return root.flushMatrix[cellRect.rowIndex] !== undefined
+                                                ? root.flushMatrix[cellRect.rowIndex][cellRect.columnIndex] : "0"
+                                        })
                                     }
                                 }
                             }
@@ -507,7 +526,7 @@ CxDialog {
                     color: Math.abs(root.flushMultiplier - 1.0) > 0.001
                            ? Theme.statusWarning : Theme.textPrimary
                     onEditingFinished: {
-                        var value = Number(text)
+                        var value = root.parseLocaleNumber(text)
                         if (!isFinite(value)) {
                             text = root.flushMultiplier.toFixed(2)
                             return
@@ -532,7 +551,7 @@ CxDialog {
                     implicitHeight: 25
                     text: root.minFlushVolume.toFixed(1)
                     onEditingFinished: {
-                        var value = Number(text)
+                        var value = root.parseLocaleNumber(text)
                         if (!isFinite(value)) {
                             text = root.minFlushVolume.toFixed(1)
                             return
@@ -589,10 +608,10 @@ CxDialog {
                 // ConfigViewModel QSettings channel (upstream
                 // flush_multiplier, WipeTowerDialog.cpp:245-246).
                 onClicked: {
-                    if (configVm && flushMatrix && flushMatrix.length > 0)
-                        configVm.wizardSaveFlushVolumes(root.copyMatrix(flushMatrix))
-                    if (configVm)
-                        configVm.setFlushMultiplier(root.flushMultiplier)
+                    if (root.configVm && root.flushMatrix && root.flushMatrix.length > 0)
+                        root.configVm.wizardSaveFlushVolumes(root.copyMatrix(root.flushMatrix))
+                    if (root.configVm)
+                        root.configVm.setFlushMultiplier(root.flushMultiplier)
                     root.accept()
                 }
             }

@@ -104,6 +104,10 @@ void DuetHostClient::connectToDuet(
                  }
                }
                // (:127-138) the rrf probe failed -> try the DSF status.
+               if (handle && handle->isCancelled()) {
+                 onDone(ConnectionType::Error, QString());
+                 return;
+               }
                const QUrl dsfUrl(
                    QUrl(makeHostUrl(m_config.url, QStringLiteral("machine/status"))));
                requestGet(nam, dsfUrl,
@@ -162,6 +166,7 @@ void DuetHostClient::startPrint(
         onDone(false, caError);
       return;
     }
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QByteArrayLiteral("application/x-www-form-urlencoded"));
     QNetworkReply *reply = nam->post(request, command.toUtf8());
     QObject::connect(reply, &QNetworkReply::finished, reply, [reply, onDone] {
       reply->deleteLater();

@@ -2,7 +2,6 @@ import QtQuick
 pragma ComponentBehavior: Bound
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtQuick.Dialogs
 import OWzx
 
 Item {
@@ -43,7 +42,7 @@ Item {
     property int sidebarDockArea: 0   // 0=Left, 1=Right
     // sidebar 操作回调 (转发到 Backend, 由 main.qml 注入)
     property var sidebarToggleRequested: null
-    property var sidebarWidthChanged: null
+    property var sidebarWidthChangeRequested: null
     property real rightOverlayWidth: 0
     focus: true
     // CANVAS-FOCUS: upstream plater letter keys are canvas events -- they
@@ -170,8 +169,8 @@ Item {
         id: objectLayersDialog
         editorVm: root.editorVm
         objectIndex: root.editorVm ? root.editorVm.selectedObjectIndex : -1
-        onOpened: viewport3d.layerEditingInputActive = true
-        onClosed: viewport3d.layerEditingInputActive = false
+        onOpened: root.viewport3d.layerEditingInputActive = true
+        onClosed: root.viewport3d.layerEditingInputActive = false
     }
 
     // RG-R15-01: the "L" plater accelerator opens the same variable-layer
@@ -404,10 +403,10 @@ Item {
                 configVm: root.configVm
                 processCategory: root.processCategory
                 // X6 补全: volume double-click fit passthrough.
-                viewportRef: viewport3dRef
+                viewportRef: root.viewport3dRef
                 _isRightDocked: root.sidebarDockArea === 1   // sdaRight
                 toggleRequested: root.sidebarToggleRequested
-                widthChangeRequested: root.sidebarWidthChanged
+                widthChangeRequested: root.sidebarWidthChangeRequested
                 onExportRequested: root.openExportDialog()
                 // X6: the object-list panel already resolved the menu family
                 // against the shared VM context (same surface the canvas
@@ -434,7 +433,7 @@ Item {
                     id: prepareNavigator
                     anchors.fill: parent
                     z: 99
-                    viewport: viewport3d
+                    viewport: root.viewport3d
                 }
 
                 // Keep the scrollable plate rail below the action toolbar.
@@ -533,7 +532,7 @@ Item {
                 // Hover tooltip (upstream show_tooltip, PartPlate.cpp:1141:
                 // the icon action hint renders at the cursor).
                 Rectangle {
-                    readonly property var hover: viewport3d ? viewport3d.plateIconHover : ({})
+                    readonly property var hover: root.viewport3d ? root.viewport3d.plateIconHover : ({})
                     readonly property int hoverIcon:
                         hover && hover.icon !== undefined ? hover.icon : -1
                     // S1: lock state reads the plateIconStates cluster binding
@@ -655,7 +654,7 @@ Item {
             RowLayout {
                 id: warningContent
                 anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
-                anchors.leftMargin: 14; anchors.rightMargin: 14
+                anchors.leftMargin: Theme.spacingSM + Theme.spacingMD; anchors.rightMargin: Theme.spacingSM + Theme.spacingMD
                 spacing: 8
                 Text {
                     id: warningIcon
@@ -741,7 +740,7 @@ Item {
             function onCurrentPlateIndexChanged() { root.requestGLThumbnail() }
             // MP5 (dev plan 多盘 2026-10-20): slice-all advance hands the
             // view to the newly-current plate (upstream select_plate_view).
-            function onSliceAllAdvanced(plateIndex) { viewport3d.requestZoomToPlate(plateIndex) }
+            function onSliceAllAdvanced(plateIndex) { root.viewport3d.requestZoomToPlate(plateIndex) }
             function onSceneTopologyChanged() { sessionThumbScheduler.restart() }
             function onPlateChanged() { if (!sessionThumbScheduler.running) sessionThumbScheduler.start() }
             function onTransformChanged() { sessionThumbScheduler.restart() }
@@ -753,7 +752,7 @@ Item {
         // PartPlate::setThumbnail for project save
         // (Plater::update_plate_thumbnails).
         Connections {
-            target: viewport3d
+            target: root.viewport3d
             function onThumbnailCaptured() { /* per-plate path below does the routing */ }
             // Phase 156 (CLOS-03): per-plate capture delivery. Routes the
             // captured bytes back into PartPlate::setThumbnail via the
@@ -772,8 +771,8 @@ Item {
                     return
                 }
                 root.editorVm.setPlateThumbnailFromBase64(plateIndex, data)
-                if (viewport3d)
-                    viewport3d.requestThumbnailCapture(plateIndex, 128, 1)
+                if (root.viewport3d)
+                    root.viewport3d.requestThumbnailCapture(plateIndex, 128, 1)
             }
         }
 

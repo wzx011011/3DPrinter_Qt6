@@ -1,0 +1,37 @@
+diff --git a/src/libslic3r/PrintApply.cpp b/src/libslic3r/PrintApply.cpp
+--- a/src/libslic3r/PrintApply.cpp
++++ b/src/libslic3r/PrintApply.cpp
+@@ -667,9 +667,30 @@
+     assert(! its.indices.empty());
+ 
+     PrintObjectRegions::BoundingBox bbox(m * its.vertices[its.indices.front()(0)]);
+-    for (const stl_triangle_vertex_indices &tri : its.indices)
+-        for (int i = 0; i < 3; ++ i)
+-            bbox.extend(m * its.vertices[tri(i)]);
++    constexpr size_t cache_size = 1024;
++    if (its.indices.size() < 4 * cache_size) {
++        for (const stl_triangle_vertex_indices &tri : its.indices)
++            for (int i = 0; i < 3; ++ i)
++                bbox.extend(m * its.vertices[tri(i)]);
++    } else {
++        // Nearby triangles tend to share vertices. Reuse their transformed points
++        // without changing the sequence of points passed to the bounding box.
++        struct TransformedVertex {
++            int index = -1;
++            Vec3f point;
++        };
++        std::array<TransformedVertex, cache_size> cache;
++        for (const stl_triangle_vertex_indices &tri : its.indices)
++            for (int i = 0; i < 3; ++ i) {
++                const int index = tri(i);
++                TransformedVertex &entry = cache[size_t(index) & (cache_size - 1)];
++                if (entry.index != index) {
++                    entry.point = m * its.vertices[index];
++                    entry.index = index;
++                }
++                bbox.extend(entry.point);
++            }
++    }
+     bbox.min() -= Vec3f(offset, offset, float(EPSILON));
+     bbox.max() += Vec3f(offset, offset, float(EPSILON));
+     return bbox;

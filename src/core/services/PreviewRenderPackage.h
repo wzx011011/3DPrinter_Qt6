@@ -191,7 +191,6 @@ struct PreviewSourceLineSpan
   int lineNumber = 0;
   int moveIndex = -1;
   qsizetype offset = 0;
-  qsizetype length = 0;
 };
 
 struct PreviewSourceIndex
@@ -214,14 +213,7 @@ struct PreviewSourceIndex
   {
     return !lineSpans.empty() ? lineSpans[size_t(idx)].moveIndex : sourceLines[idx].moveIndex;
   }
-  QString lineTextAt(int idx) const
-  {
-    if (!lineSpans.empty()) {
-      const auto &s = lineSpans[size_t(idx)];
-      return QString::fromUtf8(textArena.constData() + s.offset, s.length);
-    }
-    return sourceLines[idx].text;
-  }
+  QString lineTextAt(int idx) const;
 
   size_t estimatedMemoryBytes() const;
 };

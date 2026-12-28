@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Controls
 import OWzx
 
 ColumnLayout {
@@ -66,7 +65,7 @@ ColumnLayout {
         Canvas {
             id: plot
             anchors.fill: parent
-            anchors.margins: 10
+            anchors.margins: Theme.insetMD
             property var samples: root.preview.curve || []
             property var points: root.points
             property int selected: graph.selected
@@ -116,25 +115,25 @@ ColumnLayout {
             anchors.fill: parent
             preventStealing: true
             cursorShape: Qt.CrossCursor
-            property int drag: -1
+            property int dragIndex: -1
             function hit(mouse) {
                 return root.points.findIndex(p => Math.abs(mouse.x - plot.x - p.x * plot.width) < 10
                                            && Math.abs(mouse.y - plot.y - plot.py(p.y)) < 10)
             }
             function edit(mouse) {
-                return root.vm.moveAnchor(drag, (mouse.x - plot.x) / plot.width,
+                return root.vm.moveAnchor(dragIndex, (mouse.x - plot.x) / plot.width,
                                           0.9 - 0.8 * (mouse.y - plot.y) / plot.height)
             }
             onPressed: mouse => {
                 graph.forceActiveFocus()
-                drag = hit(mouse)
-                if (drag < 0)
-                    drag = edit(mouse)
-                graph.selected = drag
+                dragIndex = hit(mouse)
+                if (dragIndex < 0)
+                    dragIndex = edit(mouse)
+                graph.selected = dragIndex
             }
-            onPositionChanged: mouse => { if (pressed && drag >= 0) edit(mouse) }
-            onReleased: drag = -1
-            onCanceled: drag = -1
+            onPositionChanged: mouse => { if (pressed && dragIndex >= 0) edit(mouse) }
+            onReleased: dragIndex = -1
+            onCanceled: dragIndex = -1
             onDoubleClicked: mouse => { root.vm.removeAnchor(hit(mouse)); graph.selected = 0 }
         }
     }

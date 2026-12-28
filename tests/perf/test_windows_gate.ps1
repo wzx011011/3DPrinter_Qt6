@@ -29,6 +29,18 @@ function Assert-Rejected([scriptblock]$Check, [string]$Reason) {
 
 . (Join-Path $root 'packaging/windows/release.ps1')
 . $functions['Get-VerificationSuites']
+. $functions['Get-RegisteredVehicleSuites']
+. $functions['Test-VehicleInventory']
+. $functions['Get-ShowIncludesEncoding']
+. $functions['Test-CachedDependencyPaths']
+. $functions['Write-Stage']
+# Identical localized /showIncludes lines from consoles with different
+# code pages. Keep the fixture bytes independent of the script encoding.
+$cp936 = [byte[]](0xd7,0xa2,0xd2,0xe2,0x3a,0x20,0xb0,0xfc,0xba,0xac,0xce,0xc4,0xbc,0xfe,0x3a)
+$cpUtf8 = [byte[]](0xe6,0xb3,0xa8,0xe6,0x84,0x8f,0x3a,0x20,0xe5,0x8c,0x85,0xe5,0x90,0xab,0xe6,0x96,0x87,0xe4,0xbb,0xb6,0x3a)
+Assert-True ((Get-ShowIncludesEncoding $cp936) -eq 936) 'Recognize a CP936 showIncludes prefix'
+Assert-True ((Get-ShowIncludesEncoding $cpUtf8) -eq 65001) 'Recognize a UTF-8 showIncludes prefix'
+Assert-True ((Get-ShowIncludesEncoding ([Text.Encoding]::ASCII.GetBytes('Note: including file: x.h'))) -eq 0) 'Leave other toolchain languages unchanged'
 $commit = 'a' * 40
 $candidate = 'refs/heads/candidate/windows-verify-20261221'
 foreach ($eventName in 'push','workflow_dispatch') {
@@ -46,9 +58,19 @@ Assert-Rejected { Get-WindowsReleaseIdentity push refs/heads/main $commit } 'Oth
 Assert-Rejected { Get-WindowsReleaseIdentity push refs/tags/latest $commit } 'Non-version tag is rejected'
 Assert-Rejected { Get-WindowsReleaseIdentity pull_request $candidate $commit } 'Unexpected events fail closed'
 
-$discovery = '{"tests":[{"name":"AppToolTests"},{"name":"ColorRecipeTests"},{"name":"CadSandboxTests"},{"name":"ParamRegressionComparatorTests"},{"name":"PatchStateCheck"}]}'
+$discovery = '{"tests":[{"name":"AppToolTests"},{"name":"ColorRecipeTests","command":["C:/build/ColorRecipeTests.exe"]},{"name":"CadSandboxTests","command":["C:/Python312/python.exe","-B","-m","unittest","tests.cad.test_build123d_sandbox","-v"]},{"name":"ThreejsSandboxTests","command":["C:/Python312/python.exe","-B","-m","unittest","tests.cad.test_threejs_sandbox","-v"]},{"name":"ParamRegressionComparatorTests","command":["C:/Python312/python.exe","-B","-m","unittest","tests.param_regression.test_gcode_compare"]},{"name":"VehicleFitTests","command":["C:/cmake/bin/cmake.exe","-E","env","OWZX_FIT_QT_TEST=C:/build/QmlInteractiveUiTests.exe","C:/Users/runner/.cache/owzx-vehicle-fit/Scripts/python.exe","-I","-B","tests/cad/vehicle_fit_checks.py"]},{"name":"VehiclePanelTests","command":["C:/Users/runner/.cache/owzx-vehicle-fit/Scripts/python.exe","-I","-B","tests/cad/test_panel_parts.py"]},{"name":"CustomScriptTests","command":["C:/Python312/python.exe","-B","tests/custom.py"]},{"name":"PatchStateCheck"}]}'
 $suites = @(Get-VerificationSuites @('AppToolTests') $discovery)
 Assert-True (($suites -join ',') -ceq 'AppToolTests,ColorRecipeTests') 'Add configured Qt suites once without requiring absent platform targets or scripts'
+$vehicle = @(Get-RegisteredVehicleSuites $discovery)
+Assert-True (($vehicle -join ',') -ceq 'VehicleFitTests,VehiclePanelTests') 'Discover registered vehicle Python CTests separately for post-build CTest execution'
+$fit = 'C:\Users\runner\.cache\owzx-vehicle-fit\Scripts\python.exe'
+Assert-True (Test-VehicleInventory $discovery $fit) 'Reuse matching vehicle interpreter and Qt integration'
+Assert-True (Test-VehicleInventory '{"tests":[]}' '') 'No vehicle registration without the optional interpreter'
+Assert-True (!(Test-VehicleInventory $discovery '')) 'Removed interpreter invalidates the old registration'
+Assert-True (!(Test-VehicleInventory '{"tests":[]}' $fit)) 'New interpreter requires configuration'
+Assert-True (!(Test-VehicleInventory $discovery 'D:\runtime\python.exe')) 'Changed interpreter requires configuration'
+Assert-True (!(Test-VehicleInventory ($discovery.Replace('VehiclePanelTests','OtherTests')) $fit)) 'Both Python suites must be registered'
+Assert-True (!(Test-VehicleInventory ($discovery.Replace('OWZX_FIT_QT_TEST=', 'IGNORED=')) $fit)) 'Vehicle integration must run the real Qt test binary'
 Assert-Rejected { Get-VerificationSuites @('AppToolTests','VisualRegressionTests') $discovery } 'Missing mandatory suite blocks discovery'
 
 . $functions['Invoke-QtTestReport']
@@ -94,6 +116,32 @@ $null = New-Item -ItemType Directory -Path $here
 $oldReport = $env:PERF_BENCH_REPORT
 Push-Location $here
 try {
+    $kit = (New-Item -ItemType Directory -Path (Join-Path $here 'kit')).FullName
+    $oldBuild = (New-Item -ItemType Directory -Path (Join-Path $here 'legacy')).FullName
+    $staged = (New-Item -ItemType Directory -Path (Join-Path $here 'staged')).FullName
+    Set-Content -LiteralPath "$oldBuild/Qt6Lottie.dll" -Value 'stale'
+    Set-Content -LiteralPath "$oldBuild/TKDESTEP.dll" -Value 'needed'
+    Copy-WindowsNativeLibraries $oldBuild $staged
+    Assert-True ((Test-Path "$staged/TKDESTEP.dll") -and !(Test-Path "$staged/Qt6Lottie.dll")) 'Stage OCCT without importing stale Qt DLLs'
+    # Reuse a real version resource without assuming Qt is already installed.
+    foreach ($lib in 'Qt6Core.dll','Qt6Quick.dll','Qt6Qml.dll') {
+        Copy-Item -LiteralPath ([object].Assembly.Location) -Destination "$kit/$lib"
+        Copy-Item -LiteralPath "$kit/$lib" -Destination $staged
+    }
+    Assert-WindowsQtRuntime $staged $kit
+    $null = New-Item -ItemType Directory -Path "$staged/position"
+    Set-Content -LiteralPath "$staged/position/qtposition_nmea.dll" -Value 'NMEA'
+    Assert-Rejected { Assert-WindowsQtRuntime $staged $kit } 'Reject NMEA without Qt Serial Port'
+    Copy-Item "$kit/Qt6Core.dll" "$kit/Qt6SerialPort.dll"
+    Copy-Item "$kit/Qt6SerialPort.dll" $staged
+    Assert-WindowsQtRuntime $staged $kit
+    Copy-Item "$oldBuild/Qt6Lottie.dll" $staged
+    Assert-Rejected { Assert-WindowsQtRuntime $staged $kit } 'Reject foreign Qt runtime'
+
+    $cache = Join-Path $here 'CMakeCache.txt'
+    Set-Content -LiteralPath $cache -Value 'CGAL_DIR:PATH=E:/deps/CGAL/lib/cmake/CGAL'
+    Assert-True (Test-CachedDependencyPaths $cache @('-DCGAL_DIR=E:\deps\CGAL\lib\cmake\CGAL\')) 'Reuse the same CGAL package after path normalization'
+    Assert-True (!(Test-CachedDependencyPaths $cache @('-DCGAL_DIR=E:/deps/other/lib/cmake/CGAL'))) 'Invalidate the configure cache for a changed CGAL package'
     $header = Join-Path $here 'buildinfo.h'
     Set-Content -LiteralPath $header -Value '#define OWZX_VERSION "2.4.1-rc1+build5"'
     Assert-True ((Get-WindowsPackageVersion $header $tag.Version) -ceq $tag.Version) 'Compile and installer versions agree'

@@ -96,79 +96,62 @@ PrintHostUploadHandle *OctoPrintHostClient::upload(QNetworkAccessManager *nam,
                                                    const PrintHostUploadCallbacks &callbacks) const
 {
   auto *handle = new PrintHostUploadHandle();
-  // The callbacks must outlive the lambdas; share one copy across stages.
-  auto sharedCallbacks = std::make_shared<PrintHostUploadCallbacks>(callbacks);
+  const auto session = std::make_shared<PrintHostUploadSession>(handle, callbacks);
   const QString filename =
       QFileInfo(req.uploadPath.isEmpty() ? req.sourcePath : req.uploadPath).fileName();
   // The "path" field is the TARGET directory (upload_path.parent_path(),
-  // OctoPrint.cpp:413-414); empty when no target path was requested.
-  const QString parentPath =
-      req.uploadPath.isEmpty() ? QString() : QFileInfo(req.uploadPath).dir().path();
+  // OctoPrint.cpp:413-414); empty when no target path was requested or when
+  // uploadPath is a bare filename (QFileInfo::dir().path() returns ".").
+  QString parentPath;
+  if (!req.uploadPath.isEmpty()) {
+    parentPath = QFileInfo(req.uploadPath).dir().path();
+    if (parentPath == QLatin1String("."))
+      parentPath.clear();
+  }
 
   // Stage 1: the upstream pre-test (OctoPrint.cpp:418-422) -- failure hands
   // the test message to error_fn and aborts without POSTing.
-  runTest(nam, handle, [this, nam, req, sharedCallbacks, handle, filename, parentPath](
-                           const PrintHostTestOutcome &outcome) {
-    if (handle->isCancelled()) {
-      sharedCallbacks->onCancelled();
-      return;
-    }
-    if (!outcome.ok) {
-      if (sharedCallbacks->onError)
-        sharedCallbacks->onError(outcome.message);
-      return;
-    }
-    if (req.sourcePath.isEmpty()) {
-      if (sharedCallbacks->onError)
-        sharedCallbacks->onError(QObject::tr("Upload source file is missing."));
-      return;
-    }
-    auto *sourceFile = new QFile(req.sourcePath);
-    if (!sourceFile->open(QIODevice::ReadOnly)) {
-      delete sourceFile;
-      if (sharedCallbacks->onError)
-        sharedCallbacks->onError(QObject::tr("Cannot open source file: %1")
-                                     .arg(req.sourcePath));
-      return;
-    }
+  runUploadPretest(
+      nam, req, handle, session,
+      [this, nam, req, callbacks, handle, filename, parentPath](QFile *sourceFile) {
+        // Stage 2: POST api/files/local (OctoPrint.cpp:460-478).
+        auto *multiPart = new QHttpMultiPart(QHttpMultiPart::FormDataType);
+        QHttpPart printPart;
+        printPart.setHeader(QNetworkRequest::ContentDispositionHeader,
+                            QStringLiteral("form-data; name=\"print\""));
+        const bool startPrint = (req.postAction & PostActionStartPrint) != 0;
+        printPart.setBody(startPrint ? "true" : "false");
+        multiPart->append(printPart);
 
-    // Stage 2: POST api/files/local (OctoPrint.cpp:460-478).
-    auto *multiPart = new QHttpMultiPart(QHttpMultiPart::FormDataType);
-    QHttpPart printPart;
-    printPart.setHeader(QNetworkRequest::ContentDispositionHeader,
-                        QStringLiteral("form-data; name=\"print\""));
-    const bool startPrint = (req.postAction & PostActionStartPrint) != 0;
-    printPart.setBody(startPrint ? "true" : "false");
-    multiPart->append(printPart);
+        QHttpPart pathPart;
+        pathPart.setHeader(QNetworkRequest::ContentDispositionHeader,
+                           QStringLiteral("form-data; name=\"path\""));
+        pathPart.setBody(parentPath.toUtf8());
+        multiPart->append(pathPart);
 
-    QHttpPart pathPart;
-    pathPart.setHeader(QNetworkRequest::ContentDispositionHeader,
-                       QStringLiteral("form-data; name=\"path\""));
-    pathPart.setBody(parentPath.toUtf8());
-    multiPart->append(pathPart);
+        // plateindex: 1-based plate number, only when the upload is a
+        // .gcode.3mf with a selected plate (ORCA note OctoPrint.cpp:473-477,
+        // Plater.cpp:21191-21199).
+        if (req.use3mf && req.plateIndex > 0) {
+          QHttpPart platePart;
+          platePart.setHeader(QNetworkRequest::ContentDispositionHeader,
+                              QStringLiteral("form-data; name=\"plateindex\""));
+          platePart.setBody(QByteArray::number(req.plateIndex));
+          multiPart->append(platePart);
+        }
 
-    // plateindex: 1-based plate number, only when the upload is a
-    // .gcode.3mf with a selected plate (ORCA note OctoPrint.cpp:473-477,
-    // Plater.cpp:21191-21199).
-    if (req.use3mf && req.plateIndex > 0) {
-      QHttpPart platePart;
-      platePart.setHeader(QNetworkRequest::ContentDispositionHeader,
-                          QStringLiteral("form-data; name=\"plateindex\""));
-      platePart.setBody(QByteArray::number(req.plateIndex));
-      multiPart->append(platePart);
-    }
+        QHttpPart filePart;
+        filePart.setHeader(QNetworkRequest::ContentDispositionHeader,
+                           QStringLiteral("form-data; name=\"file\"; filename=\"%1\"")
+                               .arg(filename));
+        filePart.setBodyDevice(sourceFile);
+        sourceFile->setParent(multiPart); // multiPart deletes the file device
+        multiPart->append(filePart);
 
-    QHttpPart filePart;
-    filePart.setHeader(QNetworkRequest::ContentDispositionHeader,
-                       QStringLiteral("form-data; name=\"file\"; filename=\"%1\"")
-                           .arg(filename));
-    filePart.setBodyDevice(sourceFile);
-    sourceFile->setParent(multiPart); // multiPart deletes the file device
-    multiPart->append(filePart);
-
-    requestPostMultiPart(nam, QUrl(makeHostUrl(m_config.url, QStringLiteral("api/files/local"))),
-                         multiPart, handle, *sharedCallbacks);
-  });
+        requestPostMultiPart(
+            nam, QUrl(makeHostUrl(m_config.url, QStringLiteral("api/files/local"))),
+            multiPart, handle, callbacks);
+      });
   return handle;
 }
 

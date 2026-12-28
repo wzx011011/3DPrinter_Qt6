@@ -1,58 +1,96 @@
 #include "CrashHandlerWin.h"
 
-#include <QDateTime>
 #include <QDir>
-#include <QFile>
-#include <QTextStream>
 
 #ifdef Q_OS_WIN
+#include "CrashHandlerWin_p.h"
 #include <windows.h>
 #include <dbghelp.h>
 
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <cwchar>
 #include <mutex>
-#include <atomic>
 
 #pragma comment(lib, "dbghelp.lib")
 
 namespace
 {
-  std::wstring g_dumpDir;
+  constexpr size_t kPathBufLen = 1024;
+  wchar_t g_dumpDir[kPathBufLen] = {};
+  wchar_t g_logPath[kPathBufLen] = {};
   std::once_flag g_once;
+  using CrashHandlerWin::detail::DbgHelpGuard;
 
-  void appendCrashLog(const QString &line)
+  void appendCrashLogRaw(const char *line)
   {
-    const QString path = QString::fromStdWString(g_dumpDir) + QStringLiteral("/crash_stack.log");
-    QFile file(path);
-    if (!file.open(QIODevice::Append | QIODevice::Text))
+    if (g_logPath[0] == L'\0' || !line)
       return;
-    QTextStream out(&file);
-    out << QDateTime::currentDateTime().toString(Qt::ISODateWithMs) << " " << line << "\n";
+
+    HANDLE hFile = CreateFileW(g_logPath,
+                               FILE_APPEND_DATA,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE,
+                               nullptr,
+                               OPEN_ALWAYS,
+                               FILE_ATTRIBUTE_NORMAL,
+                               nullptr);
+    if (hFile == INVALID_HANDLE_VALUE)
+      return;
+
+    SYSTEMTIME st = {};
+    GetLocalTime(&st);
+
+    char outBuf[2048];
+    int n = _snprintf_s(outBuf, sizeof(outBuf), _TRUNCATE,
+                        "%04u-%02u-%02uT%02u:%02u:%02u.%03u %s\n",
+                        static_cast<unsigned>(st.wYear),
+                        static_cast<unsigned>(st.wMonth),
+                        static_cast<unsigned>(st.wDay),
+                        static_cast<unsigned>(st.wHour),
+                        static_cast<unsigned>(st.wMinute),
+                        static_cast<unsigned>(st.wSecond),
+                        static_cast<unsigned>(st.wMilliseconds),
+                        line);
+    if (n > 0)
+    {
+      DWORD written = 0;
+      WriteFile(hFile, outBuf, static_cast<DWORD>(n), &written, nullptr);
+    }
+    CloseHandle(hFile);
   }
 
-  void dumpStackTrace(CONTEXT *ctx)
+  void dumpStackTrace(const CONTEXT *ctx)
   {
+    if (!ctx)
+      return;
+
+    // Copy the exception CONTEXT before calling StackWalk64: StackWalk64
+    // mutates its CONTEXT argument in place on every frame, which would
+    // corrupt ep->ContextRecord before MiniDumpWriteDump records it.
+    CONTEXT ctxCopy = *ctx;
+
     HANDLE process = GetCurrentProcess();
     HANDLE thread = GetCurrentThread();
 
     SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
     if (!SymInitialize(process, nullptr, TRUE))
     {
-      appendCrashLog(QStringLiteral("SymInitialize failed"));
+      appendCrashLogRaw("SymInitialize failed");
       return;
     }
 
     STACKFRAME64 frame = {};
 #if defined(_M_X64)
     DWORD machineType = IMAGE_FILE_MACHINE_AMD64;
-    frame.AddrPC.Offset = ctx->Rip;
-    frame.AddrFrame.Offset = ctx->Rbp;
-    frame.AddrStack.Offset = ctx->Rsp;
+    frame.AddrPC.Offset = ctxCopy.Rip;
+    frame.AddrFrame.Offset = ctxCopy.Rbp;
+    frame.AddrStack.Offset = ctxCopy.Rsp;
 #elif defined(_M_IX86)
     DWORD machineType = IMAGE_FILE_MACHINE_I386;
-    frame.AddrPC.Offset = ctx->Eip;
-    frame.AddrFrame.Offset = ctx->Ebp;
-    frame.AddrStack.Offset = ctx->Esp;
+    frame.AddrPC.Offset = ctxCopy.Eip;
+    frame.AddrFrame.Offset = ctxCopy.Ebp;
+    frame.AddrStack.Offset = ctxCopy.Esp;
 #else
     DWORD machineType = 0;
 #endif
@@ -61,14 +99,14 @@ namespace
     frame.AddrFrame.Mode = AddrModeFlat;
     frame.AddrStack.Mode = AddrModeFlat;
 
-    appendCrashLog(QStringLiteral("=== stack begin ==="));
+    appendCrashLogRaw("=== stack begin ===");
     for (int i = 0; i < 80; ++i)
     {
       if (!StackWalk64(machineType,
                        process,
                        thread,
                        &frame,
-                       ctx,
+                       &ctxCopy,
                        nullptr,
                        SymFunctionTableAccess64,
                        SymGetModuleBase64,
@@ -104,53 +142,85 @@ namespace
       const bool hasSymbol = SymFromAddr(process, frame.AddrPC.Offset, &displacement, symbol) == TRUE;
       const bool hasLine = SymGetLineFromAddr64(process, frame.AddrPC.Offset, &lineDisplacement, &line) == TRUE;
 
+      char msg[1536];
       if (hasSymbol && hasLine)
       {
-        appendCrashLog(QStringLiteral("#%1 0x%2 %3!%4 +0x%5 (%6:%7)")
-                           .arg(i)
-                           .arg(qulonglong(frame.AddrPC.Offset), 0, 16)
-                           .arg(QString::fromLocal8Bit(moduleName))
-                           .arg(QString::fromUtf8(symbol->Name))
-                           .arg(qulonglong(displacement), 0, 16)
-                           .arg(QString::fromLocal8Bit(line.FileName))
-                           .arg(int(line.LineNumber)));
+        _snprintf_s(msg, sizeof(msg), _TRUNCATE, "#%d 0x%llx %s!%s +0x%llx (%s:%lu)",
+                    i,
+                    static_cast<unsigned long long>(frame.AddrPC.Offset),
+                    moduleName,
+                    symbol->Name,
+                    static_cast<unsigned long long>(displacement),
+                    line.FileName,
+                    static_cast<unsigned long>(line.LineNumber));
       }
       else if (hasSymbol)
       {
-        appendCrashLog(QStringLiteral("#%1 0x%2 %3!%4 +0x%5")
-                           .arg(i)
-                           .arg(qulonglong(frame.AddrPC.Offset), 0, 16)
-                           .arg(QString::fromLocal8Bit(moduleName))
-                           .arg(QString::fromUtf8(symbol->Name))
-                           .arg(qulonglong(displacement), 0, 16));
+        _snprintf_s(msg, sizeof(msg), _TRUNCATE, "#%d 0x%llx %s!%s +0x%llx",
+                    i,
+                    static_cast<unsigned long long>(frame.AddrPC.Offset),
+                    moduleName,
+                    symbol->Name,
+                    static_cast<unsigned long long>(displacement));
       }
       else
       {
-        appendCrashLog(QStringLiteral("#%1 0x%2 %3")
-                           .arg(i)
-                           .arg(qulonglong(frame.AddrPC.Offset), 0, 16)
-                           .arg(QString::fromLocal8Bit(moduleName)));
+        _snprintf_s(msg, sizeof(msg), _TRUNCATE, "#%d 0x%llx %s",
+                    i,
+                    static_cast<unsigned long long>(frame.AddrPC.Offset),
+                    moduleName);
       }
+      appendCrashLogRaw(msg);
     }
-    appendCrashLog(QStringLiteral("=== stack end ==="));
+    appendCrashLogRaw("=== stack end ===");
     SymCleanup(process);
   }
 
   LONG WINAPI topLevelFilter(EXCEPTION_POINTERS *ep)
   {
-    const QString ts = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss_zzz"));
-    const DWORD pid = GetCurrentProcessId();
-    const QString dumpPath = QString::fromStdWString(g_dumpDir) +
-                             QStringLiteral("/FramelessDialogDemo_%1_pid%2.dmp").arg(ts).arg(pid);
+    DbgHelpGuard guard;
+    if (guard.nested())
+      return EXCEPTION_EXECUTE_HANDLER;
 
-    appendCrashLog(QStringLiteral("Unhandled exception code=0x%1 at=0x%2")
-                       .arg(ep && ep->ExceptionRecord ? QString::number(ep->ExceptionRecord->ExceptionCode, 16) : QStringLiteral("unknown"))
-                       .arg(ep && ep->ExceptionRecord ? QString::number(qulonglong(ep->ExceptionRecord->ExceptionAddress), 16) : QStringLiteral("unknown")));
+    SYSTEMTIME st = {};
+    GetLocalTime(&st);
+    const DWORD pid = GetCurrentProcessId();
+
+    wchar_t dumpPath[kPathBufLen] = {};
+    _snwprintf_s(dumpPath, _countof(dumpPath), _TRUNCATE,
+                 L"%s\\FramelessDialogDemo_%04u%02u%02u_%02u%02u%02u_%03u_pid%lu.dmp",
+                 g_dumpDir,
+                 static_cast<unsigned>(st.wYear),
+                 static_cast<unsigned>(st.wMonth),
+                 static_cast<unsigned>(st.wDay),
+                 static_cast<unsigned>(st.wHour),
+                 static_cast<unsigned>(st.wMinute),
+                 static_cast<unsigned>(st.wSecond),
+                 static_cast<unsigned>(st.wMilliseconds),
+                 static_cast<unsigned long>(pid));
+
+    char header[256];
+    if (ep && ep->ExceptionRecord)
+    {
+      _snprintf_s(header, sizeof(header), _TRUNCATE,
+                  "Unhandled exception code=0x%lx at=0x%llx",
+                  static_cast<unsigned long>(ep->ExceptionRecord->ExceptionCode),
+                  static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(ep->ExceptionRecord->ExceptionAddress)));
+    }
+    else
+    {
+      _snprintf_s(header, sizeof(header), _TRUNCATE,
+                  "Unhandled exception code=unknown at=unknown");
+    }
+    appendCrashLogRaw(header);
+
+    if (!guard.acquired())
+      return EXCEPTION_EXECUTE_HANDLER;
 
     if (ep && ep->ContextRecord)
       dumpStackTrace(ep->ContextRecord);
 
-    HANDLE hFile = CreateFileW(reinterpret_cast<LPCWSTR>(dumpPath.utf16()),
+    HANDLE hFile = CreateFileW(dumpPath,
                                GENERIC_WRITE,
                                0,
                                nullptr,
@@ -179,12 +249,26 @@ namespace
                                         nullptr,
                                         nullptr);
       CloseHandle(hFile);
-      appendCrashLog(ok ? QStringLiteral("Minidump written: %1").arg(dumpPath)
-                        : QStringLiteral("MiniDumpWriteDump failed: %1").arg(GetLastError()));
+      char statusBuf[1280];
+      if (ok)
+      {
+        char utf8DumpPath[1024] = {};
+        WideCharToMultiByte(CP_UTF8, 0, dumpPath, -1, utf8DumpPath, sizeof(utf8DumpPath), nullptr, nullptr);
+        _snprintf_s(statusBuf, sizeof(statusBuf), _TRUNCATE, "Minidump written: %s", utf8DumpPath);
+      }
+      else
+      {
+        _snprintf_s(statusBuf, sizeof(statusBuf), _TRUNCATE, "MiniDumpWriteDump failed: %lu",
+                    static_cast<unsigned long>(GetLastError()));
+      }
+      appendCrashLogRaw(statusBuf);
     }
     else
     {
-      appendCrashLog(QStringLiteral("CreateFile dump failed: %1").arg(GetLastError()));
+      char errBuf[128];
+      _snprintf_s(errBuf, sizeof(errBuf), _TRUNCATE, "CreateFile dump failed: %lu",
+                  static_cast<unsigned long>(GetLastError()));
+      appendCrashLogRaw(errBuf);
     }
 
     return EXCEPTION_EXECUTE_HANDLER;
@@ -197,7 +281,6 @@ namespace
   // startup race (AI-SIDECAR-STARTUP-RACE ledger entry). A first-chance
   // vectored handler sees them before death: log the faulting context,
   // then always continue so the normal termination proceeds.
-  std::atomic<bool> g_inFailFastHandler{false};
   LONG WINAPI failFastVectoredHandler(EXCEPTION_POINTERS *ep)
   {
     if (!ep || !ep->ExceptionRecord)
@@ -205,17 +288,26 @@ namespace
     const DWORD code = ep->ExceptionRecord->ExceptionCode;
     if (code != 0xC0000409u && code != 0xC0000417u)
       return EXCEPTION_CONTINUE_SEARCH;
-    bool expected = false;
-    if (!g_inFailFastHandler.compare_exchange_strong(expected, true))
+    DbgHelpGuard guard;
+    if (guard.nested())
       return EXCEPTION_CONTINUE_SEARCH;
-    appendCrashLog(QStringLiteral("Fail-fast exception code=0x%1 at=0x%2")
-                       .arg(QString::number(code, 16))
-                       .arg(ep->ExceptionRecord->ExceptionAddress
-                                ? QString::number(qulonglong(reinterpret_cast<uintptr_t>(ep->ExceptionRecord->ExceptionAddress)), 16)
-                                : QStringLiteral("unknown")));
-    if (ep->ContextRecord)
+    char header[256];
+    if (ep->ExceptionRecord->ExceptionAddress)
+    {
+      _snprintf_s(header, sizeof(header), _TRUNCATE,
+                  "Fail-fast exception code=0x%lx at=0x%llx",
+                  static_cast<unsigned long>(code),
+                  static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(ep->ExceptionRecord->ExceptionAddress)));
+    }
+    else
+    {
+      _snprintf_s(header, sizeof(header), _TRUNCATE,
+                  "Fail-fast exception code=0x%lx at=unknown",
+                  static_cast<unsigned long>(code));
+    }
+    appendCrashLogRaw(header);
+    if (guard.acquired() && ep->ContextRecord)
       dumpStackTrace(ep->ContextRecord);
-    g_inFailFastHandler.store(false);
     return EXCEPTION_CONTINUE_SEARCH;
   }
 } // namespace
@@ -231,11 +323,16 @@ namespace CrashHandlerWin
     QDir dir(dumpDir);
     if (!dir.exists())
       dir.mkpath(QStringLiteral("."));
-    g_dumpDir = QDir::toNativeSeparators(dir.absolutePath()).toStdWString();
+    const std::wstring nativeDir = QDir::toNativeSeparators(dir.absolutePath()).toStdWString();
+    wcsncpy_s(g_dumpDir, _countof(g_dumpDir), nativeDir.c_str(), _TRUNCATE);
+    _snwprintf_s(g_logPath, _countof(g_logPath), _TRUNCATE, L"%s\\crash_stack.log", g_dumpDir);
     SetUnhandledExceptionFilter(topLevelFilter);
     // Fail-fast events bypass the unhandled filter; see the handler above.
     AddVectoredExceptionHandler(1, failFastVectoredHandler);
-    appendCrashLog(QStringLiteral("Crash handler installed: %1").arg(dir.absolutePath())); });
+    char installMsg[1280];
+    const QByteArray dirUtf8 = dir.absolutePath().toUtf8();
+    _snprintf_s(installMsg, sizeof(installMsg), _TRUNCATE, "Crash handler installed: %s", dirUtf8.constData());
+    appendCrashLogRaw(installMsg); });
 #else
     Q_UNUSED(dumpDir);
 #endif

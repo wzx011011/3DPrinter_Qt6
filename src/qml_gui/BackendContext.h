@@ -53,6 +53,7 @@ class AiViewModel;
 namespace OWzx {
 class UpdateCheckService;
 class Vibe3DViewModel;
+class MultiViewViewModel;
 class LocalAiViewModel;
 }
 namespace OWzx {
@@ -117,38 +118,39 @@ class BackendContext : public QObject, public OWzx::AppToolUiProvider
   // shared instance on first access; main() fetches it via
   // QQmlEngine::singletonInstance BEFORE loading main.qml (startup-page
   // preference and the two bool flags below must land pre-load).
+  Q_MOC_INCLUDE("qml_gui/BackendTypes.h")
   QML_SINGLETON
   QML_NAMED_ELEMENT(Backend)
-  Q_PROPERTY(QObject *editorViewModel READ editorViewModel CONSTANT)
-  Q_PROPERTY(QObject *previewViewModel READ previewViewModel CONSTANT)
-  Q_PROPERTY(QObject *sceneRenderStore READ sceneRenderStore CONSTANT)
-  Q_PROPERTY(QObject *notificationViewModel READ notificationViewModel CONSTANT)
-  Q_PROPERTY(QObject *themeViewModel READ themeViewModel CONSTANT)
-  Q_PROPERTY(QObject *monitorViewModel READ monitorViewModel CONSTANT)
-  Q_PROPERTY(QObject *configViewModel READ configViewModel CONSTANT)
-  Q_PROPERTY(QObject *homeViewModel READ homeViewModel CONSTANT)
-  Q_PROPERTY(QObject *settingsViewModel READ settingsViewModel CONSTANT)
-  Q_PROPERTY(QObject *projectViewModel READ projectViewModel CONSTANT)
-  Q_PROPERTY(QObject *calibrationViewModel READ calibrationViewModel CONSTANT)
-  Q_PROPERTY(QObject *multiMachineViewModel READ multiMachineViewModel CONSTANT)
+  Q_PROPERTY(EditorViewModel *editorViewModel MEMBER editorViewModel_ CONSTANT)
+  Q_PROPERTY(PreviewViewModel *previewViewModel MEMBER previewViewModel_ CONSTANT)
+  Q_PROPERTY(OWzx::SceneRenderStore *sceneRenderStore MEMBER sceneRenderStore_ CONSTANT)
+  Q_PROPERTY(OWzx::NotificationViewModel *notificationViewModel MEMBER notificationViewModel_ CONSTANT)
+  Q_PROPERTY(OWzx::ThemeViewModel *themeViewModel MEMBER themeViewModel_ CONSTANT)
+  Q_PROPERTY(MonitorViewModel *monitorViewModel MEMBER monitorViewModel_ CONSTANT)
+  Q_PROPERTY(ConfigViewModel *configViewModel MEMBER configViewModel_ CONSTANT)
+  Q_PROPERTY(HomeViewModel *homeViewModel MEMBER homeViewModel_ CONSTANT)
+  Q_PROPERTY(SettingsViewModel *settingsViewModel MEMBER settingsViewModel_ CONSTANT)
+  Q_PROPERTY(ProjectViewModel *projectViewModel MEMBER projectViewModel_ CONSTANT)
+  Q_PROPERTY(CalibrationViewModel *calibrationViewModel MEMBER calibrationViewModel_ CONSTANT)
+  Q_PROPERTY(MultiMachineViewModel *multiMachineViewModel MEMBER multiMachineViewModel_ CONSTANT)
   // Phase 199 (WIZ-01): expose the preset data service to QML so the
   // ConfigWizard can enumerate vendors / printer models / materials /
   // bed surfaces via Q_INVOKABLE. Returned as QObject* to avoid pulling
   // the PresetService header into every QML-facing include.
-  Q_PROPERTY(QObject *presetService READ presetService CONSTANT)
+  Q_PROPERTY(PresetService *presetService MEMBER presetService_ CONSTANT)
   // Phase 239 (ENGN-03): expose the slice engine service the same way the
   // other services are exposed (QObject* CONSTANT). Lets QML/tests observe
   // the engine-level validateWarning / export signals directly.
-  Q_PROPERTY(QObject *sliceService READ sliceService CONSTANT)
+  Q_PROPERTY(SliceService *sliceService MEMBER sliceService_ CONSTANT)
   // Phase 201 (v5.6 AMS Architecture Cleanup): typed viewmodel for
   // AMSSettingsDialog (disconnected by default -- zero fabricated spools).
-  Q_PROPERTY(QObject *amsMaterialsViewModel READ amsMaterialsViewModel CONSTANT)
+  Q_PROPERTY(AmsMaterialsViewModel *amsMaterialsViewModel MEMBER amsMaterialsViewModel_ CONSTANT)
   // Phase 202 (v5.6 Plugin Manager UI Real Backend): service for
   // PluginManagerDialog. Owns the on-disk-discovered plugin registry +
   // persisted enable/install state. install/update honestly report "not
   // wired" (no real download source); uninstall removes the real directory.
-  Q_PROPERTY(QObject *pluginService READ pluginService CONSTANT)
-  Q_PROPERTY(QObject *appSettings READ appSettings CONSTANT)
+  Q_PROPERTY(PluginService *pluginService MEMBER pluginService_ CONSTANT)
+  Q_PROPERTY(AppSettingsService *appSettings MEMBER appSettings_ CONSTANT)
   // feature/cloud-model-library (M2): cloud data-plane backend kind —
   // "creality" (production default: real Creality Cloud OAuth backend) or
   // "mock" (debug seam only, OWZX_ALLOW_MOCK_BACKEND). QML reads it to
@@ -160,22 +162,23 @@ class BackendContext : public QObject, public OWzx::AppToolUiProvider
   // feature/cloud-model-library (M3): model-library webview JS bridge
   // (CXSWGroupInterface protocol). The panel registers it on its WebChannel
   // via attachModelLibraryChannel().
-  Q_PROPERTY(QObject *modelLibraryBridge READ modelLibraryBridge CONSTANT)
+  Q_PROPERTY(ModelLibraryBridge *modelLibraryBridge MEMBER modelLibraryBridge_ CONSTANT)
   // feature/cloud-model-library (M4): downloader behind the mall's
   // 3mf_download_start / models_download_start commands. The QML progress
   // dialog binds it directly.
-  Q_PROPERTY(QObject *modelDownloadService READ modelDownloadService CONSTANT)
+  Q_PROPERTY(ModelDownloadService *modelDownloadService MEMBER modelDownloadService_ CONSTANT)
   // Creality account service (OAuth identity + loopback callback server).
   // Always present; Q_PROPERTY is QObject* like the other services. The
   // login web dialog and the model-library panel read it.
-  Q_PROPERTY(QObject *crealityAuthService READ crealityAuthService CONSTANT)
+  Q_PROPERTY(CrealityAuthService *crealityAuthService MEMBER crealityAuthService_ CONSTANT)
   // AI assistant (OWzx-only, docs/ai-control.md): pure C++ NativeAiAgentRuntime
   // plus optional loopback MCP server for external clients.
-  Q_PROPERTY(QObject *vibe3D READ vibe3D CONSTANT)
-  Q_PROPERTY(QObject *localAi READ localAi CONSTANT)
-  Q_PROPERTY(QObject *aiViewModel READ aiViewModel CONSTANT)
-  Q_PROPERTY(QObject *mcpConfirmation READ mcpConfirmation CONSTANT)
-  Q_PROPERTY(QObject *cadParametricService READ cadParametricService CONSTANT)
+  Q_PROPERTY(OWzx::Vibe3DViewModel *vibe3D MEMBER vibe3D_ CONSTANT)
+  Q_PROPERTY(OWzx::MultiViewViewModel *multiView MEMBER multiView_ CONSTANT)
+  Q_PROPERTY(OWzx::LocalAiViewModel *localAi MEMBER localAi_ CONSTANT)
+  Q_PROPERTY(AiViewModel *aiViewModel MEMBER aiViewModel_ CONSTANT)
+  Q_PROPERTY(OWzx::McpToolConfirmation *mcpConfirmation READ mcpConfirmation CONSTANT)
+  Q_PROPERTY(OWzx::CadParametricService *cadParametricService MEMBER cadParametricService_ CONSTANT)
   Q_PROPERTY(bool aiControlActive READ aiControlActive NOTIFY stateChanged)
   // True when QtWebEngineQuick was enabled at build time (OWZX_ENABLE_WEBENGINE)
   // and not disabled at runtime via OWZX_DISABLE_WEBENGINE.
@@ -478,12 +481,19 @@ public:
 
   // AI assistant (OWzx-only, docs/ai-control.md)
   QObject *vibe3D() const;
+  QObject *multiView() const;
   QObject *localAi() const;
   QObject *aiViewModel() const;
-  QObject *mcpConfirmation() const { return aiRegistry_ ? aiRegistry_->externalConfirmation() : nullptr; }
+  OWzx::McpToolConfirmation *mcpConfirmation() const { return aiRegistry_ ? aiRegistry_->externalConfirmation() : nullptr; }
   QObject *cadParametricService() const;
   bool aiControlActive() const { return aiControlActive_; }
   bool webEngineEnabled() const;
+  /// Records whether Qt6WebEngineQuick::initialize() succeeded before QGuiApplication
+  /// creation (called by main_qml.cpp; defaults to true for unit tests).
+  static void setWebEngineInitialized(bool initialized);
+  /// Orderly teardown invoked on QCoreApplication::aboutToQuit and ~BackendContext
+  /// so child processes and in-flight background jobs stop before process exit.
+  void shutdownForQuit();
   /// Debug seam gate (OWZX_ALLOW_MOCK_BACKEND, see MockBackendGate.h).
   bool mockBackendAllowed() const;
   /// (Re)applies the AI preferences: configures/starts the in-process native
@@ -494,7 +504,7 @@ public:
   bool toggleSidebar() override;
   void ensureEngine(const QString &engine, std::function<void(const QString &)> done) override;
   bool openVibeEditor(const QString &mode, const QString &prompt) override;
-  int currentPage() const;  // also implements AppToolUiProvider::currentPage
+  int currentPage() const override;  // also implements AppToolUiProvider::currentPage
   // WYSIWYG provider extensions (P3/P5) — forward to the existing
   // topbar/dialog entry points so AI tools share the UI's exact flows.
   // systemInfo()/notificationStack()/dismissNotificationById() already exist
@@ -605,7 +615,7 @@ public:
   /// Phase 240 (NOTI-01): dismiss one stacked notification by its id (the
   /// QML toast delegates call this from their per-entry close button /
   /// auto-dismiss timer). Upstream equivalent: PopNotification::close().
-  Q_INVOKABLE void dismissNotificationById(int id);
+  Q_INVOKABLE void dismissNotificationById(int id) override;
   Q_INVOKABLE void confirmNotificationById(int id);
   Q_INVOKABLE void cancelNotificationById(int id);
   /// U3: the progress-notification cancel button (upstream
@@ -714,7 +724,7 @@ public:
   /// Phase 236 (DLG-03): runtime environment dump for SysInfoDialog —
   /// compile-time constants, graphics API / surface format / GL strings
   /// (when a context is current), and key configuration paths.
-  Q_INVOKABLE QVariantMap systemInfo() const;
+  Q_INVOKABLE QVariantMap systemInfo() const override;
   bool configWizardCompleted() const;
   void setConfigWizardCompleted(bool completed);
   /// U04: persisted G-code preview lite-mode flag (QSettings key
@@ -872,7 +882,7 @@ public:
   /// QVariantMap: id/message/title/severity/type/persistent/hasProgress/
   /// cancellable/progressValue/repeatCount/showExportButton/
   /// showPreviewButton/hypertext.
-  QVariantList notificationStack() const;
+  QVariantList notificationStack() const override;
   /// Phase 240 (NOTI-01): number of simultaneously visible notifications.
   int visibleNotificationCount() const { return m_activeNotifications.size(); }
   bool notificationsEnabled() const { return m_notificationsEnabled; }
@@ -1110,9 +1120,11 @@ private:
   // The photo-troubleshoot backend is owned by AiViewModel (created there
   // and mirrored by applyAiSettings) — no member here anymore.
   OWzx::Vibe3DViewModel *vibe3D_ = nullptr;
+  OWzx::MultiViewViewModel *multiView_ = nullptr;
   OWzx::LocalAiViewModel *localAi_ = nullptr;
   AiViewModel *aiViewModel_ = nullptr;
   bool aiControlActive_ = false;
+  bool shutDown_ = false;
 
 
   OWzx::SceneRenderStore *sceneRenderStore_ = nullptr;

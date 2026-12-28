@@ -314,9 +314,6 @@ void VisualRegressionTests::initTestCase()
   // Same type registrations and bundled-font setup as main_qml.cpp /
   // QmlSmokeTests initTestCase, so the pages resolve the identical OWzx
   // module, singletons and font family as the shipped app.
-  qmlRegisterType<RhiViewport>("OWzx", 1, 0, "GLViewport");
-  qmlRegisterType<ConfigOptionFilterProxy>("OWzx", 1, 0,
-                                           "ConfigOptionFilterProxy");
   QFontDatabase::addApplicationFont(
       QStringLiteral(":/qml/assets/fonts/HarmonyOS_Sans_SC_Regular.ttf"));
   QFontDatabase::addApplicationFont(

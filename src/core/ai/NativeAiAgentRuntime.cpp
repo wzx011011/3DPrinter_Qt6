@@ -1018,6 +1018,7 @@ void NativeAiAgentRuntime::dispatchNextModelCall(const QList<VisualAttachment> &
   m_sawAssistantDelta = false;
   m_responseFormat = ResponseFormat::Unknown;
   m_jsonResponse.clear();
+  m_responseOverflow = false;
   m_anthropicParser.reset();
   m_openAiParser.reset();
   // Local official CLI backends share the agent loop but stream NDJSON from a
@@ -1077,6 +1078,16 @@ void NativeAiAgentRuntime::dispatchNextModelCall(const QList<VisualAttachment> &
         return;
     }
     if (m_responseFormat == ResponseFormat::Json) {
+      constexpr qsizetype kMaxJsonResponseBytes = 16 * 1024 * 1024;
+      if (m_responseOverflow)
+        return;
+      if (m_jsonResponse.size() + chunk.size() > kMaxJsonResponseBytes) {
+        m_jsonResponse.clear();
+        m_responseOverflow = true;
+        if (m_activeReply)
+          m_activeReply->abort();
+        return;
+      }
       m_jsonResponse.append(chunk);
       return;
     }
@@ -1570,6 +1581,13 @@ QString NativeAiAgentRuntime::composeInvalidResponseMessage(const SseTurnParseRe
 
 void NativeAiAgentRuntime::onStreamCompleted(int httpStatus, const QString &networkError)
 {
+  if (m_responseOverflow) {
+    m_responseOverflow = false;
+    m_jsonResponse.clear();
+    emit chatError(QStringLiteral("AI response exceeded 16 MiB limit"));
+    finishTurn(true);
+    return;
+  }
   if (!networkError.isEmpty() || (httpStatus > 0 && httpStatus >= 400)) {
     // Graceful multimodal fallback: if a text-only model/endpoint rejects a
     // 4-view image attachment with HTTP 400/422, disable vision attachments

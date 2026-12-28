@@ -419,8 +419,10 @@ class PartPlate {
   int printSequence() const { return m_print_sequence; }
   void setPrintSequence(int seq) { m_print_sequence = seq; }
 
-  int spiralMode() const { return m_spiral_mode; }
-  void setSpiralMode(int mode) { m_spiral_mode = mode; }
+  // An absent override inherits the preset. Explicit Off must survive a 3MF round trip.
+  static PlateSpiralMode spiralModeFromConfig(const Slic3r::DynamicPrintConfig &config);
+  int spiralMode() const { return int(spiralModeFromConfig(m_config)); }
+  void setSpiralMode(int mode);
 
   // v3.2 Phase 31 (FMAP-01/03) + v4.5 Phase 107 (FMAP-02): manual
   // filament->extruder mapping per plate. Mirrors upstream PartPlate.hpp:262-263.
@@ -585,7 +587,6 @@ class PartPlate {
   // Per-plate settings (previously parallel QLists on ProjectService).
   int m_bed_type = 0;                  // PlateBedType
   int m_print_sequence = 0;            // PlatePrintSequence
-  int m_spiral_mode = 0;               // PlateSpiralMode
 
   // v3.2 Phase 31 (FMAP-01) + v4.5 Phase 107 (FMAP-02): manual
   // filament->extruder mapping per plate. Mirrors upstream PartPlate.hpp:262-263

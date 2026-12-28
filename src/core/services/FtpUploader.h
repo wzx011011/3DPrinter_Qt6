@@ -35,6 +35,11 @@ public:
   static QString buildFtpUrl(const QString &host, int port,
                              const QString &accessCode,
                              const QString &remotePath);
+  /// Build the libcurl upload URL (uses ftps:// for implicit TLS on port 990,
+  /// percent-encodes remotePath per segment, and omits credentials so they are
+  /// passed via CURLOPT_USERNAME / CURLOPT_PASSWORD).
+  static QString buildCurlUploadUrl(const QString &host, int port,
+                                    const QString &remotePath);
 
 signals:
   void uploadProgress(int percent);

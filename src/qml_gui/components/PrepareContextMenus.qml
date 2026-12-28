@@ -128,7 +128,7 @@ Item {
                     if (root.configVm) {
                         // Row n is "Filament n"; filamentPresetForSlot is
                         // 0-based (slot 0 = filament 1, as in LeftSidebar). C8.
-                        var preset = root.configVm.filamentPresetForSlot(index - 1)
+                        let preset = root.configVm.filamentPresetForSlot(index - 1)
                         if (preset && preset.length > 0)
                             return preset
                     }
@@ -758,9 +758,12 @@ Item {
         onAboutToShow: ++root.menuRefreshTick
         CxMenuItem {
             text: qsTr("Load...")
-            onTriggered: addPartFileDialogComp.createObject(root, {
-                volumeType: addVolMenu.volumeType
-            }).open()
+            onTriggered: {
+                const dialog = addPartFileDialogComp.createObject(root, {
+                    volumeType: addVolMenu.volumeType
+                }) as FileDialog
+                dialog?.open()
+            }
         }
         MenuSeparator { }
         // Upstream primitive order Cube/Cylinder/Sphere/Cone/Disc/Torus
@@ -1546,7 +1549,7 @@ Item {
             required property int volumeType
             objectName: "prepareAddPartFileDialog"
             title: qsTr("Select a model file to import as a part")
-            nameFilters: ["Model files (*.stl *.obj *.3mf)", "All files (*)"]
+            nameFilters: ["Model files (*.stl *.obj *.glb *.3mf)", "All files (*)"]
             onAccepted: {
                 // FB-R7-07 family: the pick decodes through the single
                 // QML-side decoder Backend.urlToLocalPath, which keeps the

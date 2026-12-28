@@ -39,6 +39,7 @@ void PrintHostUploadHandle::cancel()
   // cancel flag and routes to onCancelled instead of error/finished.
   if (m_reply)
     m_reply->abort();
+  emit cancelled();
 }
 
 void PrintHostUploadHandle::attachReply(QNetworkReply *reply)
@@ -224,6 +225,7 @@ void PrintHostClient::requestPostMultiPartWithReply(
   QString caError;
   if (!applyPrintHostCaFile(&request, m_config.caFile, &caError)) {
     delete multiPart;
+    handle->deleteLater();
     if (callbacks.onError)
       callbacks.onError(caError);
     return;
@@ -326,12 +328,17 @@ void PrintHostClient::requestSendBody(
                        QNetworkRequest::NoLessSafeRedirectPolicy);
   // Uploads carry no transfer timeout: large files legitimately take
   // longer than any fixed limit (same policy as requestPostMultiPart).
+  // Match the existing Qt/libcurl POST default on the wire. A host-specific
+  // Content-Type below takes precedence. The device still streams raw bytes.
+  if (verb == PrintHostBodyVerb::Post)
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QByteArrayLiteral("application/x-www-form-urlencoded"));
   for (const auto &header : extraHeaders)
     request.setRawHeader(header.first, header.second);
   applyAuth(&request, nullptr);
   QString caError;
   if (!applyPrintHostCaFile(&request, m_config.caFile, &caError)) {
     delete body;
+    handle->deleteLater();
     if (callbacks.onError)
       callbacks.onError(caError);
     return;

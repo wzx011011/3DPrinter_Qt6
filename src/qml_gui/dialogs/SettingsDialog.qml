@@ -164,7 +164,7 @@ ApplicationWindow {
 
     function presetIndexForName(name) {
         if (!configVm || !name) return -1
-        for (var i = 0; i < presetNames.length; ++i) {
+        for (let i = 0; i < presetNames.length; ++i) {
             if (configVm.plainPresetName(presetNames[i]) === name)
                 return i
         }
@@ -223,7 +223,7 @@ ApplicationWindow {
             // close request — a refused ✕/Esc looked dead with zero
             // feedback while the guard sat behind another window.
             if (root.configVm && root.configVm.unsavedDialogActive) {
-                var owner = root.configVm.unsavedDialogOwner
+                let owner = root.configVm.unsavedDialogOwner
                 if (owner && owner !== root
                         && typeof owner.surfaceUnsavedGuard === "function")
                     owner.surfaceUnsavedGuard()
@@ -506,7 +506,7 @@ ApplicationWindow {
             // combo box stay crisp in both Light Mode and Dark Mode).
             Rectangle {
                 Layout.fillWidth: true
-                height: 44
+                Layout.preferredHeight: 44
                 color: Theme.bgSurface
 
                 Rectangle {
@@ -695,7 +695,7 @@ ApplicationWindow {
             // show and edit. Hidden when a single column exists.
             Rectangle {
                 Layout.fillWidth: true
-                height: 36
+                Layout.preferredHeight: 36
                 visible: root.optionModel && root.optionModel.variantSwitchVisible
                 color: Theme.bgPanel
 
@@ -727,7 +727,7 @@ ApplicationWindow {
             Rectangle {
                 id: processTabStrip
                 Layout.fillWidth: true
-                height: 38
+                Layout.preferredHeight: 38
                 color: Theme.bgPanel
 
                 TabBar {
@@ -739,9 +739,8 @@ ApplicationWindow {
                                   ? Math.max(0, root.tabPages.map(function(page) { return page.key }).indexOf(root.activeTab))
                                   : 0
                     onCurrentIndexChanged: {
-                        var tab = itemAt(currentIndex)
-                        if (tab)
-                            root.activeTab = tab.pageKey
+                        if (currentIndex >= 0 && currentIndex < root.tabPages.length)
+                            root.activeTab = root.tabPages[currentIndex].key
                     }
 
                     Repeater {

@@ -789,6 +789,13 @@ private slots:
 
 private:
   QString readSource(const QString &relativePath) const;
+  bool registersRhiViewport(const QString &entryPoint) const
+  {
+    const QString types = readExactFile(QStringLiteral("src/qml_gui/BackendTypes.h"));
+    return entryPoint.contains(QStringLiteral("OWzx::registerQmlModule("))
+        && readExactFile(QStringLiteral("src/qml_gui/CMakeLists.txt")).contains(QStringLiteral("BackendTypes.h"))
+        && types.contains(QRegularExpression(QStringLiteral(R"(QML_FOREIGN\(RhiViewport\)\s+QML_NAMED_ELEMENT\(GLViewport\))")));
+  }
   QString readExactFile(const QString &relativePath) const;
   // ICON-QRC (allReferencedToolbarAndDarkIconsExistInQrc): true when
   // assets/icons/<dir>/<name> (plain assets/icons/<name> when dir is
@@ -1308,7 +1315,7 @@ void QmlUiAuditTests::mainRegistersRhiViewportByDefaultWithSoftwareFallback()
             "main_qml.cpp must not keep the retired OpenGL viewport environment gate");
   QVERIFY2(mainCpp.contains(QStringLiteral("qputenv(\"OWZX_RHI_RENDERER\", \"auto\")")),
             "default startup must enable QRhi auto instead of the software viewport");
-  QVERIFY2(mainCpp.contains(QStringLiteral("qmlRegisterType<RhiViewport>(\"OWzx\", 1, 0, \"GLViewport\")")),
+  QVERIFY2(registersRhiViewport(mainCpp),
             "default GLViewport registration must use RhiViewport");
   QVERIFY2(!mainCpp.contains(QStringLiteral("SoftwareViewport")),
             "retired SoftwareViewport must not be registered (D3D11 WARP replaces it)");
@@ -1360,7 +1367,7 @@ void QmlUiAuditTests::mainRegistersRhiViewportOnlyBehindExplicitGate()
            "legacy OpenGL GLViewport registration must stay removed");
   QVERIFY2(!mainCpp.contains(QStringLiteral("SoftwareViewport")),
            "retired SoftwareViewport must not be registered; WARP fallback stays inside RhiViewport");
-  QVERIFY2(mainCpp.contains(QStringLiteral("qmlRegisterType<RhiViewport>(\"OWzx\", 1, 0, \"GLViewport\")")),
+  QVERIFY2(registersRhiViewport(mainCpp),
            "RhiViewport must be registered under the OWzx module GLViewport type");
   QVERIFY2(!verifyScript.contains(QStringLiteral("$env:OWZX_RHI_RENDERER = \"")),
            "canonical verification must not unconditionally enable a QRhi Backend "
@@ -1465,7 +1472,7 @@ void QmlUiAuditTests::legacyOpenGlViewportPathsStayDeleted()
            "OWZX_OPENGL must no longer activate a retired OpenGL viewport path");
   QVERIFY2(!mainCpp.contains(QStringLiteral("qmlRegisterType<GLViewport>")),
            "OpenGL GLViewport must not be registered after retirement");
-  QVERIFY2(mainCpp.contains(QStringLiteral("qmlRegisterType<RhiViewport>(\"OWzx\", 1, 0, \"GLViewport\")")),
+  QVERIFY2(registersRhiViewport(mainCpp),
            "RhiViewport must remain registered under the existing QML type name");
   QVERIFY2(!mainCpp.contains(QStringLiteral("SoftwareViewport")),
            "SoftwareViewport must remain retired after D3D11 WARP migration");
@@ -1915,7 +1922,7 @@ void QmlUiAuditTests::importEntryPointsAdvertiseConsistentModelFormats()
                                       decoded.capturedEnd()) >= 0,
            "Preset export must use the decoded folder for the selected presets");
   // The topbar export path is exercised by batchExportDialogsDecodeUrls.
-  QVERIFY2(mainQml.contains(QStringLiteral("var path = Backend.urlToLocalPath(rawUrl)")),
+  QVERIFY2(mainQml.contains(QStringLiteral("let path = Backend.urlToLocalPath(rawUrl)")),
            "Window drop handler must decode every dropped url through BackendContext::urlToLocalPath");
 }
 
@@ -1935,7 +1942,7 @@ void QmlUiAuditTests::previewRhiRendererBindsPreviewStateAndUsesExactDrawSpans()
     QStringLiteral("renderStore: typeof Backend !== \"undefined\" ? Backend.sceneRenderStore : null"),
     QStringLiteral("layerMin: root.previewVm.currentLayerMin"),
     QStringLiteral("layerMax: root.previewVm.currentLayerMax"),
-    QStringLiteral("moveEnd: root.previewVm.currentMove"),
+    QStringLiteral("moveEnd: root.previewVm.currentMoveEnd"),
     QStringLiteral("showTravelMoves: root.previewVm.showTravelMoves"),
     QStringLiteral("gcodeViewMode: root.previewVm.viewModeIndex")
   };
@@ -1944,7 +1951,7 @@ void QmlUiAuditTests::previewRhiRendererBindsPreviewStateAndUsesExactDrawSpans()
              qPrintable(QStringLiteral("Preview GLViewport must bind %1").arg(binding)));
   }
 
-  QVERIFY2(mainCpp.contains(QStringLiteral("qmlRegisterType<RhiViewport>(\"OWzx\", 1, 0, \"GLViewport\")")),
+  QVERIFY2(registersRhiViewport(mainCpp),
            "Preview normal path must keep RhiViewport registered as GLViewport");
   QVERIFY2(!previewPage.contains(QStringLiteral("SoftwareViewport")),
            "PreviewPage must not instantiate SoftwareViewport directly as the normal path");
@@ -2073,7 +2080,7 @@ void QmlUiAuditTests::previewNormalPathCoversFullWorkflowBindingsAndDiagnostics(
     QStringLiteral("renderStore: typeof Backend !== \"undefined\" ? Backend.sceneRenderStore : null"),
     QStringLiteral("layerMin: root.previewVm.currentLayerMin"),
     QStringLiteral("layerMax: root.previewVm.currentLayerMax"),
-    QStringLiteral("moveEnd: root.previewVm.currentMove"),
+    QStringLiteral("moveEnd: root.previewVm.currentMoveEnd"),
     QStringLiteral("showTravelMoves: root.previewVm.showTravelMoves"),
     QStringLiteral("showBed: root.previewVm.showBed"),
     // Phase 238 (PREV-02): the binding now gates on hasToolPosition (the
@@ -2095,7 +2102,7 @@ void QmlUiAuditTests::previewNormalPathCoversFullWorkflowBindingsAndDiagnostics(
 
   QVERIFY2(mainCpp.contains(QStringLiteral("qputenv(\"OWZX_RHI_RENDERER\", \"auto\")")),
            "Default startup must select the QRhi auto policy");
-  QVERIFY2(mainCpp.contains(QStringLiteral("qmlRegisterType<RhiViewport>(\"OWzx\", 1, 0, \"GLViewport\")")),
+  QVERIFY2(registersRhiViewport(mainCpp),
            "QRhi startup path must register RhiViewport as the GLViewport QML type");
   QVERIFY2(!mainCpp.contains(QStringLiteral("SoftwareViewport")),
            "SoftwareViewport must stay retired (D3D11 WARP replaces it)");
@@ -2757,7 +2764,7 @@ void QmlUiAuditTests::previewRestorationMilestoneHasFinalCleanupCoverage()
              qPrintable(QStringLiteral("Preview restored resource missing from qml.qrc: %1").arg(resource)));
   }
 
-  QVERIFY2(mainCpp.contains(QStringLiteral("qmlRegisterType<RhiViewport>(\"OWzx\", 1, 0, \"GLViewport\")")),
+  QVERIFY2(registersRhiViewport(mainCpp),
            "Normal Preview path must register RhiViewport as GLViewport");
   QVERIFY2(!mainCpp.contains(QStringLiteral("SoftwareViewport")),
            "SoftwareViewport must stay retired after D3D11 WARP migration");
@@ -2770,7 +2777,7 @@ void QmlUiAuditTests::previewRestorationMilestoneHasFinalCleanupCoverage()
     QStringLiteral("renderStore: typeof Backend !== \"undefined\" ? Backend.sceneRenderStore : null"),
     QStringLiteral("layerMin: root.previewVm.currentLayerMin"),
     QStringLiteral("layerMax: root.previewVm.currentLayerMax"),
-    QStringLiteral("moveEnd: root.previewVm.currentMove"),
+    QStringLiteral("moveEnd: root.previewVm.currentMoveEnd"),
     QStringLiteral("showTravelMoves: root.previewVm.showTravelMoves"),
     QStringLiteral("roleVisibility: root.previewVm.roleVisibilityMask"),
     QStringLiteral("showBed: root.previewVm.showBed"),
@@ -4145,7 +4152,7 @@ void QmlUiAuditTests::calibrationAndParameterControlsUseHonestLocalSemantics()
   // S7: whitespace-tolerant absence — any empty `onClicked: { }` handler
   // (any indentation) marks an inert control, not just the exact 28-space
   // layout this audit originally saw.
-  QVERIFY2(amsDialog.contains(QStringLiteral("setSlotMaterial(index, root._materialTypes[idx])"))
+  QVERIFY2(amsDialog.contains(QStringLiteral("setSlotMaterial(traySlot.index, root._materialTypes[idx])"))
                && amsDialog.contains(QStringLiteral("AMS slot color is read-only"))
                && !QRegularExpression(QStringLiteral("onClicked:\\s*\\{\\s*\\}")).match(amsDialog).hasMatch(),
            "W1C: AMS material selection stays functional and color indicators stay honest");
@@ -4813,9 +4820,9 @@ void QmlUiAuditTests::gcode04RhiViewportIsDefaultRegistrationNoSoftwareViewportI
   QVERIFY2(!mainQml.isEmpty(), "Unable to read main_qml.cpp");
   QVERIFY2(!previewPage.isEmpty(), "Unable to read PreviewPage.qml");
 
-  QVERIFY2(mainQml.contains(QStringLiteral("qmlRegisterType<RhiViewport>")),
+  QVERIFY2(registersRhiViewport(mainQml),
            "main_qml.cpp must register RhiViewport as a QML type (GCODE-04 default path)");
-  QVERIFY2(mainQml.contains(QStringLiteral("\"GLViewport\"")),
+  QVERIFY2(readExactFile(QStringLiteral("src/qml_gui/BackendTypes.h")).contains(QStringLiteral("QML_NAMED_ELEMENT(GLViewport)")),
            "RhiViewport must be registered under the QML name 'GLViewport' (GCODE-04 default path)");
   // SoftwareViewport may be present as the QRhi-unavailable fallback, but the
   // retired OWZX_OPENGL path must not reintroduce a separate OpenGL viewport.
@@ -11069,8 +11076,8 @@ void QmlUiAuditTests::dialogReachabilitySourceAudit()
       {QStringLiteral("ExportPresetBundleDialog.qml"), QStringLiteral("showExportPresetBundleDialog()")},
       {QStringLiteral("FilamentGroupPopup.qml"), QStringLiteral("openForCurrentPlate()")},
       {QStringLiteral("SettingsDialog.qml"), QStringLiteral("forwardSettingsRequest(")},
-      {QStringLiteral("PluginsConfigDialog.qml"), QStringLiteral("pluginsDialogLoader.item.openWith(")},
-      {QStringLiteral("DependencyChecklistDialog.qml"), QStringLiteral("dependencyDialogLoader.item.openWith(")},
+      {QStringLiteral("PluginsConfigDialog.qml"), QStringLiteral("pluginsDialog?.openWith(")},
+      {QStringLiteral("DependencyChecklistDialog.qml"), QStringLiteral("dependencyDialog?.openWith(")},
       {QStringLiteral("NetworkTestDialog.qml"), QStringLiteral("networkTestDialog.open()")},
       {QStringLiteral("TroubleshootDialog.qml"), QStringLiteral("troubleshootDialog.open()")},
       // CrashRecoveryDialog: opened from the Backend crashRecoveryAvailable
@@ -11110,6 +11117,7 @@ void QmlUiAuditTests::dialogReachabilitySourceAudit()
       {QStringLiteral("MixedFilamentDialog.qml"), QStringLiteral("mixedFilamentDialog.openFor(")},
       {QStringLiteral("AiEngineDialog.qml"), QStringLiteral("engineDialog.open()")},
       {QStringLiteral("Vibe3DDialog.qml"), QStringLiteral("Backend.vibe3D.open()")},
+      {QStringLiteral("MultiViewDialog.qml"), QStringLiteral("Backend.multiView.open()")},
       {QStringLiteral("NewProjectPresetDialog.qml"), QStringLiteral("presetGuard.begin(")},
   };
 
@@ -11216,9 +11224,9 @@ void QmlUiAuditTests::dialogReachabilitySourceAudit()
   // 3c. WipeTower save path (DLG-02): OK persists the matrix and the service
   // stores it under the upstream key.
   const QString wipeTower = corpus.value(QStringLiteral("dialogs/WipeTowerDialog.qml"));
-  QVERIFY2(wipeTower.contains(QStringLiteral("matrix[rowIndex][columnIndex] = value")),
+  QVERIFY2(wipeTower.contains(QStringLiteral("matrix[cellRect.rowIndex][cellRect.columnIndex] = value")),
            "DLG-02: WipeTowerDialog edits must write back to the matrix");
-  QVERIFY2(wipeTower.contains(QStringLiteral("wizardSaveFlushVolumes(root.copyMatrix(flushMatrix))")),
+  QVERIFY2(wipeTower.contains(QStringLiteral("wizardSaveFlushVolumes(root.copyMatrix(root.flushMatrix))")),
            "DLG-02: WipeTowerDialog OK must persist the edited matrix copy");
   const QString presetSvcHeader = readSource(QStringLiteral("src/core/services/PresetService.h"));
   QVERIFY2(presetSvcHeader.contains(QStringLiteral("saveFlushVolumes")),
@@ -12547,8 +12555,8 @@ void QmlUiAuditTests::architectureBoundaryGuards()
   QVERIFY2(rhiSelectorCpp.contains(QStringLiteral("d3d11-warp")),
            "PHASE-D-RENDER: RhiBackendSelector must support D3D11 WARP fallback");
   const QString platerSource = readExactFile(QStringLiteral("src/qml_gui/pages/Plater.qml"));
-  QVERIFY2(platerSource.contains(QStringLiteral("id: sharedViewport"))
-               && platerSource.contains(QStringLiteral("sharedViewport: sharedViewport")),
+  QVERIFY2(platerSource.contains(QStringLiteral("id: viewportSurface"))
+               && platerSource.contains(QStringLiteral("sharedViewport: viewportSurface")),
            "PHASE-D-VIEWPORT: Plater.qml must own one shared GLViewport injected into Prepare/Preview/Assemble");
   const QStringList phaseDLineBoundedFiles = {
       QStringLiteral("src/qml_gui/Renderer/RhiViewportRenderer.cpp"),

@@ -113,7 +113,7 @@ Item {
 
                 RowLayout {
                     id: transformMiniContent
-                    spacing: 10
+                    spacing: Theme.insetMD
 
                     Text {
                         text: transformMiniPanel.isMoveMode
@@ -274,7 +274,7 @@ Item {
                 RowLayout {
                     id: moveRelativeRow
                     visible: transformMiniPanel.isMoveMode
-                    spacing: 10
+                    spacing: Theme.insetMD
 
                     Text {
                         text: qsTr("相对")
@@ -331,7 +331,7 @@ Item {
                 RowLayout {
                     id: rotateAbsoluteRow
                     visible: transformMiniPanel.isRotateMode
-                    spacing: 10
+                    spacing: Theme.insetMD
 
                     Text {
                         text: qsTr("绝对")
@@ -454,7 +454,7 @@ Item {
                 RowLayout {
                     id: scaleSizeRow
                     visible: transformMiniPanel.isScaleMode
-                    spacing: 10
+                    spacing: Theme.insetMD
 
                     Text {
                         text: qsTr("尺寸")

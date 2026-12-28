@@ -556,16 +556,66 @@ int ProjectService::plateSpiralMode(int plateIndex) const
 bool ProjectService::setPlateSpiralMode(int plateIndex, int mode)
 {
   OWzx::PartPlate *p = m_plateList ? m_plateList->plate(plateIndex) : nullptr;
-  if (!p) return false;
+  if (!p || mode < int(OWzx::PlateSpiralMode::Default) || mode > int(OWzx::PlateSpiralMode::Off))
+    return false;
   p->setSpiralMode(mode);
-  // v5.16 (PLATE-02): spiral_mode is a coBool — ConfigOptionBool does NOT
-  // override setInt (throws), so write via the typed accessor (same as the
-  // 3MF write side / Phase 97 read-side fix).
-  if (auto *opt = p->config().option<Slic3r::ConfigOptionBool>("spiral_mode", true))
-    opt->value = (mode != 0);
   emit projectChanged();
   return true;
 }
+
+// Both Open Project and ordinary 3MF import rebuild plates. Restore the
+// presentation fields and the config consumed by SliceConfigBuilder together.
+void ProjectService::restorePlateOptions(OWzx::PartPlate &plate, int index) const
+{
+  auto &config = plate.config();
+  if (index < pendingPlateLocked_.size())
+    plate.setLocked(pendingPlateLocked_[index]);
+  if (index < pendingPlateBedType_.size()) {
+    const int bed = pendingPlateBedType_[index];
+    plate.setBedType(bed);
+    // btDefault is an absent override. Writing 0 would mask the preset bed.
+    if (bed == int(Slic3r::BedType::btDefault))
+      config.erase("curr_bed_type");
+    else if (auto *opt = config.option("curr_bed_type", true))
+      opt->setInt(bed);
+  }
+  if (index < pendingPlatePrintSeq_.size()) {
+    plate.setPrintSequence(pendingPlatePrintSeq_[index]);
+    syncPlatePrintSequenceConfig(config, plate.printSequence());
+  }
+  if (index < pendingPlateSpiral_.size())
+    plate.setSpiralMode(pendingPlateSpiral_[index]);
+  if (index < pendingPlateFirstLayerSeq_.size() || index < pendingPlateOtherLayersSeq_.size())
+    restorePlateLayerSequences(plate, pendingPlateFirstLayerSeq_.value(index),
+                               pendingPlateOtherLayersSeq_.value(index),
+                               pendingPlateOtherLayersSeqNums_.value(index));
+}
+
+namespace {
+std::vector<int> defaultFilamentOrder(int count)
+{
+  std::vector<int> order;
+  order.reserve(size_t(count));
+  for (int i = 1; i <= count; ++i)
+    order.push_back(i);
+  return order;
+}
+
+bool readFilamentOrder(const QVariantList &values, std::vector<int> &order)
+{
+  if (values.isEmpty())
+    return false;
+  order.reserve(values.size());
+  for (const QVariant &value : values) {
+    bool ok = false;
+    const int id = value.toInt(&ok);
+    if (!ok || id < 1 || std::find(order.begin(), order.end(), id) != order.end())
+      return false;
+    order.push_back(id);
+  }
+  return true;
+}
+} // namespace
 
 // ── 首层耗材顺序（对齐上游 first_layer_print_sequence）──
 
@@ -578,17 +628,11 @@ int ProjectService::plateFirstLayerSeqChoice(int plateIndex) const
 bool ProjectService::setPlateFirstLayerSeqChoice(int plateIndex, int choice)
 {
   OWzx::PartPlate *p = m_plateList ? m_plateList->plate(plateIndex) : nullptr;
-  if (!p) return false;
+  if (!p || (choice != 0 && choice != 1)) return false;
   p->setFirstLayerSeqChoice(choice);
-  // v5.16 (PLATE-03): first_layer_print_sequence is coInts. "Auto" (choice 0)
-  // erases the key so the global default applies — the same semantics
-  // syncPlatePrintSequenceConfig uses for ByDefault print sequence.
-  if (choice == 0)
-    p->config().erase("first_layer_print_sequence");
-  else if (auto *opt = p->config().option<Slic3r::ConfigOptionInts>("first_layer_print_sequence", true)) {
-    const auto &order = p->firstLayerSeqOrder();
-    opt->values.assign(order.begin(), order.end());
-  }
+  if (choice == 1 && p->firstLayerSeqOrder().empty())
+    p->setFirstLayerSeqOrder(defaultFilamentOrder(plateExtruderCount(plateIndex)));
+  writePlateLayerSequences(p->config(), *p);
   emit projectChanged();
   return true;
 }
@@ -608,17 +652,10 @@ bool ProjectService::setPlateFirstLayerSeqOrder(int plateIndex, const QVariantLi
   OWzx::PartPlate *p = m_plateList ? m_plateList->plate(plateIndex) : nullptr;
   if (!p) return false;
   std::vector<int> intOrder;
-  intOrder.reserve(order.size());
-  for (const auto &v : order)
-    intOrder.push_back(v.toInt());
+  if (!readFilamentOrder(order, intOrder))
+    return false;
   p->setFirstLayerSeqOrder(std::move(intOrder));
-  // v5.16 (PLATE-03): keep the config key in sync with the edited order.
-  if (p->firstLayerSeqChoice() != 0) {
-    if (auto *opt = p->config().option<Slic3r::ConfigOptionInts>("first_layer_print_sequence", true)) {
-      const auto &o = p->firstLayerSeqOrder();
-      opt->values.assign(o.begin(), o.end());
-    }
-  }
+  writePlateLayerSequences(p->config(), *p);
   emit projectChanged();
   return true;
 }
@@ -634,9 +671,9 @@ int ProjectService::plateOtherLayersSeqChoice(int plateIndex) const
 bool ProjectService::setPlateOtherLayersSeqChoice(int plateIndex, int choice)
 {
   OWzx::PartPlate *p = m_plateList ? m_plateList->plate(plateIndex) : nullptr;
-  if (!p) return false;
+  if (!p || (choice != 0 && choice != 1)) return false;
   p->setOtherLayersSeqChoice(choice);
-  syncPlateOtherLayersSeqConfig(p);
+  writePlateLayerSequences(p->config(), *p);
   emit projectChanged();
   return true;
 }
@@ -686,11 +723,12 @@ bool ProjectService::addPlateOtherLayersSeqEntry(int plateIndex, int beginLayer,
   OWzx::LayerSeqEntry entry;
   entry.beginLayer = beginLayer;
   entry.endLayer = endLayer;
-  // 默认顺序：按挤出机编号
-  const int extCount = qMax(1, plateObjectCount(plateIndex));
-  for (int i = 0; i < extCount; ++i)
-    entry.extruderOrder.push_back(i);
-  auto entries = p->otherLayersSeqEntries();  // copy (setter replaces)
+  auto entries = p->otherLayersSeqEntries();
+  // All groups must have equal lengths for ParameterUtils. Imported plates
+  // may carry non-contiguous IDs after a virtual-filament remap.
+  entry.extruderOrder = entries.empty() ? defaultFilamentOrder(plateExtruderCount(plateIndex))
+                                        : entries.back().extruderOrder;
+  std::sort(entry.extruderOrder.begin(), entry.extruderOrder.end());
   entries.push_back(std::move(entry));
   // 自动排序（对齐上游 auto-sort）
   std::sort(entries.begin(), entries.end(),
@@ -698,7 +736,7 @@ bool ProjectService::addPlateOtherLayersSeqEntry(int plateIndex, int beginLayer,
               return a.beginLayer < b.beginLayer;
             });
   p->setOtherLayersSeqEntries(std::move(entries));
-  syncPlateOtherLayersSeqConfig(p);
+  writePlateLayerSequences(p->config(), *p);
   emit projectChanged();
   return true;
 }
@@ -711,7 +749,7 @@ bool ProjectService::removePlateOtherLayersSeqEntry(int plateIndex, int entryInd
   if (entryIndex < 0 || entryIndex >= int(entries.size())) return false;
   entries.erase(entries.begin() + entryIndex);
   p->setOtherLayersSeqEntries(std::move(entries));
-  syncPlateOtherLayersSeqConfig(p);
+  writePlateLayerSequences(p->config(), *p);
   emit projectChanged();
   return true;
 }
@@ -732,7 +770,7 @@ bool ProjectService::setPlateOtherLayersSeqRange(int plateIndex, int entryIndex,
               return a.beginLayer < b.beginLayer;
             });
   p->setOtherLayersSeqEntries(std::move(entries));
-  syncPlateOtherLayersSeqConfig(p);
+  writePlateLayerSequences(p->config(), *p);
   emit projectChanged();
   return true;
 }
@@ -744,20 +782,24 @@ bool ProjectService::setPlateOtherLayersSeqOrder(int plateIndex, int entryIndex,
   auto entries = p->otherLayersSeqEntries();
   if (entryIndex < 0 || entryIndex >= int(entries.size())) return false;
   std::vector<int> intOrder;
-  intOrder.reserve(order.size());
-  for (const auto &v : order)
-    intOrder.push_back(v.toInt());
+  if (!readFilamentOrder(order, intOrder) ||
+      (entries.size() > 1 && intOrder.size() != entries[size_t(entryIndex)].extruderOrder.size()))
+    return false;
   entries[size_t(entryIndex)].extruderOrder = std::move(intOrder);
   p->setOtherLayersSeqEntries(std::move(entries));
-  syncPlateOtherLayersSeqConfig(p);
+  writePlateLayerSequences(p->config(), *p);
   emit projectChanged();
   return true;
 }
 
 int ProjectService::plateExtruderCount(int plateIndex) const
 {
-  // Mock 模式：基于平板上的对象数推断耗材数（上限 4）
-  return qMin(qMax(1, plateObjectCount(plateIndex)), 4);
+  if (!m_activeFilamentColours.isEmpty())
+    return int(m_activeFilamentColours.size());
+  if (const auto *config = plateDynamicConfig(plateIndex))
+    if (const auto *colors = config->option<Slic3r::ConfigOptionStrings>("filament_colour"))
+      return std::max(1, int(colors->values.size()));
+  return 1;
 }
 
 QString ProjectService::plateThumbnailBase64(int plateIndex) const

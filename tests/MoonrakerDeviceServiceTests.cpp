@@ -1,4 +1,5 @@
 #include "GenericKlipperStub.h"
+#include "IsolatedTestProfile.h"
 #include "core/services/LanErrorCodes.h"
 #include "core/services/MoonrakerDeviceService.h"
 
@@ -43,34 +44,34 @@ public:
             return false;
         connect(&server_, &QTcpServer::newConnection, this, [this]() {
             QTcpSocket *socket = server_.nextPendingConnection();
-            connect(socket, &QTcpSocket::readyRead, socket, [this, socket]() {
-                buffer_ += socket->readAll();
-                const int split = buffer_.indexOf("\r\n\r\n");
+            connect(socket, &QTcpSocket::readyRead, socket, [this, socket, buffer = QByteArray{}]() mutable {
+                buffer += socket->readAll();
+                const int split = buffer.indexOf("\r\n\r\n");
                 if (split == -1)
                     return;
-                const QByteArray head = buffer_.left(splitPos(buffer_) + 4);
+                const QByteArray head = buffer.left(split + 4);
                 int contentLength = 0;
                 for (const QByteArray &line : head.split('\n')) {
                     if (line.toLower().startsWith("content-length:"))
                         contentLength = line.mid(15).trimmed().toInt();
                 }
-                const QByteArray body = buffer_.mid(splitPos(buffer_) + 4);
+                const QByteArray body = buffer.mid(split + 4);
                 if (body.size() < contentLength)
-                    return; // 等剩余分片
+                    return; // Wait for remaining chunks.
                 lastRequestLine = QString::fromLatin1(
-                    buffer_.left(buffer_.indexOf("\r\n")));
+                    buffer.left(buffer.indexOf("\r\n")));
                 lastBody = body;
                 const QByteArray path =
                     lastRequestLine.section(' ', 1, 1).toLatin1();
                 QByteArray payload;
                 if (path.startsWith("/server/files/upload")) {
-                    ++uploadHits; // Moonraker 上传
+                    ++uploadHits;
                     payload = uploadBody;
                 } else if (path.startsWith("/upload/")) {
-                    ++uploadHits; // 4408 上传：body 含 "OK" 即成功（官方语义）
+                    ++uploadHits;
                     payload = "OK";
                 } else if (path.startsWith("/printer/print/start")) {
-                    ++startHits; // Moonraker 启动
+                    ++startHits;
                     payload = startBody;
                 } else if (path.startsWith("/server/files/list")) {
                     payload = "{\"result\":{\"files\":[{\"name\":\"benchy.gcode\","
@@ -80,7 +81,7 @@ public:
                 }
                 if (trickle && path.startsWith("/upload/")) {
                     socket->write("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n"
-                                  "Connection: close\r\n\r\nOK..."); // body 不发完
+                                  "Connection: close\r\n\r\nOK...");
                 } else {
                     socket->write(QByteArray("HTTP/1.1 200 OK\r\nContent-Length: ")
                                   + QByteArray::number(static_cast<qlonglong>(
@@ -89,7 +90,7 @@ public:
                                   + payload);
                     socket->disconnectFromHost();
                 }
-                buffer_.clear();
+                buffer.clear();
             });
             connect(socket, &QTcpSocket::disconnected, socket,
                     &QTcpSocket::deleteLater);
@@ -99,9 +100,7 @@ public:
     int port() const { return server_.serverPort(); }
 
 private:
-    static int splitPos(const QByteArray &b) { return b.indexOf("\r\n\r\n"); }
     QTcpServer server_;
-    QByteArray buffer_;
 };
 
 class MoonrakerDeviceServiceTests : public QObject
@@ -111,10 +110,10 @@ class MoonrakerDeviceServiceTests : public QObject
   QTemporaryDir dir_;
 
 private slots:
-  void initTestCase() { QVERIFY(dir_.isValid()); }
+  void initTestCase() { QVERIFY(installIsolatedTestProfile(dir_)); }
 
 
-  /// 每个用例前清空持久化设备表（隔离用例间状态）
+  /// Clear persisted device list before each test (isolated profile only).
   void init()
   {
     QSettings s;
@@ -123,17 +122,11 @@ private slots:
     s.sync();
   }
 
-  /// 设备持久化 + 过滤选中（纯本地，无网络）
+  /// Device persistence and selection (local only, no network).
   void persistenceAndSelection()
   {
     QString json;
-    // 作用域内写 → 离开作用域后新实例读
     {
-      QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir_.path());
-      QSettings::setDefaultFormat(QSettings::IniFormat);
-      QCoreApplication::setOrganizationName(QStringLiteral("OWzx"));
-      QCoreApplication::setApplicationName(QStringLiteral("MoonrakerDeviceServiceTests"));
-
       MoonrakerDeviceService svc;
       svc.setProbeHttpsDisabled(true);
       svc.setPortsOverride(9998, 8081);

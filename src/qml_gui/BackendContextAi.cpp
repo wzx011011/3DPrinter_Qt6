@@ -8,6 +8,7 @@
 
 #include "core/ai/AiCliAdapter.h"
 #include "core/services/CadParametricService.h"
+#include "core/services/VehicleReview.h"
 #include "core/services/doctor/SliceDoctorController.h"
 #include "core/ai/McpHttpServer.h"
 #include "core/ai/NativeAiAgentRuntime.h"
@@ -15,9 +16,11 @@
 #include "core/viewmodels/LocalAiViewModel.h"
 #include "core/viewmodels/SettingsViewModel.h"
 
+#include "core/viewmodels/MultiViewViewModel.h"
 #include "core/viewmodels/Vibe3DViewModel.h"
 
 QObject *BackendContext::localAi() const { return localAi_; }
+QObject *BackendContext::multiView() const { return multiView_; }
 QObject *BackendContext::vibe3D() const { return vibe3D_; }
 
 void BackendContext::ensureEngine(const QString &engine, std::function<void(const QString &)> done)
@@ -56,6 +59,7 @@ void BackendContext::initAiServices()
 void BackendContext::applyAiSettings()
 {
   if (!vibe3D_) {
+    multiView_ = new OWzx::MultiViewViewModel(projectService_, editorViewModel_, this);
     vibe3D_ = new OWzx::Vibe3DViewModel(projectService_, editorViewModel_, sliceService_,
                                       cadParametricService_, this);
     vibe3D_->setEngineSetup(localAi_);
@@ -75,6 +79,9 @@ void BackendContext::applyAiSettings()
   aiViewModel_->applyPhotoBackendSettings(local ? QString() : cfg.baseUrl, cfg.apiKey,
                                           cfg.model, local ? QStringLiteral("openai")
                                                            : settingsViewModel_->aiProtocol());
+  const bool vehicleMax = aiEnabled && cfg.protocol == OWzx::AiApiProtocol::CliCodex &&
+                          cfg.model == QLatin1String(OWzx::VehicleFit::reviewModel);
+  multiView_->configureReview(vehicleMax, vehicleMax ? cfg.baseUrl : QString());
   if (aiEnabled) {
     aiRuntime_->configure(cfg);
     vibe3D_->configure(cfg);

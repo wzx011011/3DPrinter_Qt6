@@ -71,6 +71,8 @@ public:
 private:
     void respond(QTcpSocket *socket, const QByteArray &payload, int status = 200)
     {
+        if (!socket)
+            return;
         const QByteArray statusLine = status == 200
             ? QByteArrayLiteral("HTTP/1.1 200 OK\r\n")
             : QByteArrayLiteral("HTTP/1.1 404 Not Found\r\n");

@@ -1,6 +1,8 @@
 // Regression coverage for the shared tool boundary. All model responses are
-// injected. The CAD cases use the real sandbox, a generated box and a fresh project.
+// injected. CAD cases exercise generation on macOS and sandbox refusal elsewhere.
 #include <QtTest>
+#include <QDirIterator>
+#include <QImage>
 #include <QScopeGuard>
 #include <QHostAddress>
 #include <QSemaphore>
@@ -11,11 +13,13 @@
 #include "core/ai/AppToolRegistry.h"
 #include "core/ai/McpHttpServer.h"
 #include "core/ai/NativeAiAgentRuntime.h"
+#include "core/ai/PhotoDiagnosisService.h"
 #include "core/services/ProjectService.h"
 #include "core/services/SliceService.h"
 #include "core/services/UndoRedoManager.h"
 #include "core/viewmodels/AiViewModel.h"
 #include "core/viewmodels/EditorViewModel.h"
+#include "core/viewmodels/HomeViewModel.h"
 #include "core/viewmodels/MonitorViewModel.h"
 #include "core/viewmodels/SettingsViewModel.h"
 
@@ -33,6 +37,31 @@ const QString marker = QStringLiteral("REV02-fictional-secret-77");
 const QString getPreference = QStringLiteral("get_preference");
 const QString setPreference = QStringLiteral("set_preference");
 const QString resetPreference = QStringLiteral("reset_preferences");
+
+#ifndef Q_OS_MACOS
+const QString savedBoxId = QStringLiteral("saved-box");
+
+void verifySandboxRefusal(const QJsonObject &result) {
+  QVERIFY(!result.value("ok").toBool(true));
+  QCOMPARE(result.value("engine").toString(), QStringLiteral("build123d"));
+  QCOMPARE(result.value("errorType").toString(), QStringLiteral("environment_error"));
+  const auto error = result.value("error").toString();
+  QVERIFY2(error.contains(QStringLiteral("OS-enforced CAD sandbox unavailable"))
+               && error.contains(QStringLiteral("model geometry is unchanged")),
+           qPrintable(error));
+  QCOMPARE(result.value("stderr").toString(), error);
+  QVERIFY(!result.contains("stlPath"));
+  QVERIFY(!result.contains("stepPath"));
+}
+
+int restoreBoxMetadata(CadParametricService &cad, int objectIndex, const QString &name) {
+  // Records from a different machine can be loaded without re-running scripts.
+  const QJsonObject record{{"cadId", savedBoxId}, {"objectIndex", objectIndex},
+                           {"name", name}, {"script", boxScript},
+                           {"params", QJsonObject{{"w", 20}}}};
+  return cad.restoreRecordsFromJson(json({{"records", QJsonArray{record}}}));
+}
+#endif
 
 struct Model {
   QList<QByteArray> responses;
@@ -508,6 +537,13 @@ class AiToolSafetyTests final : public QObject {
             result = build;
           });
     };
+#ifndef Q_OS_MACOS
+    // Copy the path without retaining an extra owner of the temporary folder.
+    const QDir root(cad->retainArtifacts()->path());
+    QVERIFY(root.exists());
+    const auto syncResult = cad->executeScript(boxScript, "box");
+    verifySandboxRefusal(syncResult.toJson());
+#endif
     launch();
     QCOMPARE(calls, 0);
     auto *pool = QThreadPool::globalInstance();
@@ -516,12 +552,24 @@ class AiToolSafetyTests final : public QObject {
     QCoreApplication::sendPostedEvents();
     QCOMPARE(calls, 1);
     QCOMPARE(deliveryThread, cad->thread());
+#ifdef Q_OS_MACOS
     QVERIFY2(result.ok, qPrintable(result.error));
     QVERIFY(QFileInfo::exists(result.stlPath));
     QDir root = QFileInfo(result.stlPath).dir();
     QVERIFY(root.cdUp());
     QVERIFY(root.dirName().startsWith("owzx_cad_"));
     const auto id = cad->registerRecord(result, boxScript, 0, -1);
+#else
+    verifySandboxRefusal(result.toJson());
+    QCOMPARE(result.error, syncResult.error);
+    {
+      QDirIterator artifacts(root.absolutePath(), QDir::Files | QDir::Hidden | QDir::System,
+                             QDirIterator::Subdirectories);
+      QVERIFY(!artifacts.hasNext());
+    }
+    QCOMPARE(restoreBoxMetadata(*cad, -1, QStringLiteral("box")), 1);
+    const auto id = savedBoxId;
+#endif
 
     // Queue both kinds of build behind a barrier. The service must go away
     // immediately, while its known scratch root survives until both jobs exit.
@@ -559,6 +607,11 @@ class AiToolSafetyTests final : public QObject {
     const auto invalid = cad.registerRecord(seed, "RESULT = (", 0, -1);
     QSignalSpy completed(&cad, &CadParametricService::asyncBuildCompleted);
     QSignalSpy failed(&cad, &CadParametricService::asyncBuildFailed);
+#ifndef Q_OS_MACOS
+    const auto expectedFailure = cad.executeScript(boxScript, "box");
+    verifySandboxRefusal(expectedFailure.toJson());
+    QSignalSpy errorChanged(&cad, &CadParametricService::lastErrorChanged);
+#endif
     const auto update = [&](const QString &record) {
       cad.requestAsyncParamUpdate(record, {{"w", 32}});
       QVERIFY(cad.busy());
@@ -573,27 +626,49 @@ class AiToolSafetyTests final : public QObject {
     update(id);
     QVERIFY(completed.isEmpty());
     QVERIFY(failed.isEmpty());
+#ifndef Q_OS_MACOS
+    QVERIFY(cad.lastError().isEmpty());
+    QVERIFY(errorChanged.isEmpty());
+#endif
     disconnect(connection);
 
-    // Cancel from both setting and clearing the error. Neither old terminal
-    // signal may reach the editor's commit handler.
+    // Cancel during error notification. On macOS also exercise clearing the
+    // error after a successful build.
     connection = connect(&cad, &CadParametricService::lastErrorChanged, &cad,
                          &CadParametricService::cancelAsyncUpdate);
     update(invalid);
     QVERIFY(!cad.lastError().isEmpty());
     QVERIFY(failed.isEmpty());
     update(id);
+#ifdef Q_OS_MACOS
     QVERIFY(cad.lastError().isEmpty());
+#else
+    QCOMPARE(cad.lastError(), expectedFailure.error);
+    QCOMPARE(errorChanged.size(), 2);
+    QVERIFY(failed.isEmpty());
+#endif
     QVERIFY(completed.isEmpty());
     disconnect(connection);
 
     update(id);
+#ifdef Q_OS_MACOS
     QCOMPARE(completed.size(), 1);
     const auto result = qvariant_cast<CadBuildResult>(completed.first()[1]);
     QVERIFY(result.ok);
     QCOMPARE(result.cadId, id);
     QCOMPARE(result.params.value("w").toDouble(), 32.0);
     QVERIFY(failed.isEmpty());
+#else
+    QVERIFY(completed.isEmpty());
+    QCOMPARE(failed.size(), 1);
+    QCOMPARE(failed.first()[0].toString(), id);
+    QCOMPARE(failed.first()[1].toString(), expectedFailure.error);
+    QCOMPARE(errorChanged.size(), 3);
+    const auto record = cad.recordByCadId(id);
+    QVERIFY(record);
+    QCOMPARE(record->revision, 1);
+    QCOMPARE(record->params.value("w").toDouble(), 20.0);
+#endif
 
     auto doomed = std::make_unique<CadParametricService>();
     const auto doomedId = doomed->registerRecord(seed, boxScript, 0, -1);
@@ -638,8 +713,10 @@ class AiToolSafetyTests final : public QObject {
     QVERIFY(!runtime.busy());
     QVERIFY(runtime.sendMessage("hold the next request"));
     QVERIFY(runtime.busy());
+    const auto requestsBeforeStaleCompletion = model.requests.size();
     deliver();
     QVERIFY(runtime.busy());
+    QCOMPARE(model.requests.size(), requestsBeforeStaleCompletion);
     QCOMPARE(project.modelCount(), 0);
     QCOMPARE(cad.recordCount(), 0);
     QCOMPARE(cad.stagedBuildCount(), 0);
@@ -651,7 +728,19 @@ class AiToolSafetyTests final : public QObject {
     model.finalText();
     QTRY_VERIFY_WITH_TIMEOUT(!runtime.busy(), 90000);
     QCOMPARE(finished.size(), 1);
+#ifdef Q_OS_MACOS
     QVERIFY2(finished.first()[1].toBool(), qPrintable(finished.first()[2].toString()));
+#else
+    QVERIFY(!finished.first()[1].toBool());
+    verifySandboxRefusal(QJsonDocument::fromJson(finished.first()[2].toString().toUtf8()).object());
+    QCOMPARE(project.modelCount(), 0);
+    QCOMPARE(cad.recordCount(), 0);
+    QCOMPARE(cad.stagedBuildCount(), 0);
+    QCOMPARE(undo.stack()->count(), 0);
+
+    QVERIFY(editor.addPrimitiveToPlate(0, {20.0, 10.0, 10.0}, true));
+    QCOMPARE(restoreBoxMetadata(cad, 0, project.objectNames().value(0)), 1);
+#endif
     QCOMPARE(project.modelCount(), 1);
     const auto record = cad.recordForObject(0);
     QVERIFY(record);
@@ -659,6 +748,10 @@ class AiToolSafetyTests final : public QObject {
     cad.ensureFinalGeometryActive();
     const auto original = project.objectLocalBoundingBoxSize(0);
     QVERIFY(qAbs(original.x() - 20) < 0.05);
+#ifndef Q_OS_MACOS
+    const auto originalMesh = project.volumeMeshTriangleMesh(0, 0);
+    QVERIFY(originalMesh);
+#endif
 
     QVERIFY(dispatch("cad_build_parametric", build));
     runtime.stop();
@@ -688,20 +781,52 @@ class AiToolSafetyTests final : public QObject {
     model.finalText();
     QTRY_VERIFY_WITH_TIMEOUT(!runtime.busy(), 90000);
     QCOMPARE(finished.size(), 2);
+#ifdef Q_OS_MACOS
     QVERIFY2(finished.last()[1].toBool(), qPrintable(finished.last()[2].toString()));
     QCOMPARE(undo.stack()->count(), 2);
     QVERIFY(qAbs(project.objectLocalBoundingBoxSize(0).x() - 40) < 0.05);
     undo.undo();
     QCOMPARE(project.objectLocalBoundingBoxSize(0), original);
+#else
+    QVERIFY(!finished.last()[1].toBool());
+    const auto refused = QJsonDocument::fromJson(finished.last()[2].toString().toUtf8()).object();
+    verifySandboxRefusal(refused);
+    QCOMPARE(refused.value("cadId").toString(), record->cadId);
+    QCOMPARE(project.modelCount(), 1);
+    QCOMPARE(project.objectLocalBoundingBoxSize(0), original);
+    QCOMPARE(project.volumeMeshTriangleMesh(0, 0), originalMesh);
+    QCOMPARE(undo.stack()->count(), 1);
+    QCOMPARE(undo.stack()->index(), 1);
+    const auto afterRefusal = cad.recordForObject(0);
+    QVERIFY(afterRefusal);
+    QCOMPARE(afterRefusal->revision, record->revision);
+    QCOMPARE(afterRefusal->params, record->params);
+#endif
 
     QVERIFY(dispatch("cad_build_parametric", build));
     model.finalText();
     QTRY_VERIFY_WITH_TIMEOUT(!runtime.busy(), 90000);
+#ifdef Q_OS_MACOS
     QCOMPARE(staged.size(), 1);
     QCOMPARE(cad.stagedBuildCount(), 1);
     QVERIFY(cad.dismissStagedBuild(staged.first().first().toString()));
 
     QVERIFY(dispatch("cad_build_parametric", build));
+#else
+    QCOMPARE(finished.size(), 3);
+    QVERIFY(!finished.last()[1].toBool());
+    verifySandboxRefusal(QJsonDocument::fromJson(finished.last()[2].toString().toUtf8()).object());
+    QVERIFY(staged.isEmpty());
+    QCOMPARE(cad.stagedBuildCount(), 0);
+    QCOMPARE(project.volumeMeshTriangleMesh(0, 0), originalMesh);
+    QCOMPARE(undo.stack()->count(), 1);
+
+    // The async update checks the document epoch before publishing even a
+    // refusal. Confirm stale delivery after the old target is gone.
+    QVERIFY(dispatch("cad_update_params", update));
+    QVERIFY(waitWorker());
+    QCOMPARE(finished.size(), 3);
+#endif
     model.finalText();
     const auto epoch = cad.projectEpoch();
     project.clearProject();
@@ -714,19 +839,33 @@ class AiToolSafetyTests final : public QObject {
     QCOMPARE(cad.recordCount(), 0);
     QCOMPARE(cad.stagedBuildCount(), 0);
     QCOMPARE(undo.stack()->count(), 0);
+#ifdef Q_OS_MACOS
     QCOMPARE(staged.size(), 1);
+#else
+    const auto stale = QJsonDocument::fromJson(finished.last()[2].toString().toUtf8()).object();
+    QVERIFY2(stale.value("error").toString().contains(
+                 QStringLiteral("the stale result was discarded")),
+             qPrintable(finished.last()[2].toString()));
+    QVERIFY(staged.isEmpty());
+#endif
   }
 
   void rc07McpAndToolHardening() {
     SettingsFixture f;
-    // Security-sensitive tools must require user approval.
+    MonitorViewModel monitor(nullptr, nullptr, nullptr);
+    HomeViewModel home(nullptr);
+    AppToolRegistry fullRegistry{nullptr, nullptr, nullptr, nullptr, nullptr,
+                                 &monitor, nullptr, &f.settings, nullptr,
+                                 nullptr, &home};
+    // Security-sensitive tools must all be registered and require user approval.
     for (const auto &name : {QStringLiteral("export_gcode"), QStringLiteral("add_device_manual"),
                              QStringLiteral("cloud_login"), QStringLiteral("bind_cloud_device")}) {
-      const auto def = definition(f.registry, name);
-      if (!def.isEmpty())
-        QVERIFY2(def.value(QStringLiteral("annotations")).toObject()
-                     .value(QStringLiteral("destructiveHint")).toBool(),
-                 qPrintable(name));
+      const auto def = definition(fullRegistry, name);
+      QVERIFY2(!def.isEmpty(), qPrintable(name));
+      QVERIFY2(def.value(QStringLiteral("annotations")).toObject()
+                   .value(QStringLiteral("destructiveHint")).toBool(),
+               qPrintable(name));
+      QVERIFY2(fullRegistry.requiresConfirmation(name, {}), qPrintable(name));
     }
     const auto sendRaw = [](quint16 port, const QByteArray &req) {
       QTcpSocket sock;
@@ -736,20 +875,16 @@ class AiToolSafetyTests final : public QObject {
       sock.write(req);
       sock.flush();
       QByteArray resp;
-      QElapsedTimer t;
-      t.start();
-      while (t.elapsed() < 2000) {
-        QCoreApplication::processEvents();
-        if (sock.waitForReadyRead(50))
+      // The client and server share an event loop. A single event pass can
+      // deliver both the reply and the close, with no future readyRead signal.
+      const bool complete = QTest::qWaitFor([&] {
+        if (sock.bytesAvailable() > 0)
           resp += sock.readAll();
-        if (resp.contains("\r\n\r\n") && sock.state() == QAbstractSocket::UnconnectedState)
-          break;
-        if (resp.startsWith("HTTP/1.1 403") || resp.startsWith("HTTP/1.1 413"))
-          break;
-      }
-      return resp;
+        return resp.contains("\r\n\r\n");
+      }, 2000);
+      return complete ? resp : QByteArray();
     };
-    McpHttpServer server(&f.registry);
+    McpHttpServer server(&fullRegistry);
     QVERIFY(server.start(0, QStringLiteral("tok-rc07")));
     const quint16 port = server.port();
     QVERIFY(port > 0);
@@ -766,6 +901,113 @@ class AiToolSafetyTests final : public QObject {
         + "\r\nAuthorization: Bearer tok-rc07\r\nContent-Length: 9000000\r\n\r\n{}";
     QVERIFY(sendRaw(port, huge).startsWith("HTTP/1.1 413"));
     server.stop();
+  }
+
+  void photoDiagnosisOpenAiPayloadFormat() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString photoPath = dir.filePath(QStringLiteral("sample.png"));
+    QImage img(64, 64, QImage::Format_RGB32);
+    img.fill(Qt::gray);
+    QVERIFY(img.save(photoPath, "PNG"));
+
+    PhotoDiagnosisService svc;
+    const QVariantMap prep = svc.preparePhoto(photoPath);
+    QVERIFY2(prep.value(QStringLiteral("ok")).toBool(),
+             qPrintable(prep.value(QStringLiteral("error")).toString()));
+
+    QByteArray capturedBody;
+    svc.setRequestSenderForTest(
+        [&capturedBody](const QUrl &, const auto &, const QByteArray &body,
+                        PhotoDiagnosisService::ChunkCallback chunk,
+                        PhotoDiagnosisService::FinishedCallback finish)
+            -> PhotoDiagnosisService::AbortCallback {
+          capturedBody = body;
+          chunk(QByteArrayLiteral(
+              "{\"choices\":[{\"message\":{\"content\":\"{\\\"summary\\\":\\\"ok\\\","
+              "\\\"confidence\\\":\\\"low\\\",\\\"image_findings\\\":[],"
+              "\\\"needs_more_data\\\":[],\\\"parameter_changes\\\":[],"
+              "\\\"limits\\\":[]}\"},\"finish_reason\":\"stop\"}]}"));
+          finish(200, {});
+          return {};
+        });
+
+    PhotoDiagnosisService::Config openAiCfg;
+    openAiCfg.baseUrl = QStringLiteral("https://model.invalid/v1");
+    openAiCfg.apiKey = QStringLiteral("test-key");
+    openAiCfg.model = QStringLiteral("gpt-4o");
+    openAiCfg.protocol = AiApiProtocol::OpenAi;
+    svc.configure(openAiCfg);
+    QVERIFY(svc.submitDiagnosis(QStringLiteral("corner warp")));
+
+    const QJsonObject openAiRoot = QJsonDocument::fromJson(capturedBody).object();
+    const QJsonArray openAiMsgs = openAiRoot.value(QStringLiteral("messages")).toArray();
+    QCOMPARE(openAiMsgs.size(), 2);
+    const QJsonArray userContent = openAiMsgs.at(1).toObject().value(QStringLiteral("content")).toArray();
+    QVERIFY(!userContent.isEmpty());
+    const QJsonObject imgPart = userContent.at(0).toObject();
+    QCOMPARE(imgPart.value(QStringLiteral("type")).toString(), QStringLiteral("image_url"));
+    const QString dataUrl = imgPart.value(QStringLiteral("image_url")).toObject()
+                                .value(QStringLiteral("url")).toString();
+    QVERIFY(dataUrl.startsWith(QStringLiteral("data:image/jpeg;base64,")));
+
+    capturedBody.clear();
+    svc.setRequestSenderForTest(
+        [&capturedBody](const QUrl &, const auto &, const QByteArray &body,
+                        PhotoDiagnosisService::ChunkCallback chunk,
+                        PhotoDiagnosisService::FinishedCallback finish)
+            -> PhotoDiagnosisService::AbortCallback {
+          capturedBody = body;
+          chunk(QByteArrayLiteral(
+              "{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"summary\\\":\\\"ok\\\","
+              "\\\"confidence\\\":\\\"low\\\",\\\"image_findings\\\":[],"
+              "\\\"needs_more_data\\\":[],\\\"parameter_changes\\\":[],"
+              "\\\"limits\\\":[]}\"}],\"stop_reason\":\"end_turn\"}"));
+          finish(200, {});
+          return {};
+        });
+    PhotoDiagnosisService::Config anthropicCfg = openAiCfg;
+    anthropicCfg.protocol = AiApiProtocol::Anthropic;
+    svc.configure(anthropicCfg);
+    QVERIFY(svc.submitDiagnosis(QStringLiteral("corner warp")));
+
+    const QJsonObject anthropicRoot = QJsonDocument::fromJson(capturedBody).object();
+    const QJsonArray anthropicMsgs = anthropicRoot.value(QStringLiteral("messages")).toArray();
+    QCOMPARE(anthropicMsgs.size(), 1);
+    const QJsonObject anthropicImg =
+        anthropicMsgs.at(0).toObject().value(QStringLiteral("content")).toArray().at(0).toObject();
+    QCOMPARE(anthropicImg.value(QStringLiteral("type")).toString(), QStringLiteral("image"));
+    QCOMPARE(anthropicImg.value(QStringLiteral("source")).toObject().value(QStringLiteral("type")).toString(),
+             QStringLiteral("base64"));
+  }
+
+  void sseTruncatedToolJsonFailsClosed() {
+    AnthropicSseParser anth;
+    anth.feed("event: content_block_start\n"
+              "data: {\"type\":\"content_block_start\",\"index\":0,"
+              "\"content_block\":{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"save_project\",\"input\":{}}}\n\n"
+              "event: content_block_delta\n"
+              "data: {\"type\":\"content_block_delta\",\"index\":0,"
+              "\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"/tmp/a\"}}\n\n");
+    const SseTurnParseResult anthRes = anth.finalize();
+    QVERIFY(anthRes.hasError);
+    QCOMPARE(anthRes.diagnostic, QStringLiteral("invalid_tool_call"));
+    QVERIFY(anthRes.toolCalls.isEmpty());
+
+    OpenAiSseParser oai;
+    oai.feed("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\","
+             "\"function\":{\"name\":\"save_project\",\"arguments\":\"{\\\"path\\\":\\\"/tmp/a\"}}]},"
+             "\"finish_reason\":\"length\"}]}\n\n"
+             "data: [DONE]\n\n");
+    const SseTurnParseResult oaiRes = oai.finalize();
+    QVERIFY(oaiRes.hasError);
+    QCOMPARE(oaiRes.diagnostic, QStringLiteral("invalid_tool_call"));
+    QVERIFY(oaiRes.toolCalls.isEmpty());
+
+    OpenAiSseParser overflow;
+    overflow.feed(QByteArray(17 * 1024 * 1024, 'x'));
+    const SseTurnParseResult overflowRes = overflow.finalize();
+    QVERIFY(overflowRes.hasError);
   }
 };
 

@@ -53,9 +53,11 @@ void MqttClient::resetClient()
 
 void MqttClient::connectToHost(const QString &host, int port, const QString &accessCode)
 {
-    // X1: 显式连接入口 —— 停掉退避重连，清自动重连标记
-    if (m_reconnectTimer)
-        m_reconnectTimer->stop();
+    // Tear down any previous connection before clearing m_userDisconnected,
+    // so disconnectFromHost() cannot leave m_userDisconnected == true on the
+    // new connection and silence future connectionLost / auto-reconnect events.
+    disconnectFromHost();
+
     m_reconnectPending = false;
     m_userDisconnected = false;
     m_reconnectAttempts = 0;
@@ -64,20 +66,17 @@ void MqttClient::connectToHost(const QString &host, int port, const QString &acc
     m_port = port;
     m_tls = (port != 1883);
 
-    // 如果有访问码，设为 username/password（Bambu 协议: username="bblp", password=accessCode）
-    // v2.8 review C2: credentials stored as members (was static → race on reconnect)
+    // Store credentials as members (Bambu: username="bblp", password=accessCode).
     m_password = accessCode.isEmpty() ? QByteArray() : accessCode.toUtf8();
 
-    if (m_client)
-        resetClient();
     openConnection();
 }
 
 void MqttClient::openConnection()
 {
-    // 如果已连接或正在连接，先断开
-    if (m_state == Connected || m_state == Connecting)
-        disconnectFromHost();
+    if (m_client)
+        resetClient();
+    const quint64 generation = m_generation.fetch_add(1) + 1;
 
     const QString uri = buildBrokerUri(m_host, m_port);
 
@@ -123,47 +122,45 @@ void MqttClient::openConnection()
     {
         qWarning("[MQTT] create failed: %d", rc);
         m_client = nullptr;
-        handleConnectFailure(rc);
+        handleConnectFailure(rc, generation);
         return;
     }
 
-    // 设置回调（参数顺序: client, context, connectionLost, messageArrived,
-    // deliveryComplete）。X1: connectionLost 此前传 nullptr——掉线无感知。
+    // Register callbacks including connectionLost.
     MQTTAsync_setCallbacks(m_client, this, &MqttClient::onConnectionLost,
                            &MqttClient::onMessageArrived, nullptr);
 
-    // 发起连接
+    // Initiate async connect.
     setState(Connecting);
     rc = MQTTAsync_connect(m_client, &opts);
     if (rc != MQTTASYNC_SUCCESS)
     {
         qWarning("[MQTT] connect failed (sync): %d", rc);
-        // 同步失败路径：句柄未注册任何回调，直接收尾后走统一失败汇聚点
         resetClient();
-        handleConnectFailure(rc);
+        handleConnectFailure(rc, generation);
     }
 }
 
-void MqttClient::handleConnectFailure(int code)
+void MqttClient::handleConnectFailure(int code, quint64 generation)
 {
+    if (generation != m_generation.load())
+        return;
     setState(ConnectionFailed);
     emit errorOccurred(QString("MQTT connect failed: %1").arg(code));
 
     if (m_reconnectPending && !m_userDisconnected)
     {
-        // 自动重连在途中的失败 → 续排下一轮退避
         scheduleReconnect();
     }
     else if (!m_userDisconnected && !m_client)
     {
-        // 初连失败：保持 ConnectionFailed 终态，交上层（MonitorViewModel
-        // 超时回退 / 用户重试入口）驱动下一次尝试，不做后台无限重试。
         qWarning("[MQTT] initial connect failed (%d); no auto-retry for explicit connect", code);
     }
 }
 
 void MqttClient::disconnectFromHost()
 {
+    m_generation.fetch_add(1);
     m_userDisconnected = true;
     if (m_reconnectTimer)
         m_reconnectTimer->stop();
@@ -339,17 +336,19 @@ void MqttClient::attemptReconnect()
     openConnection();
 }
 
-void MqttClient::handleConnected()
+void MqttClient::handleConnected(quint64 generation)
 {
+    if (generation != m_generation.load())
+        return;
     m_reconnectPending = false;
     m_reconnectAttempts = 0;
     setState(Connected);
 }
 
-void MqttClient::handleConnectionLost(const QString &cause)
+void MqttClient::handleConnectionLost(const QString &cause, quint64 generation)
 {
-    if (m_userDisconnected)
-        return;  // 显式断开期间 paho 的迟到回调
+    if (generation != m_generation.load() || m_userDisconnected)
+        return;  // Ignore stale callbacks from previous connections or explicit disconnect.
     qWarning("[MQTT] connection lost: %s",
              cause.isEmpty() ? QStringLiteral("(no cause)").toUtf8().constData()
                              : cause.toUtf8().constData());
@@ -357,12 +356,12 @@ void MqttClient::handleConnectionLost(const QString &cause)
     setState(Disconnected);
     emit connectionLost(cause);
 
-    // 指数退避自动重连（1s → 2s → 4s → ... 封顶 60s，连接成功归零）
+    // Exponential backoff auto-reconnect (1s -> 2s -> 4s -> ... capped at 60s).
     m_reconnectPending = true;
     scheduleReconnect();
 }
 
-// ── paho-mqtt C 回调（static，转发到 Qt 信号）──
+// paho-mqtt C callbacks (static, queued to object thread with generation guard)
 
 #if OWZX_HAS_PAHO_MQTT
 
@@ -370,10 +369,10 @@ void MqttClient::onConnect(void *context, MQTTAsync_successData *response)
 {
     auto *self = static_cast<MqttClient *>(context);
     if (!self) return;
+    const quint64 generation = self->m_generation.load();
     qDebug("[MQTT] connected");
-    // 计数器归零/标记清理只在本对象线程做（与 scheduleReconnect 同线程，
-    // 避免 paho 线程直改状态）
-    QMetaObject::invokeMethod(self, &MqttClient::handleConnected, Qt::QueuedConnection);
+    QMetaObject::invokeMethod(self, [self, generation]() { self->handleConnected(generation); },
+                              Qt::QueuedConnection);
     Q_UNUSED(response);
 }
 
@@ -381,30 +380,36 @@ void MqttClient::onConnectFailure(void *context, MQTTAsync_failureData *response
 {
     auto *self = static_cast<MqttClient *>(context);
     if (!self) return;
+    const quint64 generation = self->m_generation.load();
     const int code = response ? response->code : -1;
     qWarning("[MQTT] connect failure: %d", code);
-    // 汇聚点在本对象线程执行（paho 回调线程 → 队列）
-    QMetaObject::invokeMethod(self, [self, code]() { self->handleConnectFailure(code); },
-                              Qt::QueuedConnection);
+    QMetaObject::invokeMethod(self, [self, code, generation]() {
+        self->handleConnectFailure(code, generation);
+    }, Qt::QueuedConnection);
 }
 
 void MqttClient::onConnectionLost(void *context, char *cause)
 {
     auto *self = static_cast<MqttClient *>(context);
     if (!self) return;
-    // X1: 此前该回调位传 nullptr。回调在 paho 内部线程执行，跨线程队列到
-    // 本对象线程处理（与 v2.8 review C3 的 messageReceived 同一纪律）。
+    const quint64 generation = self->m_generation.load();
     const QString reason = cause ? QString::fromUtf8(cause) : QString();
-    QMetaObject::invokeMethod(self, [self, reason]() { self->handleConnectionLost(reason); },
-                              Qt::QueuedConnection);
+    QMetaObject::invokeMethod(self, [self, reason, generation]() {
+        self->handleConnectionLost(reason, generation);
+    }, Qt::QueuedConnection);
 }
 
 void MqttClient::onDisconnect(void *context, MQTTAsync_successData *response)
 {
     auto *self = static_cast<MqttClient *>(context);
     if (!self) return;
+    const quint64 generation = self->m_generation.load();
     qDebug("[MQTT] disconnected");
-    self->setState(Disconnected);
+    QMetaObject::invokeMethod(self, [self, generation]() {
+        if (generation == self->m_generation.load())
+            self->setState(Disconnected);
+    }, Qt::QueuedConnection);
+    Q_UNUSED(response);
 }
 
 int MqttClient::onMessageArrived(void *context, char *topicName, int topicLen, MQTTAsync_message *message)

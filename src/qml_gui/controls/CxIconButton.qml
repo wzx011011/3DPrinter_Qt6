@@ -84,13 +84,14 @@ ToolButton {
                 return Theme.accent
             if (root.cxStyle === CxIconButton.Style.Chrome)
                 return root.hovered ? Theme.chromeBorder : "transparent"
-            if (root.cxStyle === CxIconButton.Style.Ghost)
+            if (root.cxStyle === CxIconButton.Style.Ghost) {
                 // U09 (G3): enabled Ghost carries a persistent 1px rounded
                 // box (ref ≈#464749) — unless the host opts out (top strip,
                 // bareBorder) or is hovered (strengthens to borderDefault).
                 if (!root.bareBorder || root.hovered)
                     return root.hovered ? Theme.borderDefault : Theme.borderSubtle
                 return "transparent"
+            }
             return Theme.borderSubtle
         }
         Behavior on border.color { ColorAnimation { duration: Theme.motionFast; easing.type: Theme.easingStandard } }

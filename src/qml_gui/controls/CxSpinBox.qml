@@ -18,11 +18,8 @@ SpinBox {
     // The embedded editable TextInput's accepted() (Return key) forwarded as
     // a regular signal, so callers can submit on Enter without a
     // Connections whose target type is only known at completion time.
-    signal editAccepted()
-    Component.onCompleted: {
-        if (contentItem && contentItem.accepted !== undefined)
-            contentItem.accepted.connect(editAccepted)
-    }
+    signal editAccepted(int enteredValue)
+    readonly property alias editText: spinInput.text
 
     implicitHeight: Theme.controlHeightSM
     implicitWidth: 90
@@ -113,6 +110,14 @@ SpinBox {
 
         TextInput {
             id: spinInput
+            onAccepted: {
+                if (!root.editable || !acceptableInput)
+                    return
+                // A dialog may close before SpinBox handles the key release.
+                // Pass its pending input without replacing the value binding
+                // or preempting the native valueModified signal.
+                root.editAccepted(root.valueFromText(text, root.locale))
+            }
             z: 2
             anchors.left: parent.left
             anchors.leftMargin: 6 + root.btnWidth  // SpinInput.cpp:231 text x = 6 + btnSize.x

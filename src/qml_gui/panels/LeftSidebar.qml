@@ -481,7 +481,7 @@ Rectangle {
                         model: {
                             var out = []
                             var labels = root.configVm ? root.configVm.printerVariantLabels : []
-                            for (var i = 0; i < labels.length; i++)
+                            for (let i = 0; i < labels.length; i++)
                                 out.push(labels[i])
                             return out
                         }
@@ -698,7 +698,7 @@ Rectangle {
 
                             RowLayout {
                                 anchors.fill: parent
-                                anchors.leftMargin: 5
+                                anchors.leftMargin: Theme.insetSM
                                 anchors.rightMargin: 2
                                 spacing: 4
 
@@ -1115,7 +1115,7 @@ Rectangle {
                 anchors.rightMargin: 2
                 anchors.verticalCenter: parent.verticalCenter
                 height: 2
-                radius: 1
+                radius: height / 2
                 color: objectListSplitterDrag.pressed
                        || objectListSplitterDrag.containsMouse
                        ? Theme.accent : Theme.borderSubtle
@@ -1455,10 +1455,13 @@ Rectangle {
                                                             enabled: plate >= 0
                                                             // projectName re-reads on the VM stateChanged
                                                             // the setters emit.
-                                                            currentIndex: !root.editorVm || plate < 0 ? 0
-                                                                : (root.editorVm.projectName,
-                                                                   seqRow.index === 0 ? root.editorVm.plateFirstLayerSeqChoice(plate)
-                                                                                      : root.editorVm.plateOtherLayersSeqChoice(plate))
+                                                            currentIndex: {
+                                                                if (!root.editorVm || plate < 0)
+                                                                    return 0
+                                                                const name = root.editorVm.projectName
+                                                                return seqRow.index === 0 ? root.editorVm.plateFirstLayerSeqChoice(plate)
+                                                                                          : root.editorVm.plateOtherLayersSeqChoice(plate)
+                                                            }
                                                             onActivated: function(choice) {
                                                                 if (!root.editorVm || plate < 0)
                                                                     return

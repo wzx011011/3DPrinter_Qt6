@@ -1,5 +1,5 @@
 import QtQuick
-import QtQuick.Controls
+pragma ComponentBehavior: Bound
 import QtQuick.Layouts
 import OWzx
 
@@ -58,9 +58,48 @@ CxDialog {
         return rows.length > i ? rows[i] : null
     }
 
+    property var _snapshot: null
+    property int _snapshotLayerIdx: -1
+
+    function parseSpinDecimal(text, locale, scale, fallbackValue) {
+        try {
+            const parsed = Number.fromLocaleString(locale, text)
+            if (isFinite(parsed))
+                return Math.round(parsed * scale)
+        } catch (error) {
+        }
+        const norm = String(text === undefined || text === null ? "" : text).trim().replace(",", ".")
+        const fallback = norm.length > 0 ? Number(norm) : NaN
+        return isFinite(fallback) ? Math.round(fallback * scale) : fallbackValue
+    }
+
     onAboutToShow: {
-        scaleSpin.value = activeLayerRow() ? Math.round(activeLayerRow().tilingScale * 100) : 1250
-        rotSpin.value = activeLayerRow() ? Math.round(activeLayerRow().rotation * 10) : 0
+        const row = activeLayerRow()
+        const idx = panelActiveLayerIndex()
+        const tilingScale = row && row.tilingScale !== undefined ? Number(row.tilingScale) : 12.5
+        const rotation = row && row.rotation !== undefined ? Number(row.rotation) : 0.0
+        const offsetX = row && row.offsetX !== undefined ? Number(row.offsetX) : 0.0
+        const offsetY = row && row.offsetY !== undefined ? Number(row.offsetY) : 0.0
+        root._snapshotLayerIdx = row ? idx : -1
+        root._snapshot = {
+            tilingScale: tilingScale,
+            rotation: rotation,
+            offsetX: offsetX,
+            offsetY: offsetY
+        }
+        scaleSpin.value = Math.round(tilingScale * 100)
+        rotSpin.value = Math.round(rotation * 10)
+        offXSpin.value = Math.round(offsetX * 100)
+        offYSpin.value = Math.round(offsetY * 100)
+    }
+
+    onRejected: {
+        if (!root.editorVm || !root._snapshot || root._snapshotLayerIdx < 0)
+            return
+        root.editorVm.updateTextureLayerParam(root._snapshotLayerIdx, "tiling_scale", root._snapshot.tilingScale)
+        root.editorVm.updateTextureLayerParam(root._snapshotLayerIdx, "rotation_deg", root._snapshot.rotation)
+        root.editorVm.updateTextureLayerParam(root._snapshotLayerIdx, "offset_x", root._snapshot.offsetX)
+        root.editorVm.updateTextureLayerParam(root._snapshotLayerIdx, "offset_y", root._snapshot.offsetY)
     }
 
     contentItem: ColumnLayout {
@@ -148,7 +187,7 @@ CxDialog {
         // ── Placement adjustments (the live tiling/rotation/offset knobs) ──
         GridLayout {
             columns: 6
-            columnSpacing: 10
+            columnSpacing: Theme.insetMD
             rowSpacing: 6
             Layout.fillWidth: true
 
@@ -157,6 +196,19 @@ CxDialog {
                 id: scaleSpin
                 Layout.preferredWidth: 110
                 from: 10; to: 10000; stepSize: 25; editable: true
+                validator: DoubleValidator {
+                    locale: scaleSpin.locale.name
+                    bottom: scaleSpin.from / 100.0
+                    top: scaleSpin.to / 100.0
+                    decimals: 2
+                    notation: DoubleValidator.StandardNotation
+                }
+                textFromValue: function(val, locale) {
+                    return (val / 100.0).toLocaleString(locale, "f", 2)
+                }
+                valueFromText: function(text, locale) {
+                    return root.parseSpinDecimal(text, locale, 100.0, scaleSpin.value)
+                }
                 onValueModified: if (root.editorVm)
                     root.editorVm.updateTextureLayerParam(
                         root.panelActiveLayerIndex(), "tiling_scale", value / 100.0)
@@ -166,6 +218,19 @@ CxDialog {
                 id: rotSpin
                 Layout.preferredWidth: 100
                 from: -1800; to: 1800; stepSize: 5; editable: true
+                validator: DoubleValidator {
+                    locale: rotSpin.locale.name
+                    bottom: rotSpin.from / 10.0
+                    top: rotSpin.to / 10.0
+                    decimals: 1
+                    notation: DoubleValidator.StandardNotation
+                }
+                textFromValue: function(val, locale) {
+                    return (val / 10.0).toLocaleString(locale, "f", 1)
+                }
+                valueFromText: function(text, locale) {
+                    return root.parseSpinDecimal(text, locale, 10.0, rotSpin.value)
+                }
                 onValueModified: if (root.editorVm)
                     root.editorVm.updateTextureLayerParam(
                         root.panelActiveLayerIndex(), "rotation_deg", value / 10.0)
@@ -177,6 +242,19 @@ CxDialog {
                     id: offXSpin
                     Layout.preferredWidth: 90
                     from: -50000; to: 50000; stepSize: 10; editable: true
+                    validator: DoubleValidator {
+                        locale: offXSpin.locale.name
+                        bottom: offXSpin.from / 100.0
+                        top: offXSpin.to / 100.0
+                        decimals: 2
+                        notation: DoubleValidator.StandardNotation
+                    }
+                    textFromValue: function(val, locale) {
+                        return (val / 100.0).toLocaleString(locale, "f", 2)
+                    }
+                    valueFromText: function(text, locale) {
+                        return root.parseSpinDecimal(text, locale, 100.0, offXSpin.value)
+                    }
                     onValueModified: if (root.editorVm)
                         root.editorVm.updateTextureLayerParam(
                             root.panelActiveLayerIndex(), "offset_x", value / 100.0)
@@ -185,6 +263,19 @@ CxDialog {
                     id: offYSpin
                     Layout.preferredWidth: 90
                     from: -50000; to: 50000; stepSize: 10; editable: true
+                    validator: DoubleValidator {
+                        locale: offYSpin.locale.name
+                        bottom: offYSpin.from / 100.0
+                        top: offYSpin.to / 100.0
+                        decimals: 2
+                        notation: DoubleValidator.StandardNotation
+                    }
+                    textFromValue: function(val, locale) {
+                        return (val / 100.0).toLocaleString(locale, "f", 2)
+                    }
+                    valueFromText: function(text, locale) {
+                        return root.parseSpinDecimal(text, locale, 100.0, offYSpin.value)
+                    }
                     onValueModified: if (root.editorVm)
                         root.editorVm.updateTextureLayerParam(
                             root.panelActiveLayerIndex(), "offset_y", value / 100.0)

@@ -1,6 +1,5 @@
 import QtQuick
 pragma ComponentBehavior: Bound
-import QtQuick.Controls
 import QtQuick.Layouts
 import OWzx
 
@@ -169,6 +168,7 @@ CxDialog {
             }
 
             delegate: Rectangle {
+                id: rangeRow
                 required property int index
                 required property int rangeIndex
                 required property double minZ
@@ -193,9 +193,9 @@ CxDialog {
                         id: minZField
                         Layout.preferredWidth: 119 // ⑤ R11 input 119×25
                         implicitHeight: 25
-                        text: formatZ(minZ)
+                        text: root.formatZ(rangeRow.minZ)
                         font.pixelSize: Theme.fontSizeSM
-                        onEditingFinished: root.commitMinZ(rangeIndex, minZ, maxZ, minZField)
+                        onEditingFinished: root.commitMinZ(rangeRow.rangeIndex, rangeRow.minZ, rangeRow.maxZ, minZField)
                     }
                     Text {
                         text: qsTr("to") // upstream _L("to") GUI_ObjectLayers.cpp:112
@@ -206,9 +206,9 @@ CxDialog {
                         id: maxZField
                         Layout.preferredWidth: 119
                         implicitHeight: 25
-                        text: formatZ(maxZ)
+                        text: root.formatZ(rangeRow.maxZ)
                         font.pixelSize: Theme.fontSizeSM
-                        onEditingFinished: root.commitMaxZ(rangeIndex, minZ, maxZ, maxZField)
+                        onEditingFinished: root.commitMaxZ(rangeRow.rangeIndex, rangeRow.minZ, rangeRow.maxZ, maxZField)
                     }
                     Text {
                         text: qsTr("mm") // upstream _L("mm") GUI_ObjectLayers.cpp:121
@@ -228,7 +228,7 @@ CxDialog {
                         }
                         onClicked: {
                             if (root.editorVm) {
-                                root.editorVm.removeObjectLayerRange(root.objectIndex, rangeIndex)
+                                root.editorVm.removeObjectLayerRange(root.objectIndex, rangeRow.rangeIndex)
                                 root.refreshModel()
                             }
                         }
@@ -251,7 +251,7 @@ CxDialog {
                         }
                         onClicked: {
                             if (root.editorVm && root.objectIndex >= 0) {
-                                if (root.editorVm.addObjectLayerRangeAfter(root.objectIndex, rangeIndex))
+                                if (root.editorVm.addObjectLayerRangeAfter(root.objectIndex, rangeRow.rangeIndex))
                                     root.refreshModel()
                                 else
                                     root.showHint(qsTr("修改失败：范围无效"))

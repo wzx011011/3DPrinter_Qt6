@@ -1,0 +1,93 @@
+{
+  "type": "object",
+  "description": "Local CAD program. Use only visible, justified changes. Empty arrays preserve the corresponding construction.",
+  "additionalProperties": false,
+  "required": ["patches", "profiles", "features", "parts", "sections"],
+  "properties": {
+    "parts": {
+      "type": "array", "maxItems": 10,
+      "description": "New or replacement CAD outlines, mirrored automatically. One side only. Give the complete set of outlines of each changed kind. Do not repeat pieces already correct. Use a simple polygon, at least 1 mm thick where practical. Use two vertices connected by an edge on the symmetry line for a continuous light bar.",
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["kind", "face", "depth", "points"],
+        "properties": {
+          "kind": {"type": "string", "enum": ["headlamp", "taillamp", "hood_vent", "side_vent", "rear_vent", "trim"]},
+          "face": {"type": "string", "enum": ["hood", "front", "rear", "flank"],
+                   "description": "headlamp on hood or front, taillamp and rear_vent on rear, hood_vent on hood, side_vent on flank, trim on any. Hood means upper sheet. Flank means side body below glass, not front bumper."},
+          "depth": {"type": "number", "minimum": 0.25, "maximum": 1.8,
+                    "description": "Cut or lamp seat depth in mm. Leave material underneath."},
+          "points": {
+            "type": "array", "minItems": 3, "maxItems": 16,
+            "description": "Trace in order around the boundary, without repeating the first point. Front/rear u=centerline to corner, v=bottom of bumper to local deck top. Hood u=tail to nose, v=centerline to outer shoulder. Flank u=tail to nose, v=sill to shoulder. Stay inside the chart and away from wheel arches.",
+            "items": {
+              "type": "object", "additionalProperties": false, "required": ["u", "v"],
+              "properties": {
+                "u": {"type": "number", "minimum": 0, "maximum": 1},
+                "v": {"type": "number", "minimum": 0, "maximum": 1}
+              }
+            }
+          }
+        }
+      }
+    },
+    "sections": {
+      "type": "array", "maxItems": 12,
+      "description": "Optional ordered longitudinal stations to reshape the cross section, x increasing by at least 5 mm. Half-width, outer shoulder ridge elevation and central roof/deck elevation are signed deltas in mm. Return zero for unchanged channels. Use empty array or at least two stations.",
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["x", "width", "ridge", "roof"],
+        "properties": {
+          "x": {"type": "number", "minimum": 0, "maximum": 120},
+          "width": {"type": "number", "minimum": -2.5, "maximum": 2.5},
+          "ridge": {"type": "number", "minimum": -1.6, "maximum": 1.6},
+          "roof": {"type": "number", "minimum": -1.8, "maximum": 1.8}
+        }
+      }
+    },
+    "patches": {
+      "type": "array", "maxItems": 8,
+      "description": "Smooth bilateral surface offsets. crown raises the upper skin, flank pushes the door/quarter out. Use overlapping positive and negative patches to form a crease or hollow.",
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["surface", "x", "u", "span_x", "span_u", "depth"],
+        "properties": {
+          "surface": {"type": "string", "enum": ["crown", "flank"]},
+          "x": {"type": "number", "minimum": 2, "maximum": 118, "description": "Longitudinal centre in mm, tail 0 to nose 120."},
+          "u": {"type": "number", "minimum": 0, "maximum": 1, "description": "On crown: centreline 0, shoulder 1. On flank: rocker 0, shoulder 1."},
+          "span_x": {"type": "number", "minimum": 3, "maximum": 32, "description": "Longitudinal falloff radius in mm."},
+          "span_u": {"type": "number", "minimum": 0.06, "maximum": 0.55, "description": "Falloff in u units."},
+          "depth": {"type": "number", "minimum": -1.2, "maximum": 1.2, "description": "Signed offset in mm."}
+        }
+      }
+    },
+    "profiles": {
+      "type": "array", "maxItems": 4,
+      "description": "Replace the indicated part with a new spline loft. One per part. Both edges in normalized height within its bounding region. Samples must start at t=0, end at t=1, step >=0.04, upper-lower >=0.08.",
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["part", "knots"],
+        "properties": {
+          "part": {
+            "type": "string", "enum": ["side_glass", "center_intake", "side_intake", "tail_band"],
+            "description": "Side glass spans rear tip to mirror, lower=0 belt, upper=1 roof rail (local height). Intakes and rear light band span inboard to outboard, from the bottom to the top of the part. Center intake and tail band are mirrored about t=0. Use smooth rounded or tapered ends where visible."
+          },
+          "knots": {
+            "type": "array", "minItems": 3, "maxItems": 10,
+            "items": {
+              "type": "object", "additionalProperties": false, "required": ["t", "lower", "upper"],
+              "properties": {
+                "t": {"type": "number", "minimum": 0, "maximum": 1},
+                "lower": {"type": "number", "minimum": 0, "maximum": 0.92},
+                "upper": {"type": "number", "minimum": 0.08, "maximum": 1}
+              }
+            }
+          }
+        }
+      }
+    },
+    "features": {
+      "type": "array", "maxItems": 7,
+      "description": "Each at most once. Select projector optics only for retained round headlights. Use rear lamp returns only for an existing wraparound band. Use concealed_exhaust when no tailpipes are visible. Use flush_front for a narrow closed fascia with a single low horizontal cooling slot instead of a deep three-part grille.",
+      "items": {"type": "string", "enum": ["projector_optics", "intake_blades", "tail_returns", "diffuser_vanes", "sill_blade", "concealed_exhaust", "flush_front"]}
+    }
+  }
+}

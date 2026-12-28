@@ -274,7 +274,9 @@ void CameraService::startRtspDecoder()
 {
   const QString url = cameraUrl_.trimmed();
   if (!url.startsWith(QStringLiteral("rtsp://"), Qt::CaseInsensitive) &&
-      !url.startsWith(QStringLiteral("rtmp://"), Qt::CaseInsensitive))
+      !url.startsWith(QStringLiteral("rtmp://"), Qt::CaseInsensitive) &&
+      !url.startsWith(QStringLiteral("http://"), Qt::CaseInsensitive) &&
+      !url.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive))
   {
     errorMessage_ = QStringLiteral("非 RTSP 摄像头源，视频流不可用（%1）").arg(url);
     streamStatus_ = CameraStreamStatus::Error;

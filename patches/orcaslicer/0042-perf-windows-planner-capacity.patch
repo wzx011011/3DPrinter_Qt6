@@ -1,0 +1,22 @@
+diff --git a/src/libslic3r/GCode/GCodeProcessor.cpp b/src/libslic3r/GCode/GCodeProcessor.cpp
+--- a/src/libslic3r/GCode/GCodeProcessor.cpp
++++ b/src/libslic3r/GCode/GCodeProcessor.cpp
+@@ -580,6 +580,18 @@
+ {
+     if (!enabled)
+         return;
++#if defined(_WIN32)
++    // MSVC vectors grow by 1.5x. Reuse the move estimate once enough blocks
++    // exist to warrant a bulk allocation. Both caches retain their order.
++    if (g1_times_cache.empty() && blocks.size() >= 128) {
++        const size_t estimate = std::min<size_t>(result.moves.capacity(), 1024 * 1024);
++        if (estimate > 4096) {
++            g1_times_cache.reserve(estimate);
++            if (mode == PrintEstimatedStatistics::ETimeMode::Normal)
++                actual_speed_moves.reserve(estimate);
++        }
++    }
++#endif
+     // Drain buffered delays on the final pass, even with no motion left.
+     // A trailing filament change has no later move to receive its time.
+     const bool drain_final = is_final && !m_additional_time_buffer.empty();

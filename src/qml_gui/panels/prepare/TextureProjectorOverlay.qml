@@ -1,6 +1,6 @@
 import QtQuick
+pragma ComponentBehavior: Bound
 import QtQuick.Window
-import QtQuick.Controls
 import QtQuick.Layouts
 import OWzx
 
@@ -48,7 +48,7 @@ Item {
         y: root.frameY
         width: root.frameW
         height: root.frameH
-        color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.10)
+        color: Theme.tint(Theme.accent, 0.10)
         border.color: Theme.accent
         border.width: 2
 
@@ -65,7 +65,7 @@ Item {
         component CornerHandle: Rectangle {
             width: 14
             height: 14
-            radius: 3
+            radius: Theme.radiusSwatch
             color: Theme.accent
             border.color: Theme.bgFloating
             // +1 = right/bottom anchor, -1 = left/top.

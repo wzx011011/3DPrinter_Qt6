@@ -1254,6 +1254,10 @@
             <source>导出模型</source>
             <translation>导出模型</translation>
         </message>
+        <message>
+            <source>GLB (*.glb)</source>
+            <translation>GLB (*.glb)</translation>
+        </message>
     </context>
     <context>
         <name>BackendContext</name>
@@ -12147,6 +12151,10 @@ This permanently removes the plugin folder.</source>
             <source>DRC files (*.drc)</source>
             <translation>DRC 文件 (*.drc)</translation>
         </message>
+        <message>
+            <source>3D model files (*.3mf *.stl *.obj *.glb *.step *.stp *.amf *.drc)</source>
+            <translation>模型 (*.3mf *.stl *.obj *.glb *.step *.stp *.amf *.drc)</translation>
+        </message>
     </context>
     <context>
         <name>PrepareMeasureAndMeshPanels</name>
@@ -19621,6 +19629,10 @@ Please note that saving will overwrite the current preset.</source>
 %1</source>
             <translation>覆盖后无法恢复原文件。
 %1</translation>
+        </message>
+        <message>
+            <source>GLB (*.glb)</source>
+            <translation>GLB (*.glb)</translation>
         </message>
     </context>
     <context>

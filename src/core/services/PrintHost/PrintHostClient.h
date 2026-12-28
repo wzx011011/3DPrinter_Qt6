@@ -125,6 +125,9 @@ public:
   // Internal: the clients attach the in-flight reply of the active stage.
   void attachReply(QNetworkReply *reply);
 
+signals:
+  void cancelled();
+
 private:
   std::atomic_bool m_cancelled { false };
   QPointer<QNetworkReply> m_reply;

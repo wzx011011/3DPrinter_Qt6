@@ -113,6 +113,7 @@ public:
     surfaces.reset();
     splitting = false;
     cachedEntry = nullptr;
+    cachedSource.reset();
     cachedLow = cachedHigh = 0;
     cachedWork = cachedTotal = 0;
     for (auto &ranges : visible) ranges.clear();
@@ -120,23 +121,36 @@ public:
 
   QRhiRenderTarget *prepare(QRhi *rhi, QRhiRenderTarget *base, QRhiTexture *out,
                             QRhiRenderBuffer *ds, const PreviewGpuCache::Entry *entry,
-                            int low, int high)
+                            int low, int high, int moveEnd = std::numeric_limits<int>::max(),
+                            const PreviewViewState *view = nullptr)
   {
     splitting = false;
     if (!entry) {
       release();
       return base;
     }
-    if (entry != cachedEntry || low != cachedLow || high != cachedHigh) {
+    const bool lines = !view || view->showTravelMoves || view->showWipeMoves;
+    const bool markers = !view || view->showRetractMoves || view->showUnretractMoves
+        || view->showSeamMarks || view->showToolChanges;
+    if (entry != cachedEntry || cachedSource.lock() != entry->source.lock()
+        || low != cachedLow || high != cachedHigh || moveEnd != cachedMoveEnd
+        || lines != cachedLines || markers != cachedMarkers) {
       const PreviewGpuCache::Stream *streams[] = {&entry->extrusions, &entry->lines, &entry->markers};
       quint64 work = 0, total = 0;
       for (size_t i = 0; i < visible.size(); ++i) {
-        visible[i] = queryPreviewInstanceDrawRanges(streams[i]->layers, low, high);
+        if ((i == 1 && !lines) || (i == 2 && !markers))
+          visible[i].clear();
+        else
+          visible[i] = queryPreviewInstanceDrawRanges(streams[i]->layers, low, high, moveEnd);
         total += quint64(streams[i]->count) * PreviewPassBudget::cost[i];
         for (const auto &r : visible[i])
           work += quint64(r.instanceCount) * PreviewPassBudget::cost[i];
       }
       cachedEntry = entry;
+      cachedSource = entry->source;
+      cachedMoveEnd = moveEnd;
+      cachedLines = lines;
+      cachedMarkers = markers;
       cachedLow = low;
       cachedHigh = high;
       cachedWork = work;
@@ -207,7 +221,9 @@ private:
   std::unique_ptr<Surfaces> surfaces;
   std::array<Ranges, 3> visible;
   const PreviewGpuCache::Entry *cachedEntry = nullptr;
-  int cachedLow = 0, cachedHigh = 0;
+  std::weak_ptr<const PreviewRenderPackage> cachedSource;
+  int cachedLow = 0, cachedHigh = 0, cachedMoveEnd = 0;
+  bool cachedLines = false, cachedMarkers = false;
   quint64 cachedWork = 0, cachedTotal = 0;
   PreviewPassBudget budget;
   quint64 remaining = 0;

@@ -234,7 +234,7 @@ Item {
                 // with click-to-toggle role visibility directly on each row.
                 ColumnLayout {
                     Layout.fillWidth: true
-                    spacing: 3
+                    spacing: Theme.spacingSM / 2
                     visible: root.legendType === 0
                              && root.previewVm
                              && root.previewVm.legendRoleColumns.length > 0
@@ -349,11 +349,12 @@ Item {
                     Repeater {
                         model: root.previewVm ? root.previewVm.customGcodeRows : []
                         delegate: RowLayout {
+                            id: legendRowDelegate
                             required property var modelData
                             Layout.fillWidth: true
-                            Text { Layout.preferredWidth: 80; text: modelData.type; color: Theme.textPrimary; font.pixelSize: Theme.fontSizeXS; elide: Text.ElideRight }
-                            Text { Layout.preferredWidth: 48; text: qsTr("层 %1").arg(modelData.layer); color: Theme.textPrimary; font.pixelSize: Theme.fontSizeXS }
-                            Text { Layout.fillWidth: true; text: modelData.time; color: Theme.textPrimary; font.pixelSize: Theme.fontSizeXS }
+                            Text { Layout.preferredWidth: 80; text: legendRowDelegate.modelData.type; color: Theme.textPrimary; font.pixelSize: Theme.fontSizeXS; elide: Text.ElideRight }
+                            Text { Layout.preferredWidth: 48; text: qsTr("层 %1").arg(legendRowDelegate.modelData.layer); color: Theme.textPrimary; font.pixelSize: Theme.fontSizeXS }
+                            Text { Layout.fillWidth: true; text: legendRowDelegate.modelData.time; color: Theme.textPrimary; font.pixelSize: Theme.fontSizeXS }
                         }
                     }
                 }

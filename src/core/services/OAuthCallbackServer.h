@@ -36,11 +36,13 @@ private:
 
 public:
 
-  /// Bind the loopback listener. Fails (false + errorOccurred) when the
-  /// port is taken by another instance.
+  /// Bind the loopback listener (port == 0 requests an OS-assigned ephemeral
+  /// port). Fails (false + errorOccurred) when the port is taken.
   bool start(int port);
   void stop();
   bool listening() const;
+  /// Bound TCP port (0 when not listening).
+  quint16 serverPort() const;
 
   /// Page the browser is bounced to after the code is captured
   /// (upstream bounces to the oauth page's result_url with ?result=…).

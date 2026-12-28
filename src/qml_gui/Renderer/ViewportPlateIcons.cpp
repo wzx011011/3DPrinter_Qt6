@@ -8,6 +8,7 @@
 #include "core/rendering/PickingRaycaster.h"
 #include "core/services/PreviewRenderPackage.h"
 
+#include <cstring>
 #include <QBuffer>
 #include <QByteArray>
 #include <QColor>
@@ -70,8 +71,12 @@ quint64 navigatorLabelStamp(const RhiViewport &v, const QMatrix4x4 &view,
     h *= 1099511628211ull;
   };
   const float *m = view.constData();
-  for (int i = 0; i < 16; ++i)
-    mix(quint64(reinterpret_cast<const uint32_t *>(m)[i]));
+  for (int i = 0; i < 16; ++i) {
+    quint32 bits;
+    static_assert(sizeof(bits) == sizeof(*m));
+    std::memcpy(&bits, m + i, sizeof(bits));
+    mix(bits);
+  }
   mix(quint64(qHash(rect.x)) ^ (quint64(qHash(rect.y)) << 1));
   mix(quint64(qHash(rect.w)) ^ (quint64(qHash(rect.h)) << 1));
   mix(quint64(qHash(v.height())) ^ (quint64(enabled) << 32));
@@ -317,6 +322,14 @@ void rasterSvgCell(QImage &atlas, int col, int row, const QString &path)
 }
 }  // namespace
 
+void RhiViewport::setPlateControlsVisible(bool visible)
+{
+  if (m_plateControlsVisible == visible)
+    return;
+  m_plateControlsVisible = visible;
+  refreshPlateIconQuads();
+}
+
 void RhiViewport::setPlateIconStates(const QVariantList &states)
 {
   if (states == m_plateIconStates)
@@ -346,7 +359,7 @@ void RhiViewport::refreshPlateIconQuads()
   // Q2: quad-only latch -- a hover swap re-uploads just this batch; the
   // atlas sync latch is set by buildPlateIconAtlas only when it re-rasters.
   m_plateIconQuadSyncDirty = true;
-  if (m_canvasType != CanvasView3D || !m_showBed || plateCount <= 0) {
+  if (!m_plateControlsVisible || m_canvasType != CanvasView3D || !m_showBed || plateCount <= 0) {
     update();
     return;
   }
@@ -608,7 +621,7 @@ bool RhiViewport::plateIconAt(const QPointF &position, int &plateIndex,
 {
   plateIndex = -1;
   iconId = -1;
-  if (m_canvasType != CanvasView3D || !m_showBed || m_plateCount <= 0)
+  if (!m_plateControlsVisible || m_canvasType != CanvasView3D || !m_showBed || m_plateCount <= 0)
     return false;
   const float aspect = height() > 0 ? float(width()) / float(height()) : 1.0f;
   QVector3D hit;
@@ -653,7 +666,7 @@ bool RhiViewport::plateIconAt(const QPointF &position, int &plateIndex,
 bool RhiViewport::plateBodyAt(const QPointF &position, int &plateIndex) const
 {
   plateIndex = -1;
-  if (m_canvasType != CanvasView3D || !m_showBed || m_plateCount <= 0)
+  if (!m_plateControlsVisible || m_canvasType != CanvasView3D || !m_showBed || m_plateCount <= 0)
     return false;
   const float aspect = height() > 0 ? float(width()) / float(height()) : 1.0f;
   QVector3D hit;

@@ -192,7 +192,7 @@ Item {
     }
 
     // Instantiate the modal only for the row that initiated this edit.
-    property QtObject layerHeightWarning: null
+    property LayerHeightLimitDialog layerHeightWarning: null
     Component {
         id: layerHeightDialog
         LayerHeightLimitDialog {}
@@ -288,7 +288,7 @@ Item {
     // Compact row rhythm 26px (2026-10-26 pixel audit: upstream runs a
     // 13px label on a 26px pitch — exactly 2x — vs our previous 30px).
     readonly property int rowHeight:
-        root.isLine ? Math.max(26, lineFieldsLoader.item ? lineFieldsLoader.item.implicitHeight : 26)
+        root.isLine ? Math.max(26, lineFieldsLoader.implicitHeight)
         : root.compact ? (root.isMultilineString ? 48 : 26)
         : root.isMultilineString ? 70
         : 44
@@ -760,13 +760,13 @@ Item {
                             radius: Theme.radiusSM
                             border.color: colourArea.containsMouse ? Theme.accent : Theme.borderInput
                             border.width: 1
-                            color: Theme.bgInput
+                            color: Theme.bgInset
                             opacity: root.oRO || !root.oEnabled ? 0.5 : 1.0
 
                             Rectangle {
                                 id: colorSwatch
                                 anchors.fill: parent
-                                anchors.margins: 3
+                                anchors.margins: Theme.spacingSM / 2
                                 radius: Theme.radiusXS
                                 color: colorSwatchButton.defined ? colorSwatchButton.colourText : "transparent"
                             }
@@ -777,7 +777,7 @@ Item {
                                 anchors.centerIn: parent
                                 width: Math.sqrt(parent.width * parent.width + parent.height * parent.height) - 6
                                 height: 1
-                                color: "#F1754E"
+                                color: Theme.optionUnset
                                 rotation: -Math.atan2(parent.height, parent.width) * 180 / Math.PI
                             }
 
@@ -947,7 +947,8 @@ Item {
                             enabled: !root.oRO && root.oEnabled
                             onClicked: {
                                 pluginsDialogLoader.active = true
-                                pluginsDialogLoader.item.openWith(
+                                const pluginsDialog = pluginsDialogLoader.item as PluginsConfigDialog
+                                pluginsDialog?.openWith(
                                     typeof root.oVal === "string" ? root.oVal : "")
                             }
                         }
@@ -966,8 +967,13 @@ Item {
                         Row {
                             spacing: Theme.spacingMD
                             // oVal re-reads the state after every write.
-                            readonly property bool allChecked: root.optionModel
-                                ? (root.oVal, root.optionModel.dataVersion, root.optionModel.dependencyAll(root.optIdx)) : true
+                            readonly property bool allChecked: {
+                                if (!root.optionModel)
+                                    return true
+                                const value = root.oVal
+                                const revision = root.optionModel.dataVersion
+                                return root.optionModel.dependencyAll(root.optIdx)
+                            }
                             CxCheckBox {
                                 anchors.verticalCenter: parent.verticalCenter
                                 text: qsTr("所有")
@@ -983,7 +989,8 @@ Item {
                                 enabled: !root.oRO && !parent.allChecked
                                 onClicked: {
                                     dependencyDialogLoader.active = true
-                                    dependencyDialogLoader.item.openWith(
+                                    const dependencyDialog = dependencyDialogLoader.item as DependencyChecklistDialog
+                                    dependencyDialog?.openWith(
                                         root.optionModel.dependencyDialogTitle(root.optIdx),
                                         root.optionModel.dependencyDialogLabel(root.optIdx),
                                         root.optionModel.dependencyCandidates(root.optIdx),
@@ -1028,15 +1035,18 @@ Item {
                     anchors.left: parent.left
                     anchors.verticalCenter: parent.verticalCenter
                     width: parent.width
-                    height: item ? item.implicitHeight : 26
+                    height: Math.max(26, implicitHeight)
                     source: root.isLine ? Qt.resolvedUrl("OptionLineFields.qml") : ""
                     onLoaded: {
-                        item.optionModel = Qt.binding(() => root.optionModel)
-                        item.headKey = Qt.binding(() => root.lineHead)
-                        item.viewMode = Qt.binding(() => root.lineViewMode)
-                        item.availableWidth = Qt.binding(() => lineFieldsLoader.width)
-                        item.fieldWidth = Qt.binding(() => root.compactFieldWidth)
-                        item.enumWidth = Qt.binding(() => root.compactEnumWidth)
+                        const fields = item as OptionLineFields
+                        if (!fields)
+                            return
+                        fields.optionModel = Qt.binding(() => root.optionModel)
+                        fields.headKey = Qt.binding(() => root.lineHead)
+                        fields.viewMode = Qt.binding(() => root.lineViewMode)
+                        fields.availableWidth = Qt.binding(() => lineFieldsLoader.width)
+                        fields.fieldWidth = Qt.binding(() => root.compactFieldWidth)
+                        fields.enumWidth = Qt.binding(() => root.compactEnumWidth)
                     }
                 }
 

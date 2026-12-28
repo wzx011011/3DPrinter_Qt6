@@ -391,7 +391,7 @@ int chooseAndPartitionSplit(const TriInfo *tris,
         actualThreads = used;
         const size_t step = (size_t(count) + used - 1) / used;
         std::vector<std::thread> workers;
-        workers.reserve(used > 0 ? used - 1 : 0);
+        workers.reserve(used - 1);
         for (unsigned int t = 0; t < used; ++t) {
           const size_t b = size_t(t) * step;
           if (b >= size_t(count)) {

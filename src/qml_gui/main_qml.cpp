@@ -29,14 +29,13 @@
 #include <functional>
 #include <memory>
 #include "qml_gui/Renderer/RhiBackendSelector.h"
-#include "qml_gui/Renderer/RhiViewport.h"
 #include "qml_gui/Renderer/FrameTiming.h"
-#include "core/model/ConfigOptionFilterProxy.h"
 #include "core/debug/CrashHandlerWin.h"
 #include "core/debug/CrashHandlerMac.h"
 #include "core/util/SingleInstanceGuard.h"
 
 #ifdef Q_OS_WIN
+#include <QCryptographicHash>
 #include <windows.h>
 #include <dwmapi.h>
 #pragma comment(lib, "dwmapi.lib")
@@ -401,16 +400,21 @@ static void applyStartupOpenRequests(const StartupOpenRequest &request,
 
 int main(int argc, char *argv[])
 {
-#ifdef Q_OS_MACOS
-  // An installed-bundle acceptance run must never fall back to the user's
-  // CFPreferences domain, even when HOME alone is ignored by macOS.
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+  // Select the verification store before even the pre-application scale read.
   const bool isolated = qEnvironmentVariableIsSet("OWZX_ISOLATED_HOME");
-  const QString profile = qEnvironmentVariable("OWZX_ISOLATED_HOME");
+  const QString profile = QDir::fromNativeSeparators(qEnvironmentVariable("OWZX_ISOLATED_HOME"));
   if (isolated) {
     if (!QDir::isAbsolutePath(profile) || !QFileInfo(profile).isDir()
         || profile != QFileInfo(profile).canonicalFilePath()
+#ifdef Q_OS_MACOS
         || profile != QDir::homePath() || profile != qEnvironmentVariable("HOME")
-        || profile != qEnvironmentVariable("CFFIXED_USER_HOME")) {
+        || profile != qEnvironmentVariable("CFFIXED_USER_HOME")
+#else
+        || QDir(profile).isRoot() || !QFileInfo(profile).isWritable()
+        || QDir::fromNativeSeparators(qEnvironmentVariable("OWZX_DIAGNOSTIC_DIR")) != profile
+#endif
+    ) {
       qCritical("Invalid isolated home");
       return 2;
     }
@@ -426,6 +430,7 @@ int main(int argc, char *argv[])
   // Qt::AA_ShareOpenGLContexts so Chromium's GPU context can share with the
   // scene graph). Resolved dynamically for optional Creality Cloud panels;
   // AI chat is pure native QtQuick and does not depend on WebEngine.
+  bool webEngineInitialized = false;
   if (!qEnvironmentVariableIsSet("OWZX_DISABLE_WEBENGINE")) {
     QLibrary webEngineQuick(QStringLiteral("Qt6WebEngineQuick"));
 #ifdef Q_OS_MACOS
@@ -446,54 +451,34 @@ int main(int argc, char *argv[])
           QStringLiteral("_ZN16QtWebEngineQuick10initializeEv");
 #endif
       if (auto *init = reinterpret_cast<WebEngineInit>(
-              webEngineQuick.resolve(kInitMangled.toUtf8().constData())))
+              webEngineQuick.resolve(kInitMangled.toUtf8().constData()))) {
         init();
-      else
+        webEngineInitialized = true;
+      } else {
         qWarning("Qt6WebEngineQuick loaded but initialize() export '%s' not "
                  "resolved -- WebEngine init skipped; check the mangled name "
                  "against this Qt version",
                  kInitMangled.toUtf8().constData());
+      }
+    } else {
+      qWarning("Qt6WebEngineQuick failed to load (%s) -- WebEngine panels disabled",
+               webEngineQuick.errorString().toUtf8().constData());
     }
   }
+  BackendContext::setWebEngineInitialized(webEngineInitialized);
 #endif
 
   if (!qEnvironmentVariableIsSet("OWZX_RHI_RENDERER"))
     qputenv("OWZX_RHI_RENDERER", "auto");
 
-  // Qt 6.10 routed window update requests through QDxgiVSyncService: when a
-  // window maps to a DXGI output, QWindowsWindow::requestUpdate() registers a
-  // vsync callback and stops the platform timer fallback, so update requests
-  // are ONLY delivered from QDxgiVSyncThread (which loops on
-  // IDXGIOutput::WaitForVBlank and fires the callback on success). On the
-  // 2026-09-12 stack (AMD amdxx64, driver 32.0.12033.1030, Win11 build 26200)
-  // WaitForVBlank returned in <=1 ms or failed, and that thread then just
-  // msleeped -- the callback never fired. Result: the Quick render thread
-  // blocked forever in QWaitCondition::wait and nothing was presented after
-  // the first frames (input kept being processed invisibly; only
-  // resize/expose forced a frame). Reproduced 100% at launch back then and
-  // verified via cdb render-thread stacks.
-  // M2.5/G3 RETIREMENT (2026-10-13, Qt 6.12.0): the pinned
-  // QT_D3D_NO_VBLANK_THREAD=1 (Qt's own escape hatch, read once when the
-  // service is constructed) is REMOVED after a verified retirement trial.
-  // Upstream did NOT change the mechanism: qtbase qdxgivsyncservice.cpp's
-  // run() loop is byte-identical across v6.10.0/v6.11.0/v6.12.0 (the
-  // "<=1 ms or FAILED(hr) -> msleep, no callback" branch still stands); only
-  // registration-side hardening landed (swapInterval-0 skip, destroyed-prune).
-  // On the current stack (driver 32.0.31036.15) WaitForVBlank genuinely
-  // blocks until vblank again, so the callback path delivers updates:
-  // trial ran 3+ launches with no env var set -- --open-page
-  // prepare/--load-model/preview all presented continuously (screenshots
-  // differ over time after the frameSwapped-gated deep link), and cdb showed
-  // the QDxgiVSyncThread parked in dxgi!CDXGIOutput::WaitForVBlank with the
-  // render thread healthy (no dead QWaitCondition::wait). ROLLBACK PLAN: if
-  // the stall reappears (driver update, new machine, or a Qt point release),
-  // restore the pin:
-  //   if (!qEnvironmentVariableIsSet("QT_D3D_NO_VBLANK_THREAD"))
-  //     qputenv("QT_D3D_NO_VBLANK_THREAD", "1");
-  // (must run before QGuiApplication; a user-set value is respected). The
-  // env var itself is still honored by Qt 6.12, so
-  // QT_D3D_NO_VBLANK_THREAD=1 OWzxSlicer.exe remains a user-side escape
-  // hatch without a rebuild. Re-verify on every 6.12 point release.
+#ifdef Q_OS_WIN
+  // On Windows 11 with Qt 6.12 and Radeon 32.0.31036.5004 the DXGI
+  // vblank callback can stall while the event loop remains responsive.
+  // Qt's timer-driven updates reliably present the first frame on this
+  // stack and keep hardware D3D11. Respect explicit driver test overrides.
+  if (!qEnvironmentVariableIsSet("QT_D3D_NO_VBLANK_THREAD"))
+    qputenv("QT_D3D_NO_VBLANK_THREAD", "1");
+#endif
 
   // Phase 105 (D3D12-01): forward OWZX_D3D12_DEBUG to Qt's QSG RHI debug
   // mechanism so the LIVE QQuickRhiItem render path emits GPU validation
@@ -568,21 +553,47 @@ int main(int argc, char *argv[])
   }
 
   OwzxGuiApplication app(argc, argv);
-  app.setOrganizationName(QStringLiteral("OWzx"));
+  QString organization = QStringLiteral("OWzx");
+#ifdef Q_OS_WIN
+  // Windows resolves AppData via Known Folders, independently of HOME.
+  // Give each isolated profile a stable, separate Qt test-mode namespace
+  // for presets, recovery sessions, caches and local conversation history.
+  if (isolated) {
+    const auto id = QCryptographicHash::hash(profile.toCaseFolded().toUtf8(), QCryptographicHash::Sha256);
+    organization += QStringLiteral("-verify-") + QString::fromLatin1(id.toHex().left(32));
+  }
+#endif
+  app.setOrganizationName(organization);
   app.setApplicationName(QStringLiteral("OWzxSlicer"));
-#ifdef Q_OS_MACOS
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
   if (isolated) {
     const auto prefix = profile + '/';
-    for (const auto &location : {QSettings().fileName(), OWzx::uiSettings().fileName(),
-                                 QStandardPaths::writableLocation(QStandardPaths::AppDataLocation),
-                                 QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation),
-                                 QStandardPaths::writableLocation(QStandardPaths::CacheLocation),
-                                 OWzx::diagnosticDirectory()}) {
+    for (const auto &location : {QSettings().fileName(), OWzx::uiSettings().fileName()}) {
       if (!QDir::cleanPath(location).startsWith(prefix)) {
         qCritical() << "Refusing to use a non-isolated path" << location;
         return 2;
       }
     }
+    for (auto type : {QStandardPaths::AppDataLocation, QStandardPaths::AppLocalDataLocation,
+                      QStandardPaths::CacheLocation}) {
+      const auto path = QDir::cleanPath(QStandardPaths::writableLocation(type)) + '/';
+#ifdef Q_OS_WIN
+      if (!QStandardPaths::isTestModeEnabled() || !path.contains('/' + organization + "/OWzxSlicer/")) {
+#else
+      if (!path.startsWith(prefix)) {
+#endif
+        qCritical() << "Refusing to use a non-isolated data path" << path;
+        return 2;
+      }
+    }
+#ifdef Q_OS_MACOS
+    if (!QDir::cleanPath(OWzx::diagnosticDirectory()).startsWith(prefix)) {
+      qCritical("Refusing to use a non-isolated diagnostic directory");
+      return 2;
+    }
+#else
+    appendStartupLog(QStringLiteral("Isolated Windows profile verified: ") + organization);
+#endif
   }
 #endif
 
@@ -669,7 +680,7 @@ int main(int argc, char *argv[])
   CrashHandlerWin::install(dumpDir);
   appendStartupLog(QStringLiteral("Crash handler install requested"));
 #endif
-#if defined(Q_OS_MAC)
+#if defined(Q_OS_MACOS)
   // macOS crash handler (CrashHandlerMac is built under NOT(WIN32) in
   // CMakeLists): installs SIGSEGV/SIGABRT/SIGBUS/SIGILL/SIGFPE handlers.
   CrashHandlerMac::install();
@@ -677,18 +688,6 @@ int main(int argc, char *argv[])
 #endif
   if (rhiSelection.enabled)
     appendStartupLog(QStringLiteral("QRhi backend selection: %1").arg(rhiSelection.diagnostics()));
-
-  // Register the single QRhi-backed GLViewport type into the OWzx module.
-  // Hardware D3D11/Metal/OpenGL and D3D11 WARP software fallback all run
-  // through RhiViewport with zero parallel QPainter viewport path.
-  qmlRegisterType<RhiViewport>("OWzx", 1, 0, "GLViewport");
-
-  // Per-page C++ filter proxies for the params UIs (LeftSidebar pages and
-  // SettingsDialog lists) are declared in place from QML. Stays a runtime
-  // registration: the class is also used by core-internal C++ (ConfigViewModel,
-  // ConfigOptionModel) so it cannot move into the module target (would invert
-  // the owzx_qml -> owzx_app_core dependency).
-  qmlRegisterType<ConfigOptionFilterProxy>("OWzx", 1, 0, "ConfigOptionFilterProxy");
 
   // Intentionally leak the engine to skip late Qt teardown hazards seen in
   // VisualRegressionTests. The OS reclaims all memory on process exit.
@@ -762,6 +761,10 @@ int main(int argc, char *argv[])
                      QCoreApplication::exit(-1); }, Qt::QueuedConnection);
 
   auto *backend = engine->singletonInstance<BackendContext *>("OWzx", "Backend");
+  if (!backend) {
+    appendStartupLog(QStringLiteral("Failed to create OWzx.Backend"));
+    return EXIT_FAILURE;
+  }
   appendStartupLog(QStringLiteral("backend module singleton acquired"));
   backend->applyStartupPagePreference();
   backend->setStartupSkipFirstRun(startupOpenRequest.skipFirstRun);
@@ -842,7 +845,7 @@ int main(int argc, char *argv[])
     for (const QString &path : paths)
       appendStartupLog(QStringLiteral("Forwarded file open handled: %1").arg(path));
   });
-  if (backend && !g_fileOpenPendingPaths.isEmpty())
+  if (!g_fileOpenPendingPaths.isEmpty())
   {
     const QStringList pending = g_fileOpenPendingPaths;
     g_fileOpenPendingPaths.clear();

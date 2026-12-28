@@ -718,10 +718,7 @@ bool ProjectService::applyFilamentSlotRemap(const FilamentSlotRemap &remap, bool
       plate->setFilamentVolumeMap(state.filamentVolumeMap);
     plate->setFirstLayerSeqOrder(std::move(state.firstLayerSeqOrder));
     plate->setOtherLayersSeqEntries(std::move(state.otherLayersSeqEntries));
-    if (plate->firstLayerSeqChoice() != 0)
-      if (auto *order = plate->config().option<Slic3r::ConfigOptionInts>("first_layer_print_sequence", true))
-        order->values = plate->firstLayerSeqOrder();
-    syncPlateOtherLayersSeqConfig(plate);
+    writePlateLayerSequences(plate->config(), *plate);
   }
 
   if (model_ && !remap.customGcodes.empty())

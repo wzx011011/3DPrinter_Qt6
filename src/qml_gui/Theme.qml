@@ -205,6 +205,7 @@ QtObject {
     // art, previously satisfied by scattered 22/24/28/29/30/34/48/56/64
     // literals.
     readonly property int fontSizeDisplay:    24
+    readonly property int fontSizeAddIcon: 26
     readonly property int fontSizeDisplayXL:  32
     // Phase 160 (DS-01): monospace font token — replaces 26
     // `font.family: "Consolas"` hardcodes across 8 component files.
@@ -257,6 +258,7 @@ QtObject {
     // within one surface the families do not mix. Bare numeric insets are
     // a style_literal_gate finding either way.
     readonly property int insetSM: 5
+    readonly property int insetCompactPanel: 7
     readonly property int insetMD: 10
     readonly property int insetLG: 15
     readonly property int insetXL: 20
@@ -269,6 +271,7 @@ QtObject {
     // existing token consumers by 1px -- adjudicated as the reality-aligned
     // unification (2026-10-09 design-quality round).
     readonly property int radiusXS:   2
+    readonly property int radiusSwatch: 3
     readonly property int radiusSM:   4
     readonly property int radiusMD:   6
     readonly property int radiusLG:   8
@@ -400,6 +403,18 @@ QtObject {
     readonly property color tipGlassTextDim:  "#c9c9c9"    // secondary text on dark glass
     readonly property color bedShapeFill:     "#14d97757"  // bed-shape accent fill @8% (AARRGGBB)
     readonly property color bedShapeFillAlt:  "#0f566070"  // bed-shape inactive fill (AARRGGBB)
+
+    // Swatches, cut guides and overlay indicators.
+    readonly property color swatchFallback: "#888888"
+    readonly property color swatchOutline: "#999999"
+    readonly property color textOnLightSwatch: "#000000"
+    readonly property color optionUnset: "#F1754E"
+    readonly property color cutUpper: "#00B4D8"
+    readonly property color cutLower: "#C724B4"
+    readonly property color vibeInk: isDark ? "#8cdecd" : "#146e64"
+    readonly property color vibeBackdrop: isDark ? "#202d32" : "#eaf1f0"
+    readonly property color monitorRecordingBadge: Qt.rgba(239/255, 68/255, 68/255, 0.85)
+    readonly property color monitorTimelapseBadge: Qt.rgba(59/255, 130/255, 246/255, 0.85)
 
     // Color math helpers — shared so controls stop re-implementing blends
     // and call sites stay free of Qt.rgba/darker/lighter literals.

@@ -22,15 +22,47 @@ FtpUploader::~FtpUploader()
   cancel();
 }
 
+namespace {
+QString encodeFtpRemotePath(const QString &remotePath)
+{
+  const QStringList segments = remotePath.split(QLatin1Char('/'), Qt::KeepEmptyParts);
+  QStringList encoded;
+  encoded.reserve(segments.size());
+  for (const QString &segment : segments) {
+    if (segment.isEmpty())
+      encoded.push_back(QString());
+    else
+      encoded.push_back(QString::fromLatin1(QUrl::toPercentEncoding(segment.toUtf8())));
+  }
+  return encoded.join(QLatin1Char('/'));
+}
+} // namespace
+
 QString FtpUploader::buildFtpUrl(const QString &host, int port,
                                  const QString &accessCode,
                                  const QString &remotePath)
 {
-  // Bambu FTP URL：ftp://bblp:<accessCode>@<host>:<port><remotePath>
-  // access code 需 URL 编码（可能含特殊字符，但 Bambu access code 是字母数字+空格）
-  QString encodedCode = QString::fromUtf8(QUrl::toPercentEncoding(accessCode, QByteArray(), QByteArrayLiteral("/")));
-  return QStringLiteral("ftp://bblp:") + encodedCode + QStringLiteral("@") +
-         host + QStringLiteral(":") + QString::number(port) + remotePath;
+  // Legacy URL format kept for existing callers; remotePath is percent-encoded per segment.
+  const QString encodedCode = QString::fromUtf8(
+      QUrl::toPercentEncoding(accessCode, QByteArray(), QByteArrayLiteral("/")));
+  return QStringLiteral("ftp://bblp:") + encodedCode + QStringLiteral("@")
+         + host + QStringLiteral(":") + QString::number(port)
+         + encodeFtpRemotePath(remotePath);
+}
+
+QString FtpUploader::buildCurlUploadUrl(const QString &host, int port,
+                                        const QString &remotePath)
+{
+  // Port 990 uses implicit FTPS (ftps://) so libcurl starts TLS immediately
+  // instead of waiting for a plaintext 220 greeting. Credentials are supplied
+  // via CURLOPT_USERNAME / CURLOPT_PASSWORD rather than embedded in the URL.
+  const QString scheme = (port == 990) ? QStringLiteral("ftps") : QStringLiteral("ftp");
+  const QString normalizedPath =
+      remotePath.startsWith(QLatin1Char('/')) ? remotePath : (QLatin1Char('/') + remotePath);
+  return QStringLiteral("%1://%2:%3%4")
+      .arg(scheme, host)
+      .arg(port)
+      .arg(encodeFtpRemotePath(normalizedPath));
 }
 
 namespace {
@@ -53,7 +85,8 @@ static size_t readCallback(char *buffer, size_t size, size_t nitems, void *instr
 }
 
 // Only value arguments and the future state cross the thread boundary.
-void runUpload(QPromise<QString> &promise, QString url, QString localPath)
+void runUpload(QPromise<QString> &promise, QString url, QString username,
+               QString password, QString localPath)
 {
   promise.setProgressRange(0, 100);
   if (promise.isCanceled()) return;
@@ -69,15 +102,20 @@ void runUpload(QPromise<QString> &promise, QString url, QString localPath)
   }
 
   const qint64 fileSize = file.size();
+  const QByteArray urlUtf8 = url.toUtf8();
+  const QByteArray userUtf8 = username.toUtf8();
+  const QByteArray passUtf8 = password.toUtf8();
 
-  // 设置 FTPS（隐式 TLS）
-  curl_easy_setopt(curl, CURLOPT_URL, url.toUtf8().constData());
-  curl_easy_setopt(curl, CURLOPT_UPLOAD, 1L);           // 上传模式
+  // Configure FTPS upload with credentials passed via dedicated curl options.
+  curl_easy_setopt(curl, CURLOPT_URL, urlUtf8.constData());
+  curl_easy_setopt(curl, CURLOPT_USERNAME, userUtf8.constData());
+  curl_easy_setopt(curl, CURLOPT_PASSWORD, passUtf8.constData());
+  curl_easy_setopt(curl, CURLOPT_UPLOAD, 1L);
   curl_easy_setopt(curl, CURLOPT_READFUNCTION, readCallback);
   curl_easy_setopt(curl, CURLOPT_READDATA, &file);
   curl_easy_setopt(curl, CURLOPT_INFILESIZE_LARGE, (curl_off_t)fileSize);
 
-  // 隐式 TLS（FTPS on port 990）
+  // Enforce TLS for both control and data connections (implicit TLS when url uses ftps://).
   curl_easy_setopt(curl, CURLOPT_USE_SSL, CURLUSESSL_ALL);
   curl_easy_setopt(curl, CURLOPT_FTPSSLAUTH, CURLFTPAUTH_SSL);
 
@@ -124,7 +162,9 @@ bool FtpUploader::uploadFile(const QString &host, int port, const QString &acces
     watcher->deleteLater();
     emit uploadFinished(error.isEmpty(), error);
   });
-  watcher->setFuture(QtConcurrent::run(runUpload, buildFtpUrl(host, port, accessCode, remotePath),
+  watcher->setFuture(QtConcurrent::run(runUpload,
+                                       buildCurlUploadUrl(host, port, remotePath),
+                                       QStringLiteral("bblp"), accessCode,
                                        localPath));
   emit uploadStarted();
   return true;

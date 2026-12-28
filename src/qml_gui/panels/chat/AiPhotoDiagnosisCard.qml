@@ -299,7 +299,7 @@ Rectangle {
                         radius: 4
                         color: diagCard.severityColor(findingRow.modelData.severity)
                         Layout.alignment: Qt.AlignTop
-                        Layout.topMargin: 5
+                        Layout.topMargin: Theme.insetSM
                     }
 
                     ColumnLayout {

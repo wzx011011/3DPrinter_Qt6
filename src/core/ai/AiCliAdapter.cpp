@@ -416,8 +416,15 @@ void AiCliNdjsonParser::reset(bool codexReference)
 
 void AiCliNdjsonParser::feed(const QByteArray &chunk, const SseStreamCallbacks &callbacks)
 {
-  if (chunk.isEmpty())
+  constexpr qsizetype kMaxCliBufferBytes = 16 * 1024 * 1024;
+  if (chunk.isEmpty() || m_hasError)
     return;
+  if (m_buffer.size() + chunk.size() > kMaxCliBufferBytes) {
+    m_buffer.clear();
+    m_hasError = true;
+    m_errorMessage = QStringLiteral("CLI stream buffer exceeded 16 MiB limit");
+    return;
+  }
   m_buffer.append(chunk);
   m_buffer.replace("\r\n", "\n");
   int nl = -1;

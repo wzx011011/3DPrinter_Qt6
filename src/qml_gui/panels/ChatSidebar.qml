@@ -116,8 +116,8 @@ Rectangle {
 
                 Rectangle {
                     id: headerStatusDot
-                    width: Theme.spacingMD
-                    height: Theme.spacingMD
+                    Layout.preferredWidth: Theme.spacingMD
+                    Layout.preferredHeight: Theme.spacingMD
                     radius: Theme.radiusSM
                     color: root.isBusy
                            ? Theme.statusWarning
@@ -698,8 +698,15 @@ Rectangle {
 
                 Flow {
                     Layout.fillWidth: true
-                    visible: root.canUseReferences || root.referenceDraftActive
                     spacing: Theme.spacingSM
+                    CxButton {
+                        objectName: "multiViewEntry"
+                        enabled: !root.isBusy && Backend.canImport
+                        text: qsTr("多视角重建")
+                        compact: true
+                        cxStyle: CxButton.Style.Secondary
+                        onClicked: Backend.multiView.open()
+                    }
 
                     CxButton {
                         objectName: "aiAddReferenceImages"

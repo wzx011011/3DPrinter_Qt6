@@ -59,8 +59,8 @@ LONG WINAPI EarlyCrashHandler(PEXCEPTION_POINTERS ep)
   const uintptr_t address = ep && ep->ExceptionRecord
                                 ? reinterpret_cast<uintptr_t>(ep->ExceptionRecord->ExceptionAddress)
                                 : 0;
-  appendHex(buffer, len, "Exception code: 0x", 17, code);
-  appendHex(buffer, len, "Exception address: 0x", 21, address);
+  appendHex(buffer, len, "Exception code: 0x", sizeof("Exception code: 0x") - 1, code);
+  appendHex(buffer, len, "Exception address: 0x", sizeof("Exception address: 0x") - 1, address);
   writeStderr(buffer, len);
   // Keep searching: CrashHandlerWin (installed from main()) appends the
   // symbolized stack + minidump for crashes that happen after it took over.

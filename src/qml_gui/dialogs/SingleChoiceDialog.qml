@@ -74,6 +74,7 @@ CxDialog {
                 currentIndex: 0
 
                 delegate: Rectangle {
+                    id: choiceRow
                     required property var modelData
                     required property int index
                     width: choiceList.width
@@ -90,15 +91,15 @@ CxDialog {
 
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
-                            text: choiceList.currentIndex === index ? "●" : "○"
-                            color: choiceList.currentIndex === index ? Theme.accent : Theme.textTertiary
+                            text: choiceList.currentIndex === choiceRow.index ? "●" : "○"
+                            color: choiceList.currentIndex === choiceRow.index ? Theme.accent : Theme.textTertiary
                             font.pixelSize: Theme.fontSizeSM
                         }
 
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
-                            text: root.itemLabel(modelData)
-                            color: choiceList.currentIndex === index ? Theme.textPrimary : Theme.textSecondary
+                            text: root.itemLabel(choiceRow.modelData)
+                            color: choiceList.currentIndex === choiceRow.index ? Theme.textPrimary : Theme.textSecondary
                             font.pixelSize: Theme.fontSizeSM
                             elide: Text.ElideRight
                             width: parent.width - 24
@@ -107,10 +108,10 @@ CxDialog {
 
                     HoverHandler { id: choiceHover }
                     TapHandler {
-                        onTapped: choiceList.currentIndex = index
+                        onTapped: choiceList.currentIndex = choiceRow.index
                         onDoubleTapped: {
-                            choiceList.currentIndex = index
-                            root.selected(index, root.itemValue(modelData))
+                            choiceList.currentIndex = choiceRow.index
+                            root.selected(choiceRow.index, root.itemValue(choiceRow.modelData))
                             root.accept()
                         }
                     }

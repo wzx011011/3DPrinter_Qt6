@@ -77,7 +77,9 @@ Item {
         changes.close()
         naming.failed = false
         for (let i = 0; i < editors.count; ++i) {
-            const editor = editors.itemAt(i)
+            const editor = editors.itemAt(i) as PresetNameEditor
+            if (!editor)
+                return
             editor.replace = false
             editor.name = ""
         }
@@ -87,7 +89,9 @@ Item {
         const names = {}
         const overwrite = []
         for (let i = 0; i < editors.count; ++i) {
-            const editor = editors.itemAt(i)
+            const editor = editors.itemAt(i) as PresetNameEditor
+            if (!editor)
+                return
             names[editor.modelData] = editor.replace ? editor.current : editor.name
             if (editor.replace)
                 overwrite.push(editor.modelData)
@@ -207,37 +211,7 @@ Item {
             Repeater {
                 id: editors
                 model: root.selectedTiers
-                delegate: ColumnLayout {
-                    id: editor
-                    required property string modelData
-                    readonly property string current: root.nameFor(modelData)
-                    property alias name: field.text
-                    property alias replace: overwrite.checked
-                    Layout.fillWidth: true
-                    RowLayout {
-                        Label { color: Theme.textPrimary; text: root.titleFor(editor.modelData) }
-                        Label {
-                            Layout.fillWidth: true
-                            text: editor.current
-                            color: Theme.textSecondary
-                            elide: Text.ElideMiddle
-                        }
-                        CxCheckBox {
-                            id: overwrite
-                            objectName: "presetOverwrite-" + editor.modelData
-                            visible: !root.configVm.presetIsReadOnly(editor.current)
-                                     && !root.configVm.presetIsProjectEmbedded(editor.current)
-                            text: qsTr("覆盖当前预设")
-                        }
-                    }
-                    TextField {
-                        id: field
-                        objectName: "presetSaveAs-" + editor.modelData
-                        Layout.fillWidth: true
-                        enabled: !editor.replace
-                        placeholderText: editor.replace ? editor.current : qsTr("另存为新预设名称")
-                    }
-                }
+                delegate: PresetNameEditor {}
             }
             Label {
                 visible: naming.failed
@@ -261,6 +235,38 @@ Item {
                     onClicked: root.submit()
                 }
             }
+        }
+    }
+
+    component PresetNameEditor: ColumnLayout {
+        id: editor
+        required property string modelData
+        readonly property string current: root.nameFor(modelData)
+        property alias name: field.text
+        property alias replace: overwrite.checked
+        Layout.fillWidth: true
+        RowLayout {
+            Label { color: Theme.textPrimary; text: root.titleFor(editor.modelData) }
+            Label {
+                Layout.fillWidth: true
+                text: editor.current
+                color: Theme.textSecondary
+                elide: Text.ElideMiddle
+            }
+            CxCheckBox {
+                id: overwrite
+                objectName: "presetOverwrite-" + editor.modelData
+                visible: !root.configVm.presetIsReadOnly(editor.current)
+                         && !root.configVm.presetIsProjectEmbedded(editor.current)
+                text: qsTr("覆盖当前预设")
+            }
+        }
+        TextField {
+            id: field
+            objectName: "presetSaveAs-" + editor.modelData
+            Layout.fillWidth: true
+            enabled: !editor.replace
+            placeholderText: editor.replace ? editor.current : qsTr("另存为新预设名称")
         }
     }
 }

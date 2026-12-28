@@ -1,6 +1,5 @@
 import QtQuick
 pragma ComponentBehavior: Bound
-import QtQuick.Controls
 import QtQuick.Layouts
 import OWzx
 
@@ -38,9 +37,9 @@ CxDialog {
     // the padded content area.
     padding: Theme.spacingXL
 
-    function commit() {
+    function commit(count) {
         if (root.editorVm)
-            root.editorVm.cloneSelectedObjects(copyCount.value, autoArrange.checked)
+            root.editorVm.cloneSelectedObjects(count, autoArrange.checked)
         root.accept()
     }
 
@@ -70,6 +69,7 @@ CxDialog {
 
             CxSpinBox {
                 id: copyCount
+                objectName: "cloneCopyCount"
                 Layout.fillWidth: true
                 // Upstream SpinInput is a text input: typing a count is part
                 // of the dialog contract, and the embedded TextInput then
@@ -78,7 +78,7 @@ CxDialog {
                 editable: true
                 from: 1
                 to: 1000
-                onEditAccepted: root.commit()
+                onEditAccepted: enteredValue => root.commit(enteredValue)
             }
         }
 
@@ -115,7 +115,7 @@ CxDialog {
             CxButton {
                 text: qsTr("确定")
                 cxStyle: CxButton.Style.Primary
-                onClicked: root.commit()
+                onClicked: root.commit(copyCount.value)
             }
         }
     }

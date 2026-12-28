@@ -325,12 +325,13 @@ Rectangle {
                             { axis: "Z", value: root.vm ? root.coordText(root.vm.toolZ) : "0.000" }
                         ]
                         delegate: Row {
+                            id: tooltipRow
                             required property var modelData
                             required property int index
                             x: index * (axesMetrics.width + axesSpacingMetrics.width)
                             spacing: 0
                             Label {
-                                text: modelData.axis + " "
+                                text: tooltipRow.modelData.axis + " "
                                 color: Theme.tipGlassTextDim
                                 font: root.monoFont
                             }
@@ -339,7 +340,7 @@ Rectangle {
                             // TextMetrics math above, so per-value content
                             // width cannot shift the layout.
                             TextEdit {
-                                text: modelData.value
+                                text: tooltipRow.modelData.value
                                 readOnly: true
                                 selectByMouse: true
                                 color: Theme.tipGlassText
@@ -520,6 +521,7 @@ Rectangle {
                         Repeater {
                             model: root.vm ? root.vm.toolActualSpeedProfile : []
                             delegate: Rectangle {
+                                id: profileRow
                                 required property var modelData
                                 required property int index
                                 readonly property bool rowHovered:
@@ -535,13 +537,13 @@ Rectangle {
                                     Label {
                                         id: profilePosLabel
                                         width: root.profileCol0Width
-                                        text: modelData.pos.toFixed(3)
-                                        color: rowHovered ? Theme.accent : Theme.tipGlassText
+                                        text: profileRow.modelData.pos.toFixed(3)
+                                        color: profileRow.rowHovered ? Theme.accent : Theme.tipGlassText
                                         font: root.monoFont
                                     }
                                     Label {
-                                        text: modelData.speed.toFixed(1)
-                                        color: rowHovered ? Theme.accent : Theme.tipGlassText
+                                        text: profileRow.modelData.speed.toFixed(1)
+                                        color: profileRow.rowHovered ? Theme.accent : Theme.tipGlassText
                                         font: root.monoFont
                                     }
                                 }

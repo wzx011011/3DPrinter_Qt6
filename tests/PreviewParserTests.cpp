@@ -24,6 +24,7 @@
 
 #ifdef HAS_LIBSLIC3R
 #include <libslic3r/GCode/GCodeProcessor.hpp>
+#include <libslic3r/GCodeWriter.hpp>
 #include <libslic3r/Model.hpp>
 #endif
 
@@ -59,6 +60,11 @@ class PreviewParserTests final : public QObject
   Q_OBJECT
 
 private slots:
+#ifdef HAS_LIBSLIC3R
+  void formatterPreservesPrecisionAtWideDivisionBoundary();
+  void processorRoleTotalsSurviveLedgerAndStealthChanges();
+#endif
+  void externalMotionClockHandlesPaddedVerbsAndUnterminatedLines();
   void externalPrimeLinesKeepGeometryWithoutAddingALayer();
   void unmarkedExtrusionsStillInferLayersFromZ();
   void plateFileRebuildOffsetsSegmentsAndMarkersOnlyOnce();
@@ -79,6 +85,7 @@ private slots:
   void test_prev05_stealth_time_comment_and_estimate_flag();
   void reopenedGcodeUsesFooterTotalsForBothTimeModes();
   void externalTimeFallbackIncludesDwellAndDoesNotLeakBetweenFiles();
+  void densePreviewSourceRows();
   void externalElapsedAnchorsPreserveIntervalsAndTrailingMoves();
   void invalidExternalTimesAndPartialLayersKeepMotionFallback();
   void test_prev05_filament_price_from_config_block();
@@ -749,6 +756,51 @@ void PreviewParserTests::externalTimeFallbackIncludesDwellAndDoesNotLeakBetweenF
   QCOMPARE(vm.currentTime(), vm.totalTime());
 }
 
+void PreviewParserTests::densePreviewSourceRows()
+{
+  const auto file = writeTempGcode(QStringLiteral("  ;说明  \r\n \t\nM83\n;LAYER_CHANGE\nG1 X10 Z0.2 E1 F600\n")
+      + QStringLiteral("G1 X11 E1\nG1 X10 E1\n").repeated(10000) + QStringLiteral(" \t; 尾行 \t"));
+  const auto pkg = OWzx::PreviewGeometryBuilder::buildFromGCodeFile(file.path);
+  QVERIFY(pkg && pkg->sourceIndex);
+  QCOMPARE(pkg->segments.size(), size_t(20001));
+  QCOMPARE(pkg->moveAccumulatedTime.size(), size_t(20001));
+  QVERIFY(pkg->segments.capacity() < 22000);
+  const auto replay = OWzx::PreviewGeometryBuilder::buildSourceIndex(file.path, {5, 6, 7});
+  QVERIFY(replay);
+  for (const auto &index : {pkg->sourceIndex, replay})
+  {
+    QCOMPARE(index->lineCount(), 20005);
+    QCOMPARE(index->lineTextAt(0), QStringLiteral(";说明"));
+    QCOMPARE(index->lineNumberAt(1), 3);
+    QCOMPARE(index->moveIndexAt(4), 1);
+    QCOMPARE(index->lineTextAt(4), QStringLiteral("G1 X11 E1"));
+    QCOMPARE(index->lineNumberAt(20004), 20006);
+    QCOMPARE(index->lineTextAt(20004), QStringLiteral("; 尾行"));
+    QVERIFY(index->lineSpans.capacity() * sizeof(index->lineSpans.front()) < 20005 * 18);
+  }
+  QCOMPARE(pkg->sourceIndex->moveIndexAt(20003), 20000);
+
+  ProjectService project;
+  SliceService slice(&project);
+  PreviewViewModel preview(&project, &slice);
+  QVERIFY(preview.loadGCodeForPreview(file.path));
+  QCOMPARE(preview.gcodeLineCount(), 20006);
+  QCOMPARE(preview.currentGcodeLine(), 20005);
+  preview.setCurrentMove(0);
+  QCOMPARE(preview.currentGcodeLine(), 5);
+  QCOMPARE(preview.currentMoveEnd(), 1);
+  QVERIFY(!preview.seekGcodeMove(4, 0));
+  QVERIFY(!preview.seekGcodeMove(6, -1));
+  QVERIFY(!preview.seekGcodeMove(6, 20001));
+  preview.playAnimation();
+  QVERIFY(preview.seekGcodeMove(6, 1));
+  QVERIFY(!preview.isPlaying());
+  QCOMPARE(preview.currentMove(), 1);
+  QCOMPARE(preview.currentMoveEnd(), 2);
+  QCOMPARE(preview.currentGcodeLine(), 6);
+  QCOMPARE(preview.gcodeLines().at(preview.currentGcodeRowIndex()).toMap().value("targetMove").toInt(), 1);
+}
+
 void PreviewParserTests::externalElapsedAnchorsPreserveIntervalsAndTrailingMoves()
 {
   const auto file = writeTempGcode(QStringLiteral(
@@ -1066,6 +1118,13 @@ void PreviewParserTests::test_prev09_g2_arc_segments_into_chords()
   QVERIFY2(extrudes >= 20 && extrudes <= 128,
            "semicircle r=10 must segment into dozens of chords");
   QCOMPARE(preview.moveCountOfKind(PreviewViewModel::KindTravel), 1);
+  preview.setCurrentMove(extrudes / 2);
+  QCOMPARE(preview.currentGcodeLine(), 6);
+  const auto row = preview.gcodeLines().at(preview.currentGcodeRowIndex()).toMap();
+  QCOMPARE(row.value("targetMove").toInt(), preview.moveCount() - 1);
+  QVERIFY(preview.seekGcodeMove(6, row.value("targetMove").toInt()));
+  QCOMPARE(preview.currentMoveEnd(), preview.moveCount());
+  QCOMPARE(preview.currentGcodeLine(), 6);
 }
 
 void PreviewParserTests::relativeAxesKeepMachinePosition()
@@ -1893,8 +1952,11 @@ void PreviewParserTests::test_plate_preview_cache_lru_eviction_and_file_invalida
 void PreviewParserTests::oversizedPackagesStayWithConsumers()
 {
   ScopedAppIdentity identity(QStringLiteral("oversizedPackagesStayWithConsumers"));
+  // Exceed the cache budget with real paths, independent of the parser's
+  // initial allocation policy for short files.
   const auto file = writeTempGcode(QStringLiteral(
-      "G90\nM83\nG1 X1 Y1 Z0.2 F600\n;TYPE:Outer wall\n;WIDTH:0.4\n;HEIGHT:0.2\nG1 X20 E1\n"));
+      "G90\nM83\nG1 X1 Y1 Z0.2 F600\n;TYPE:Outer wall\n;WIDTH:0.4\n;HEIGHT:0.2\n")
+      + QStringLiteral("G1 X20 E1\nG1 X1 E1\n").repeated(128));
   auto small = std::make_shared<OWzx::PreviewRenderPackage>();
   small->sourceGcodePath = file.path;
   small->plateResultKey = 1;
@@ -2211,6 +2273,90 @@ void PreviewParserTests::test_multi_plate_switch_hits_preview_cache_without_text
     QFile::remove(plate0Path);
   if (QFileInfo::exists(plate1Path))
     QFile::remove(plate1Path);
+}
+
+#ifdef HAS_LIBSLIC3R
+void PreviewParserTests::formatterPreservesPrecisionAtWideDivisionBoundary()
+{
+  Slic3r::GCodeFormatter formatter(true);
+  formatter.emit_axis('X', -0.00001, 3);
+  formatter.emit_axis('Y', -0.007, 3);
+  formatter.emit_axis('Z', 0.000000009, 9);
+  formatter.emit_axis('E', 4294.967295, 6);
+  formatter.emit_axis('E', 4294.967296, 6);
+  formatter.emit_axis('E', -1000000.02030, 5);
+  formatter.emit_axis('F', 1200.0, 0);
+  std::string line;
+  formatter.append_to(line);
+  QCOMPARE(QString::fromStdString(line),
+           QStringLiteral(" X0 Y-.007 Z.000000009 E4294.967295 E4294.967296 E-1000000.0203 F1200\n"));
+}
+
+void PreviewParserTests::processorRoleTotalsSurviveLedgerAndStealthChanges()
+{
+  using namespace OWzx;
+  Slic3r::GCodeProcessorResult result;
+  result.print_statistics.modes[1].time = 12.f;
+  for (int i = 0; i < 3; ++i) {
+    Slic3r::GCodeProcessorResult::MoveVertex move{};
+    move.type = Slic3r::EMoveType::Extrude;
+    move.extrusion_role = i == 1 ? Slic3r::erSupportMaterial : Slic3r::erExternalPerimeter;
+    move.position = Slic3r::Vec3f(10.f * (i + 1), 0.f, i == 2 ? .4f : .2f);
+    move.gcode_id = 10 + i;
+    move.layer_id = i == 2 ? 1 : 0;
+    move.print_z = move.position.z();
+    move.delta_extruder = 1.f + i;
+    move.time = {1.f + i, 2.f * (1.f + i)};
+    result.moves.push_back(move);
+  }
+  const auto pkg = PreviewGeometryBuilder::buildFromProcessorResult(result, {});
+  QVERIFY(pkg);
+  QCOMPARE(pkg->featureCount.value(QStringLiteral("Outer wall")), 2);
+  QCOMPARE(pkg->roleTimeAccum.value(QStringLiteral("Outer wall")), 4.);
+  QCOMPARE(pkg->roleTimeByIndex.value(11), 2.);
+  QCOMPARE(pkg->roleTimeByIndexStealth.value(2), 8.);
+  QCOMPARE(pkg->extruderUsedLength.value(0), 6.);
+  QCOMPARE(pkg->moveAccumulatedTime, std::vector<float>({1, 3, 6}));
+  QCOMPARE(pkg->moveAccumulatedTimeStealth, std::vector<float>({2, 6, 12}));
+  QCOMPARE(pkg->directMoveLineIndex, QVector<quint32>({10, 11, 12}));
+  QCOMPARE(pkg->segments.back().layer_time_stealth, 6.f);
+  QCOMPARE(pkg->defaultModeMinValues[PreviewVT_LayerTimeLog], std::log(3.f));
+
+  result.print_statistics.modes[1].time = 0.f;
+  result.print_statistics.total_volumes_per_extruder[1] = 10. * PreviewStyle::filamentCrossAreaMm2(1.75f);
+  const auto ledger = PreviewGeometryBuilder::buildFromProcessorResult(result, {});
+  QVERIFY(ledger);
+  QVERIFY(!ledger->extruderUsedLength.contains(0));
+  QVERIFY(std::abs(ledger->extruderUsedLength.value(1) - 10.) < 1.e-4);
+  QCOMPARE(ledger->roleFilamentLength.value(2), 4.);
+  QVERIFY(ledger->roleTimeByIndexStealth.isEmpty());
+  QVERIFY(ledger->moveAccumulatedTimeStealth.empty());
+}
+#endif
+
+void PreviewParserTests::externalMotionClockHandlesPaddedVerbsAndUnterminatedLines()
+{
+  const auto load = [](const QByteArray &verb) {
+    QTemporaryFile file;
+    if (!file.open())
+      return std::shared_ptr<const OWzx::PreviewRenderPackage>{};
+    const QByteArray data = "M83\n; path\n" + verb + " X20 E1 F600\nG4 P200\n"
+                            + verb + " X30 E1 F1200\n" + verb + " X35 E1 F600";
+    file.write(data);
+    file.close();
+    return std::shared_ptr<const OWzx::PreviewRenderPackage>(
+        OWzx::PreviewGeometryBuilder::buildFromGCodeFile(file.fileName()));
+  };
+  const auto padded = load("G001");
+  const auto single = load("G1");
+  QVERIFY(padded && single && single->sourceIndex);
+  QCOMPARE(single->moveAccumulatedTime.size(), size_t(3));
+  QCOMPARE(single->moveAccumulatedTime, padded->moveAccumulatedTime);
+  QVERIFY(single->moveAccumulatedTime[0] >= 2.f);
+  QVERIFY(single->moveAccumulatedTime[2] > single->moveAccumulatedTime[1]);
+  QCOMPARE(single->sourceIndex->lineSpans.size(), size_t(6));
+  QCOMPARE(single->sourceIndex->lineSpans.back().moveIndex, 2);
+  QCOMPARE(single->segments.back().gcodeLine, 6);
 }
 
 void PreviewParserTests::test_conflict_result_propagates_to_package_and_viewmodel()

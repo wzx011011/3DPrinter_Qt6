@@ -108,7 +108,7 @@ CxDialog {
             ColumnLayout {
                 id: tipColumn
                 anchors.fill: parent
-                anchors.margins: 10
+                anchors.margins: Theme.insetMD
                 spacing: 8
                 Text {
                     Layout.fillWidth: true
@@ -141,7 +141,7 @@ CxDialog {
                 id: linearSlider
                 Layout.preferredWidth: 220
                 from: 1; to: 100; stepSize: 1
-                value: Math.round(parseNumber(root.linearText) / 0.001)
+                value: Math.round(root.parseNumber(root.linearText) / 0.001)
                 onMoved: {
                     root.linearText = root.formatLinear(value * 0.001)
                     linearInput.text = root.linearText
@@ -171,7 +171,7 @@ CxDialog {
                 id: angleSlider
                 Layout.preferredWidth: 220
                 from: 1; to: 100; stepSize: 1
-                value: Math.round(parseNumber(root.angleText) / 0.01)
+                value: Math.round(root.parseNumber(root.angleText) / 0.01)
                 onMoved: {
                     root.angleText = root.formatAngle(value * 0.01)
                     angleInput.text = root.angleText
@@ -226,7 +226,7 @@ CxDialog {
         RowLayout {
             Layout.fillWidth: true
             Layout.topMargin: 8
-            spacing: 10
+            spacing: Theme.insetMD
             CxCheckBox {
                 id: dontShowBox
                 text: qsTr("不再显示")
@@ -236,7 +236,7 @@ CxDialog {
                 text: qsTr("确定")
                 cxStyle: CxButton.Style.Primary
                 onClicked: {
-                    if (root.prompt.finish(true, parseNumber(root.linearText), parseNumber(root.angleText),
+                    if (root.prompt.finish(true, root.parseNumber(root.linearText), root.parseNumber(root.angleText),
                                            splitBox.checked, saveDefaultBox.checked, dontShowBox.checked)) {
                         root.answered = true
                         root.close()
@@ -247,7 +247,7 @@ CxDialog {
                 text: qsTr("取消")
                 cxStyle: CxButton.Style.Secondary
                 onClicked: {
-                    root.prompt.finish(false, parseNumber(root.linearText), parseNumber(root.angleText),
+                    root.prompt.finish(false, root.parseNumber(root.linearText), root.parseNumber(root.angleText),
                                        splitBox.checked, false, false)
                     root.answered = true
                     root.close()

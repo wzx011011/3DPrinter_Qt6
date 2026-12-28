@@ -6,6 +6,7 @@
 #include <QString>
 #include <QVariantMap>
 
+class QTimer;
 class QUdpSocket;
 
 /// MdnsDiscovery (feature/lan-printers, L1).
@@ -101,6 +102,7 @@ private:
   void sendEnumerationQuery();
 
   QUdpSocket *socket_ = nullptr;
+  QTimer *windowTimer_ = nullptr;
   bool scanning_ = false;
   QStringList seenInstances_;
 };

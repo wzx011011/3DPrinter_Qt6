@@ -387,6 +387,12 @@ void CadParametricService::executeScriptAsync(
             bedW, bedD, bedH, stlFrame);
         if (prepareEdit)
           result.prepareEdit();
+        if (result.ok && !checkOnly && stlFrame == CadStlFrame::PrintBed &&
+            !result.editViews.available &&
+            (!result.colorParts.isEmpty() ||
+             (!result.stlPath.isEmpty() && QFileInfo::exists(result.stlPath)))) {
+          result.editViews = renderColoredCadViews(result.colorParts, result.stlPath, -1, 0, 512);
+        }
         return result;
       }));
 }
@@ -453,12 +459,14 @@ QString CadParametricService::stageBuildResult(const CadBuildResult &buildRes,
   // fully parametric record (PARAMS sliders + cad_update_params keep working
   // exactly like the synchronous import path).
   staged.script = script;
-  // Offscreen 4-view snapshot straight from the STL artifact: the AI's
-  // multimodal VLM self-check keeps working even though the model is NOT
-  // imported onto any plate yet, and the confirmation card gets its
-  // isometric thumbnail from the same snapshot.
-  if (!buildRes.colorParts.isEmpty()
-      || (!buildRes.stlPath.isEmpty() && QFileInfo::exists(buildRes.stlPath))) {
+  // Offscreen 4-view snapshot straight from the STL artifact: reuse the
+  // worker-rendered views from executeScriptAsync() when available so the GUI
+  // thread stays responsive, falling back to synchronous rendering only for
+  // direct non-async callers.
+  if (buildRes.editViews.available) {
+    staged.quadView = buildRes.editViews;
+  } else if (!buildRes.colorParts.isEmpty()
+             || (!buildRes.stlPath.isEmpty() && QFileInfo::exists(buildRes.stlPath))) {
     staged.quadView = renderColoredCadViews(buildRes.colorParts, buildRes.stlPath, -1, 0, 512);
   }
   staged_.insert(staged.stagedId, staged);

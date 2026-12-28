@@ -56,8 +56,8 @@ Rectangle {
 
                 Rectangle {
                     id: thinkingStatusDot
-                    width: Theme.spacingSM
-                    height: Theme.spacingSM
+                    Layout.preferredWidth: Theme.spacingSM
+                    Layout.preferredHeight: Theme.spacingSM
                     radius: width / 2
                     color: thinkingCard.streaming ? Theme.accent : Theme.borderSubtle
                     // 呼吸动画只在本行仍在流式时运行（本组件只会被 thinking

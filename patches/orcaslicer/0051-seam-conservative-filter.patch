@@ -1,0 +1,280 @@
+diff --git a/src/libslic3r/GCode/SeamPlacer.cpp b/src/libslic3r/GCode/SeamPlacer.cpp
+--- a/src/libslic3r/GCode/SeamPlacer.cpp
++++ b/src/libslic3r/GCode/SeamPlacer.cpp
+@@ -23,6 +23,7 @@
+ #include <cmath>
+ #include <cstdint>
+ #include <cstdlib>
++#include <cstring>
+ #include <cstddef>
+ #include <igl/Hit.h>
+ #include <optional>
+@@ -30,7 +31,6 @@
+ #include <functional>
+ #include <numeric>
+ #include <memory>
+-#include <random>
+ #include <algorithm>
+ #include <limits>
+ #include <queue>
+@@ -196,6 +196,7 @@
+     float    v0x[4], v0y[4], v0z[4];
+     float    e1x[4], e1y[4], e1z[4];
+     float    e2x[4], e2y[4], e2z[4];
++    float    max_e1 = 1.0f, max_e2 = 1.0f, max_v0 = 1.0f;
+     uint32_t tri_idx[4]; // index into m_tris, or 0xFFFFFFFFu for padding lane
+   };
+ 
+@@ -418,6 +419,9 @@
+             pkt.e2x[k] = t.v2.x() - t.v0.x();
+             pkt.e2y[k] = t.v2.y() - t.v0.y();
+             pkt.e2z[k] = t.v2.z() - t.v0.z();
++            pkt.max_e1 = std::max({pkt.max_e1, std::abs(pkt.e1x[k]), std::abs(pkt.e1y[k]), std::abs(pkt.e1z[k])});
++            pkt.max_e2 = std::max({pkt.max_e2, std::abs(pkt.e2x[k]), std::abs(pkt.e2y[k]), std::abs(pkt.e2z[k])});
++            pkt.max_v0 = std::max(pkt.max_v0, t.v0.cwiseAbs().maxCoeff());
+             pkt.tri_idx[k] = tidx;
+           } else {
+             pkt.v0x[k] = pkt.v0y[k] = pkt.v0z[k] = 0.0f;
+@@ -509,8 +513,10 @@
+     const float ix = float(1.0 / dir.x()), iy = float(1.0 / dir.y()), iz = float(1.0 / dir.z());
+     const bool neg_x = std::signbit(ix), neg_y = std::signbit(iy), neg_z = std::signbit(iz);
+ 
++    const float max_origin = std::max({std::abs(ox), std::abs(oy), std::abs(oz)});
++    const float max_dir = std::max({1.0f, std::abs(dx), std::abs(dy), std::abs(dz)});
+     double   min_t = std::numeric_limits<double>::infinity();
+     float    min_t_f = std::numeric_limits<float>::infinity();
+     uint32_t best_rank = std::numeric_limits<uint32_t>::max();
+     bool     found = false;
+ 
+@@ -529,15 +535,9 @@
+       const float32x4_t v_dx = vdupq_n_f32(dx);
+       const float32x4_t v_dy = vdupq_n_f32(dy);
+       const float32x4_t v_dz = vdupq_n_f32(dz);
+-      const float32x4_t v_eps_det = vdupq_n_f32(1e-12f);
+-      const float32x4_t v_rel_tol = vdupq_n_f32(1e-3f);
+-      const float32x4_t v_abs_tol = vdupq_n_f32(1e-5f);
+       const uint32x4_t  v_sign_mask = vdupq_n_u32(0x80000000u);
+ #elif defined(SLIC3R_SEAM_BVH4_SSE2)
+       const __m128 v_dx = _mm_set1_ps(dx), v_dy = _mm_set1_ps(dy), v_dz = _mm_set1_ps(dz);
+-      const __m128 v_eps_det = _mm_set1_ps(1e-12f);
+-      const __m128 v_rel_tol = _mm_set1_ps(1e-3f);
+-      const __m128 v_abs_tol = _mm_set1_ps(1e-5f);
+       const __m128 v_sign_mask = _mm_set1_ps(-0.0f);
+       auto dot3 = [](__m128 ax, __m128 ay, __m128 az, __m128 bx, __m128 by, __m128 bz) {
+         return _mm_add_ps(_mm_add_ps(_mm_mul_ps(ax, bx), _mm_mul_ps(ay, by)), _mm_mul_ps(az, bz));
+@@ -545,6 +545,19 @@
+ #endif
+       for (uint32_t pi = pkt_first; pi < pkt_end; ++pi) {
+         const TriPacket4 &pkt = m_packets4[pi];
++        // Each numerator is a scalar triple product of three of e1, e2, dir
++        // and orig - v0. Their largest product bounds the magnitude of each
++        // of its six monomials before cancellation. 128 float epsilons cover
++        // input conversion, the cross/dot operations (with or without FMA),
++        // and the combined u + v - det comparison. Unit floors also cover
++        // underflow. With an unbounded magnitude, keep every lane for double.
++        const float max_offset = max_origin + pkt.max_v0;
++        const float scale = std::max(pkt.max_e1 * pkt.max_e2 * std::max(max_dir, max_offset),
++                                     max_dir * max_offset * std::max(pkt.max_e1, pkt.max_e2));
++        const float error = (scale < std::numeric_limits<float>::max() / 16.0f)
++          ? scale * (128.0f * std::numeric_limits<float>::epsilon())
++          : std::numeric_limits<float>::infinity();
++
+         uint32_t cand_mask = 0;
+ #if defined(__ARM_NEON) || defined(__aarch64__)
+         const float32x4_t e1x = vld1q_f32(pkt.e1x), e1y = vld1q_f32(pkt.e1y), e1z = vld1q_f32(pkt.e1z);
+@@ -563,10 +576,14 @@
+         const float32x4_t u_raw = vmlaq_f32(vmlaq_f32(vmulq_f32(tx, px), ty, py), tz, pz);
+         const float32x4_t su = vreinterpretq_f32_u32(veorq_u32(vreinterpretq_u32_f32(u_raw), sign_bits));
+ 
+-        const float32x4_t tol = vmlaq_f32(v_abs_tol, adet, v_rel_tol);
++        const float32x4_t tol = vdupq_n_f32(error);
+         const float32x4_t neg_tol = vnegq_f32(tol);
+-        uint32x4_t m = vandq_u32(vcgtq_f32(adet, v_eps_det), vcgeq_f32(su, neg_tol));
+-        m = vandq_u32(m, vcleq_f32(su, vaddq_f32(adet, tol)));
++        const float32x4_t limit = vaddq_f32(adet, tol);
++        const uint32x4_t reliable = vandq_u32(vcltq_f32(tol, adet),
++                                               vcltq_f32(adet, vdupq_n_f32(std::numeric_limits<float>::infinity())));
++        const uint32x4_t empty = vceqq_u32(vld1q_u32(pkt.tri_idx), vdupq_n_u32(0xFFFFFFFFu));
++        uint32x4_t m = vbicq_u32(vmvnq_u32(empty), vandq_u32(reliable,
++                                  vorrq_u32(vcltq_f32(su, neg_tol), vcgtq_f32(su, limit))));
+         if (vmaxvq_u32(m) == 0)
+           continue;
+ 
+@@ -576,18 +593,14 @@
+         const float32x4_t qz = vmlsq_f32(vmulq_f32(tx, e1y), ty, e1x);
+         const float32x4_t v_raw = vmlaq_f32(vmlaq_f32(vmulq_f32(v_dx, qx), v_dy, qy), v_dz, qz);
+         const float32x4_t sv = vreinterpretq_f32_u32(veorq_u32(vreinterpretq_u32_f32(v_raw), sign_bits));
+-        m = vandq_u32(m, vcgeq_f32(sv, neg_tol));
+-        m = vandq_u32(m, vcleq_f32(vaddq_f32(su, sv), vaddq_f32(adet, tol)));
++        m = vbicq_u32(m, vandq_u32(reliable, vorrq_u32(vcltq_f32(sv, neg_tol),
++                                                       vcgtq_f32(vaddq_f32(su, sv), limit))));
+         if (vmaxvq_u32(m) == 0)
+           continue;
+ 
+         const float32x4_t t_raw = vmlaq_f32(vmlaq_f32(vmulq_f32(e2x, qx), e2y, qy), e2z, qz);
+         const float32x4_t st = vreinterpretq_f32_u32(veorq_u32(vreinterpretq_u32_f32(t_raw), sign_bits));
+-        m = vandq_u32(m, vcgeq_f32(st, neg_tol));
+-        if (found) {
+-          const float32x4_t max_st = vmlaq_f32(tol, adet, vdupq_n_f32(min_t_f));
+-          m = vandq_u32(m, vcleq_f32(st, max_st));
+-        }
++        m = vbicq_u32(m, vandq_u32(reliable, vcltq_f32(st, neg_tol)));
+         uint32_t lane_m[4];
+         vst1q_u32(lane_m, m);
+         cand_mask = (lane_m[0] ? 1u : 0u) | (lane_m[1] ? 2u : 0u) | (lane_m[2] ? 4u : 0u) | (lane_m[3] ? 8u : 0u);
+@@ -601,7 +614,9 @@
+         const __m128 det = dot3(e1x, e1y, e1z, px, py, pz);
+         const __m128 adet = _mm_andnot_ps(v_sign_mask, det);
+         const __m128 sign = _mm_and_ps(_mm_cmplt_ps(det, v_zero), v_sign_mask);
+-        const __m128 tol = _mm_add_ps(_mm_mul_ps(adet, v_rel_tol), v_abs_tol);
++        const __m128 tol = _mm_set1_ps(error);
++        const __m128 reliable = _mm_and_ps(_mm_cmplt_ps(tol, adet),
++                                           _mm_cmplt_ps(adet, _mm_set1_ps(std::numeric_limits<float>::infinity())));
+         const __m128 neg_tol = _mm_xor_ps(tol, v_sign_mask);
+         const __m128 limit = _mm_add_ps(adet, tol);
+ 
+@@ -613,8 +628,8 @@
+         // Clear the scalar rejection predicates so unordered comparisons keep their lanes.
+         const __m128i indices = _mm_loadu_si128(reinterpret_cast<const __m128i *>(pkt.tri_idx));
+         const __m128 empty = _mm_castsi128_ps(_mm_cmpeq_epi32(indices, v_empty));
+-        __m128 reject = _mm_or_ps(empty, _mm_cmple_ps(adet, v_eps_det));
+-        reject = _mm_or_ps(reject, _mm_or_ps(_mm_cmplt_ps(su, neg_tol), _mm_cmpgt_ps(su, limit)));
++        __m128 reject = _mm_or_ps(empty, _mm_and_ps(reliable,
++                                    _mm_or_ps(_mm_cmplt_ps(su, neg_tol), _mm_cmpgt_ps(su, limit))));
+         if (_mm_movemask_ps(reject) == 0xF)
+           continue;
+ 
+@@ -623,16 +638,13 @@
+         const __m128 qy = _mm_sub_ps(_mm_mul_ps(tz, e1x), _mm_mul_ps(tx, e1z));
+         const __m128 qz = _mm_sub_ps(_mm_mul_ps(tx, e1y), _mm_mul_ps(ty, e1x));
+         const __m128 sv = _mm_xor_ps(dot3(v_dx, v_dy, v_dz, qx, qy, qz), sign);
+-        reject = _mm_or_ps(reject, _mm_or_ps(_mm_cmplt_ps(sv, neg_tol), _mm_cmpgt_ps(_mm_add_ps(su, sv), limit)));
++        reject = _mm_or_ps(reject, _mm_and_ps(reliable,
++                             _mm_or_ps(_mm_cmplt_ps(sv, neg_tol), _mm_cmpgt_ps(_mm_add_ps(su, sv), limit))));
+         if (_mm_movemask_ps(reject) == 0xF)
+           continue;
+ 
+         const __m128 st = _mm_xor_ps(dot3(e2x, e2y, e2z, qx, qy, qz), sign);
+-        reject = _mm_or_ps(reject, _mm_cmplt_ps(st, neg_tol));
+-        if (found) {
+-          const __m128 max_st = _mm_add_ps(_mm_mul_ps(_mm_set1_ps(min_t_f), adet), tol);
+-          reject = _mm_or_ps(reject, _mm_cmpgt_ps(st, max_st));
+-        }
++        reject = _mm_or_ps(reject, _mm_and_ps(reliable, _mm_cmplt_ps(st, neg_tol)));
+         cand_mask = 0xFu ^ static_cast<uint32_t>(_mm_movemask_ps(reject));
+ #else
+         for (int k = 0; k < 4; ++k) {
+@@ -643,22 +655,23 @@
+           const float pz = dx * pkt.e2y[k] - dy * pkt.e2x[k];
+           const float det = pkt.e1x[k] * px + pkt.e1y[k] * py + pkt.e1z[k] * pz;
+           const float adet = std::abs(det);
+-          if (adet <= 1e-12f)
++          if (!(error < adet && std::isfinite(adet))) {
++            cand_mask |= (1u << k);
+             continue;
++          }
+           const float s = (det < 0.0f) ? -1.0f : 1.0f;
+-          const float tol = adet * 1e-3f + 1e-5f;
+           const float tx = ox - pkt.v0x[k], ty = oy - pkt.v0y[k], tz = oz - pkt.v0z[k];
+           const float su = (tx * px + ty * py + tz * pz) * s;
+-          if (su < -tol || su > adet + tol)
++          if (su < -error || su > adet + error)
+             continue;
+           const float qx = ty * pkt.e1z[k] - tz * pkt.e1y[k];
+           const float qy = tz * pkt.e1x[k] - tx * pkt.e1z[k];
+           const float qz = tx * pkt.e1y[k] - ty * pkt.e1x[k];
+           const float sv = (dx * qx + dy * qy + dz * qz) * s;
+-          if (sv < -tol || su + sv > adet + tol)
++          if (sv < -error || su + sv > adet + error)
+             continue;
+           const float st = (pkt.e2x[k] * qx + pkt.e2y[k] * qy + pkt.e2z[k] * qz) * s;
+-          if (st < -tol || (found && st > min_t_f * adet + tol))
++          if (st < -error)
+             continue;
+           cand_mask |= (1u << k);
+         }
+@@ -889,6 +901,14 @@
+   std::vector<Bvh4Node>   m_nodes4;
+   std::vector<TriPacket4> m_packets4;
+ };
++
++std::optional<int> seam_visibility_first_hit(const indexed_triangle_set &triangles, const Vec3d &origin, const Vec3d &direction)
++{
++  FastSeamBVH bvh;
++  bvh.build(triangles);
++  igl::Hit<float> hit;
++  return bvh.intersect_first_hit(origin, direction, hit) ? std::optional<int>(hit.id) : std::nullopt;
++}
+ 
+ std::vector<float> raycast_visibility(const FastSeamBVH &bvh,
+                                       const indexed_triangle_set &triangles,
+@@ -2314,9 +2334,22 @@
+     return perimeter_points[next].position - perimeter_points[index].position;
+   };
+ 
+-  const Vec3f pseudornd_seed = perimeter_points[viable_example_index].position;
+-  float rand = std::abs(sin(pseudornd_seed.dot(Vec3f(12.9898f,78.233f, 133.3333f))) * 43758.5453f);
+-  rand = rand - (int) rand;
++  // Hash the seed coordinates as integers so libm and FMA differences cannot
++  // change the selected edge. Treat the two encodings of zero as the same seed.
++  uint32_t hash = 2166136261u;
++  for (int axis = 0; axis < 3; ++axis) {
++    const float coordinate = perimeter_points[viable_example_index].position[axis];
++    uint32_t bits = 0;
++    if (coordinate != 0.0f)
++      std::memcpy(&bits, &coordinate, sizeof(bits));
++    hash = (hash ^ bits) * 16777619u;
++  }
++  hash ^= hash >> 16;
++  hash *= 0x85ebca6bu;
++  hash ^= hash >> 13;
++  hash *= 0xc2b2ae35u;
++  hash ^= hash >> 16;
++  const float rand = static_cast<float>(hash >> 8) * 0x1p-24f;
+ 
+   for (size_t index = start_index; index < end_index; ++index) {
+     if (comparator.are_similar(perimeter_points[index], perimeter_points[viable_example_index])) {
+diff --git a/src/libslic3r/GCode/SeamPlacer.hpp b/src/libslic3r/GCode/SeamPlacer.hpp
+--- a/src/libslic3r/GCode/SeamPlacer.hpp
++++ b/src/libslic3r/GCode/SeamPlacer.hpp
+@@ -15,6 +15,8 @@
+ #include "libslic3r/Point.hpp"
+ #include "libslic3r/libslic3r.h"
+ #include "libslic3r/KDTreeIndirect.hpp"
++
++struct indexed_triangle_set;
+ 
+ namespace Slic3r {
+ 
+@@ -99,6 +101,9 @@
+     return seam_candidates[index].position[dim];
+   }
+ };
++
++// Test entry point for the production seam visibility BVH.
++std::optional<int> seam_visibility_first_hit(const indexed_triangle_set &triangles, const Vec3d &origin, const Vec3d &direction);
+ 
+ // Seam alignment helpers, declared here for the tests.
+ float enforced_corner_influence(const std::vector<SeamCandidate> &points, size_t index, float protect, float fade_end);
+diff --git a/src/libslic3r/TriangleSetSampling.cpp b/src/libslic3r/TriangleSetSampling.cpp
+--- a/src/libslic3r/TriangleSetSampling.cpp
++++ b/src/libslic3r/TriangleSetSampling.cpp
+@@ -34,11 +34,13 @@
+     }
+ 
+     std::mt19937_64 mersenne_engine { 27644437 };
+-    // random numbers on interval [0, 1)
+-    std::uniform_real_distribution<double> fdistribution;
+-
+-    auto get_random = [&fdistribution, &mersenne_engine]() {
+-        return Vec3d { fdistribution(mersenne_engine), fdistribution(mersenne_engine), fdistribution(mersenne_engine) };
++    // Match recent MSVC generate_canonical<double, 53> for a full-width
++    // mt19937_64 draw. The top 53 bits map exactly to [0, 1).
++    auto unit_sample = [&mersenne_engine]() {
++        return static_cast<double>(mersenne_engine() >> 11) * 0x1p-53;
++    };
++    auto get_random = [&unit_sample]() {
++        return Vec3d { unit_sample(), unit_sample(), unit_sample() };
+     };
+ 
+     std::vector<Vec3d> random_samples(samples_count);

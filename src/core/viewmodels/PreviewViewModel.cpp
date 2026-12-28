@@ -1240,8 +1240,8 @@ void PreviewViewModel::setLayerRange(int minLayer, int maxLayer)
   {
     currentMove_ = snapped;
     updateToolPositionData();
-    rebuildGcodeLineWindow();
   }
+  rebuildGcodeLineWindow();
   const bool isScrubbed = currentMove_ < moveCount_;
   const int newTopLayer = hasToolPosition_ ? toolLayer_ : currentLayerMax_;
   bool repacked = false;
@@ -1374,6 +1374,19 @@ void PreviewViewModel::setCurrentMove(int move)
   emit gcodeWindowChanged();
   if (repacked)
     emit previewGeometryChanged();
+}
+
+bool PreviewViewModel::seekGcodeMove(int line, int move)
+{
+  const auto &segments = activeSegments();
+  if (line <= 0 || move < 0 || size_t(move) >= segments.size()
+      || segments[move].gcodeLine != line || move < playbackRangeStart()
+      || move > playbackRangeLastPlayable())
+    return false;
+  if (isPlaying())
+    pauseAnimation();
+  setCurrentMove(move);
+  return true;
 }
 
 void PreviewViewModel::stepCurrentMove(int delta)
@@ -1622,20 +1635,24 @@ void PreviewViewModel::rebuildGcodeLineWindow()
 
   const auto &srcIdx = *activeSourceIndex_;
   const int count = srcIdx.lineCount();
-  gcodeLineCount_ = count;
-
-  // O(log N) binary search on monotonically non-decreasing moveIndex.
-  int lo = 0;
-  int hi = count;
+  gcodeLineCount_ = srcIdx.lineNumberAt(count - 1);
+  const auto &segments = activeSegments();
+  // Match the tool overlay's actual source line, including arc subdivisions
+  // and the parked last printing move. Comments can share the next move ID.
+  const int line = hasToolPosition_ && size_t(toolMoveIndex_) < segments.size()
+      ? segments[toolMoveIndex_].gcodeLine : 0;
+  int lo = 0, hi = count;
   while (lo < hi)
   {
     const int mid = lo + ((hi - lo) >> 1);
-    if (srcIdx.moveIndexAt(mid) < currentMove_)
+    if (line > 0 ? srcIdx.lineNumberAt(mid) < line : srcIdx.moveIndexAt(mid) < currentMove_)
       lo = mid + 1;
     else
       hi = mid;
   }
-  const int anchor = (lo >= count) ? (count - 1) : lo;
+  const int anchor = qMin(lo, count - 1);
+  const int firstMove = playbackRangeStart();
+  const int lastMove = playbackRangeLastPlayable();
 
   currentGcodeLine_ = srcIdx.lineNumberAt(anchor);
   const int start = qMax(0, anchor - 24);
@@ -1647,6 +1664,13 @@ void PreviewViewModel::rebuildGcodeLineWindow()
     QVariantMap row;
     row.insert(QStringLiteral("line"), srcIdx.lineNumberAt(i));
     row.insert(QStringLiteral("move"), srcIdx.moveIndexAt(i));
+    // Select the end of the complete command (e.g. all tessellated arc
+    // segments). Never offer a comment, a stale mapping or an excluded layer.
+    const int next = i + 1 < count ? srcIdx.moveIndexAt(i + 1) : moveCount_;
+    const int target = qMin(next - 1, lastMove);
+    if (target >= firstMove && target >= srcIdx.moveIndexAt(i) && size_t(target) < segments.size()
+        && segments[target].gcodeLine == srcIdx.lineNumberAt(i))
+      row.insert(QStringLiteral("targetMove"), target);
     QString gline = srcIdx.lineTextAt(i);
     if (gline.size() > 55)
       gline = gline.left(52) + QStringLiteral("...");

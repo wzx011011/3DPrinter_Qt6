@@ -283,14 +283,23 @@ $cmakeArgs = @(
 )
 
 # Use the dependency prefixes provisioned by the release workflow.
-foreach ($prefix in @('PAHO_MQTT_PREFIX', 'VCPKG_INSTALLED_DIR')) {
+foreach ($prefix in @('PAHO_MQTT_PREFIX', 'VCPKG_INSTALLED_DIR', 'CGAL_DIR')) {
   $path = [Environment]::GetEnvironmentVariable($prefix)
   if ($path) { $cmakeArgs += "-D$prefix=$($path.Replace('\', '/'))" }
 }
-if ($env:GITHUB_ACTIONS -eq 'true') {
+# An explicit local package version must use the same embedded QML and
+# version as a tagged build, even when reusing a development build directory.
+$packageBuild = $env:GITHUB_ACTIONS -eq 'true' -or ![string]::IsNullOrWhiteSpace($env:OWZX_RELEASE_VERSION)
+if ($packageBuild) {
   $cmakeArgs += '-DOWZX_QML_HOT_RELOAD=OFF'
   # A verification branch uses the in-tree version even on a reused runner.
   $cmakeArgs += if ($env:OWZX_RELEASE_VERSION) { "-DOWZX_VERSION=$env:OWZX_RELEASE_VERSION" } else { '-UOWZX_VERSION' }
+}
+if ($env:OWZX_ENGINE_COMPILE_JOBS) {
+  if ($env:OWZX_ENGINE_COMPILE_JOBS -notmatch '^[1-9][0-9]*$') {
+    Fail-Stage 'Build' 'OWZX_ENGINE_COMPILE_JOBS must be positive'
+  }
+  $cmakeArgs += "-DOWZX_ENGINE_COMPILE_JOBS=$env:OWZX_ENGINE_COMPILE_JOBS"
 }
 
 $configureSucceeded = $false
@@ -373,22 +382,41 @@ if ($null -ne $submoduleDiffFingerprint -and (Test-Path $submoduleDiffFile)) {
   if ((Get-Content $submoduleDiffFile -Raw).Trim() -eq $submoduleDiffFingerprint) { $submoduleDiffMatches = $true }
 }
 $buildNinja = Join-Path (Get-Location) 'build.ninja'
-# Header dependency tracking (2026-11-03). Ninja learns each object's headers
-# from the cl /showIncludes lines that start with msvc_deps_prefix. On a
-# zh-CN Windows cl prints that prefix ("注意: 包含文件:") in the GBK code page,
-# but CMake's compiler detection stores it decoded as UTF-8, so ninja matched
-# NOTHING: every object had zero header deps, header edits never rebuilt
-# their dependents, and binaries silently mixed old and new class layouts
-# (ODR breakage -- also the old "stale moc / mixed PCH generation" reports).
-# CMake copies the prefix bytes verbatim from CMakeFiles/<ver>/CMake*Compiler
-# .cmake into rules.ninja, so storing the GBK bytes there once makes the
-# match exact for every later configure (including ninja's own re-runs).
+# Ninja strips cl's /showIncludes lines by matching bytes. The same Chinese
+# kit can emit either CP936 or UTF-8, depending on the launching terminal.
+# Probe a real /c compilation (/EP sends a differently encoded stderr stream).
+function Get-ShowIncludesEncoding([byte[]]$OutputBytes) {
+  $hex = [BitConverter]::ToString($OutputBytes)
+  $prefix = '注意: 包含文件:'
+  foreach ($cp in 65001,936) {
+    $pattern = [BitConverter]::ToString([Text.Encoding]::GetEncoding($cp).GetBytes($prefix))
+    if ($hex.Contains($pattern)) { return $cp }
+  }
+  return 0 # No Chinese encoding adjustment on other toolchains.
+}
+function Get-CompilerIncludeEncoding {
+  $probe = 'owzx_includes_' + [guid]::NewGuid().ToString('N')
+  try {
+    Set-Content "$probe.h" '#pragma once' -Encoding Ascii
+    Set-Content "$probe.cpp" ('#include "' + $probe + '.h"') -Encoding Ascii
+    & cmd.exe /d /c "cl.exe /nologo /c /showIncludes $probe.cpp > $probe.txt 2>&1"
+    $result = $LASTEXITCODE
+    $raw = [IO.File]::ReadAllBytes((Join-Path (Get-Location) "$probe.txt"))
+    if ($result -ne 0 -or ![Text.Encoding]::ASCII.GetString($raw).Contains("$probe.h")) {
+      throw "cl /showIncludes probe failed ($result): $([Text.Encoding]::Default.GetString($raw))"
+    }
+    return Get-ShowIncludesEncoding $raw
+  } finally {
+    Remove-Item "$probe.h","$probe.cpp","$probe.obj","$probe.txt" -ErrorAction SilentlyContinue
+  }
+}
+$includeCodePage = Get-CompilerIncludeEncoding
 function Repair-ShowIncludesPrefix {
-  $utf8 = [System.Text.Encoding]::UTF8
-  $gbk = [System.Text.Encoding]::GetEncoding(936)
-  $prefix = [string]([char]0x6CE8) + [char]0x610F + ': ' + [char]0x5305 + [char]0x542B + [char]0x6587 + [char]0x4EF6 + ':'
-  $from = $utf8.GetBytes($prefix)
-  $to = $gbk.GetBytes($prefix)
+  if (!$includeCodePage) { return $false }
+  $prefix = '注意: 包含文件:'
+  $other = if ($includeCodePage -eq 936) { 65001 } else { 936 }
+  $from = [Text.Encoding]::GetEncoding($other).GetBytes($prefix)
+  $to = [Text.Encoding]::GetEncoding($includeCodePage).GetBytes($prefix)
   $changed = $false
   Get-ChildItem -Path 'CMakeFiles' -Directory -ErrorAction SilentlyContinue | ForEach-Object {
     foreach ($leaf in @('CMakeCCompiler.cmake', 'CMakeCXXCompiler.cmake')) {
@@ -411,22 +439,22 @@ $depsPrefixStamp = Join-Path (Get-Location) 'owzx_showincludes_prefix.txt'
 if (Repair-ShowIncludesPrefix) {
   # Objects built under the broken prefix recorded zero deps; drop the deps
   # log once so ninja rebuilds them and records real header deps.
-  Write-Stage 'Configure' 'Header-deps prefix repaired (GBK); dropping .ninja_deps for a one-time full rebuild'
-  Remove-Item (Join-Path (Get-Location) '.ninja_deps') -Force -ErrorAction SilentlyContinue
-  Remove-Item $buildNinja -Force -ErrorAction SilentlyContinue
-  Remove-Item $depsPrefixStamp -Force -ErrorAction SilentlyContinue
+  Write-Stage 'Configure' "Header-deps prefix repaired (CP$includeCodePage); regenerating Ninja dependencies"
+  foreach ($old in '.ninja_deps',$buildNinja,$depsPrefixStamp) {
+    if (Test-Path $old) { Move-Item -LiteralPath $old -Destination "$old.previous-$([guid]::NewGuid().ToString('N'))" -ErrorAction Stop }
+  }
 }
 # Reuse is valid only for the dependency paths selected by this invocation.
 function Test-CachedDependencyPaths([string]$CachePath, [string[]]$CMakeArguments) {
   if (-not (Test-Path -LiteralPath $CachePath -PathType Leaf)) { return $false }
   $cached = @{}
   foreach ($line in Get-Content -LiteralPath $CachePath -Encoding UTF8) {
-    if ($line -match '^(DEPS_PREFIX|OWZX_UPSTREAM_ROOT|Qt6_DIR|PAHO_MQTT_PREFIX|VCPKG_INSTALLED_DIR):[^=]+=(.*)$') {
+    if ($line -match '^(DEPS_PREFIX|OWZX_UPSTREAM_ROOT|Qt6_DIR|PAHO_MQTT_PREFIX|VCPKG_INSTALLED_DIR|CGAL_DIR):[^=]+=(.*)$') {
       $cached[$Matches[1]] = $Matches[2].Replace('\', '/').TrimEnd('/')
     }
   }
   foreach ($argument in $CMakeArguments) {
-    if ($argument -match '^-D(DEPS_PREFIX|OWZX_UPSTREAM_ROOT|Qt6_DIR|PAHO_MQTT_PREFIX|VCPKG_INSTALLED_DIR)=(.*)$') {
+    if ($argument -match '^-D(DEPS_PREFIX|OWZX_UPSTREAM_ROOT|Qt6_DIR|PAHO_MQTT_PREFIX|VCPKG_INSTALLED_DIR|CGAL_DIR)=(.*)$') {
       $key = $Matches[1]
       $requested = $Matches[2].Replace('\', '/').TrimEnd('/')
       if (-not $cached.ContainsKey($key) -or $cached[$key] -ne $requested) {
@@ -438,16 +466,51 @@ function Test-CachedDependencyPaths([string]$CachePath, [string[]]$CMakeArgument
   return $true
 }
 
+# CMake conditionally registers both vehicle suites when the interpreter
+# exists at configure time. Installing or moving it does not touch a CMake
+# input. Check CTest's actual commands before reusing an existing build.
+function Test-VehicleInventory([string]$Inventory, [string]$Interpreter) {
+  $tests = @((ConvertFrom-Json -InputObject $Inventory -ErrorAction Stop).tests |
+    Where-Object { $_.name -cin @('VehicleFitTests', 'VehiclePanelTests') })
+  if (!$Interpreter) { return ($tests.Count -eq 0) }
+  if ($tests.Count -ne 2 -or $tests.name -cnotcontains 'VehicleFitTests' -or
+      $tests.name -cnotcontains 'VehiclePanelTests') { return $false }
+  foreach ($test in $tests) {
+    $command = @($test.command | ForEach-Object { ([string]$_).Replace('\', '/') })
+    $index = 0
+    if ($test.name -ceq 'VehicleFitTests') {
+      if ($command.Count -lt 5 -or $command[1] -cne '-E' -or $command[2] -cne 'env' -or
+          $command[3] -notmatch '^OWZX_FIT_QT_TEST=.+/QmlInteractiveUiTests\.exe$') { return $false }
+      $index = 4
+    }
+    if ($command[$index] -ne $Interpreter.Replace('\', '/')) { return $false }
+  }
+  return $true
+}
+
+$vehicleInterpreter = $env:OWZX_VEHICLE_PYTHON
+if (!$vehicleInterpreter) {
+  $vehicleInterpreter = Join-Path $env:USERPROFILE '.cache\owzx-vehicle-fit\Scripts\python.exe'
+}
+if (!(Test-Path -LiteralPath $vehicleInterpreter -PathType Leaf)) {
+  if ($env:OWZX_VEHICLE_PYTHON) { Fail-Stage 'Configure' 'OWZX_VEHICLE_PYTHON does not exist' 3 }
+  $vehicleInterpreter = ''
+}
 $dependencyPathsMatch = Test-CachedDependencyPaths 'CMakeCache.txt' $cmakeArgs
 $skipConfigure = $false
-if ($env:GITHUB_ACTIONS -ne 'true' -and (Test-Path $buildNinja) -and ($cmakeInputs.Count -gt 0) -and $dependencyPathsMatch -and
+if (!$packageBuild -and !$env:OWZX_ENGINE_COMPILE_JOBS -and (Test-Path $buildNinja) -and ($cmakeInputs.Count -gt 0) -and $dependencyPathsMatch -and
     $submodulePinMatches -and $patchSeriesMatches -and $submoduleDiffMatches) {
   $ninjaTime = (Get-Item $buildNinja).LastWriteTimeUtc
   $newestInput = ($cmakeInputs | Get-Item | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1)
   if ($null -ne $newestInput -and $newestInput.LastWriteTimeUtc -le $ninjaTime) {
-    $skipConfigure = $true
-    $configureSucceeded = $true
-    Write-Stage 'Configure' ("Skipped (build.ninja up to date vs " + (Split-Path $newestInput.FullName -Leaf) + "; OrcaSlicer pin " + $submoduleHead + " + patch series unchanged)")
+    $cachedTests = & ctest --show-only=json-v1 -R '^(VehicleFitTests|VehiclePanelTests)$'
+    if ($LASTEXITCODE -eq 0 -and (Test-VehicleInventory ($cachedTests -join [Environment]::NewLine) $vehicleInterpreter)) {
+      $skipConfigure = $true
+      $configureSucceeded = $true
+      Write-Stage 'Configure' ("Skipped (build.ninja up to date vs " + (Split-Path $newestInput.FullName -Leaf) + "; OrcaSlicer pin " + $submoduleHead + " + patch series unchanged)")
+    } else {
+      Write-Stage 'Configure' 'Refreshing vehicle runtime and test registration'
+    }
   }
 }
 
@@ -485,13 +548,23 @@ if ($null -ne $submoduleHead) {
   Set-Content -Path $submodulePinFile -Value $submoduleHead
 }
 Set-Content -Path $patchSeriesFile -Value $patchSeriesFingerprint
-# A first configure (fresh build tree) just ran compiler detection with the
-# UTF-8 prefix: repair it and regenerate rules.ninja before anything compiles.
+# Fresh compiler detection can replace the prefix. Verify the generated rule.
 if (Repair-ShowIncludesPrefix) {
   Write-Stage 'Configure' 'Header-deps prefix repaired after detection; regenerating'
-  & cmake @cmakeArgs | Out-Null
+  $repairOutput = & cmake @cmakeArgs 2>&1
+  $repairExitCode = $LASTEXITCODE
+  if ($repairExitCode -ne 0) {
+    $repairOutput | Write-Host
+    Fail-Stage 'Configure' ("CMake regenerate after showIncludes repair failed with exit code " + $repairExitCode) $repairExitCode
+  }
 }
-Set-Content -Path $depsPrefixStamp -Value 'gbk-showincludes-prefix'
+if ($includeCodePage) {
+  $rules = [IO.File]::ReadAllBytes((Join-Path (Get-Location) 'CMakeFiles\rules.ninja'))
+  if ((Get-ShowIncludesEncoding $rules) -ne $includeCodePage) {
+    Fail-Stage 'Configure' "Ninja header prefix does not match cl (CP$includeCodePage)"
+  }
+}
+Set-Content -Path $depsPrefixStamp -Value "showincludes-cp$includeCodePage"
 # Fingerprint the submodule tree AFTER configure applied the series.
 try {
   $diffText = (& git -C (Join-Path $repoRoot 'third_party\OrcaSlicer') diff --binary HEAD 2>$null) -join "`n"
@@ -538,8 +611,10 @@ $acceptanceSuites = @(
   'CameraParityTests', 'ViewportContextMenuTests', 'PreviewParserTests', 'E2EWorkflowTests'
 )
 
-# Discover the Qt tests for this configuration before Ninja creates the
-# executables. CTest omits command paths for as-yet unbuilt targets.
+# Discover compiled QtTest suites from CTest JSON inventory before Ninja builds
+# the executables. Non-compiled script CTests (whose command[0] is python.exe,
+# cmake.exe, etc.) are excluded so they are never passed to Ninja or invoked as
+# ./<suite>.exe.
 function Get-VerificationSuites([string[]]$Required, [string]$Inventory) {
   $tests = @((ConvertFrom-Json -InputObject $Inventory -ErrorAction Stop).tests)
   $names = @($tests | ForEach-Object { $_.name })
@@ -547,9 +622,39 @@ function Get-VerificationSuites([string[]]$Required, [string]$Inventory) {
     if ($names -cnotcontains $suite) { throw "Missing required CTest registration: $suite" }
   }
   $Required
-  foreach ($name in $names) {
-    if ($name -cmatch '^[A-Za-z0-9_]+Tests$' -and $Required -cnotcontains $name -and
-        $name -cnotin @('CadSandboxTests', 'ParamRegressionComparatorTests')) {
+  $knownScriptFallback = @(
+    'CadSandboxTests',
+    'ParamRegressionComparatorTests',
+    'ThreejsSandboxTests',
+    'VehicleFitTests',
+    'VehiclePanelTests'
+  )
+  foreach ($entry in $tests) {
+    $name = [string]$entry.name
+    if ($name -cnotmatch '^[A-Za-z0-9_]+Tests$' -or $Required -ccontains $name) {
+      continue
+    }
+    $cmdProp = $entry.PSObject.Properties['command']
+    # PowerShell unwraps a single string emitted by an if expression. Keep
+    # command[0] as the executable path even when there are no arguments.
+    $cmd = @($cmdProp.Value)
+    if ($cmd.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace([string]$cmd[0])) {
+      $exeName = [IO.Path]::GetFileName([string]$cmd[0])
+      if ($exeName -ine "$name.exe" -and $exeName -ine $name) {
+        continue
+      }
+    } elseif ($knownScriptFallback -ccontains $name) {
+      continue
+    }
+    $name
+  }
+}
+
+function Get-RegisteredVehicleSuites([string]$Inventory) {
+  $tests = @((ConvertFrom-Json -InputObject $Inventory -ErrorAction Stop).tests)
+  foreach ($entry in $tests) {
+    $name = [string]$entry.name
+    if ($name -cin @('VehicleFitTests', 'VehiclePanelTests')) {
       $name
     }
   }
@@ -557,7 +662,12 @@ function Get-VerificationSuites([string[]]$Required, [string]$Inventory) {
 
 $inventory = & ctest --show-only=json-v1
 if ($LASTEXITCODE -ne 0) { Fail-Stage 'Configure' 'Cannot discover registered tests' $LASTEXITCODE }
-$acceptanceSuites = @(Get-VerificationSuites $acceptanceSuites ($inventory -join "`n"))
+$inventoryText = ($inventory -join "`n")
+$acceptanceSuites = @(Get-VerificationSuites $acceptanceSuites $inventoryText)
+$vehicleSuites = @(Get-RegisteredVehicleSuites $inventoryText)
+if (!(Test-VehicleInventory $inventoryText $vehicleInterpreter)) {
+  Fail-Stage 'Configure' 'Vehicle CTests and Qt integration must match the selected vehicle interpreter' 3
+}
 
 function Invoke-VerificationBuild([string[]]$Suites, [bool]$WithRenderer) {
   $targets = @('OWzxSlicer.exe', 'PerfBench', 'owzx-cli') + $Suites
@@ -614,9 +724,14 @@ if ($true) {
   # S8: the QML module tree lives at build/OWzx (generated qmldir + copied
   # QML sources) — windeployqt scans it to map imports to plugins; the OWzx
   # module itself is embedded in the exe (NO_PLUGIN) and needs no deployment.
-  & $windeployqt --release --qmldir '../build/OWzx' --no-translations --no-system-d3d-compiler --no-opengl-sw './OWzxSlicer.exe' 2>$null
+  # Tests and PerfBench also create offscreen QGuiApplications. This plugin
+  # is absent from the default Windows runtime selected for the GUI alone.
+  & $windeployqt --release --qmldir '../build/OWzx' --include-plugins qoffscreen --no-translations --no-system-d3d-compiler --no-opengl-sw './OWzxSlicer.exe' 2>$null
   if ($LASTEXITCODE -ne 0) {
     Fail-Stage 'Deploy' ("Qt runtime deployment failed with exit code " + $LASTEXITCODE) $LASTEXITCODE
+  }
+  if (!(Test-Path -LiteralPath './platforms/qoffscreen.dll' -PathType Leaf)) {
+    Fail-Stage 'Deploy' 'Missing Qt offscreen platform plugin for tests and PerfBench' 3
   }
 }
 
@@ -801,6 +916,14 @@ Invoke-VerificationSuites $acceptanceSuites {
     $env:OWZX_RHI_RENDERER = $env:OWZX_VERIFY_RHI_BACKEND
   }
   & (Join-Path $repoRoot 'scripts/verify_windows_gui.ps1') -AppDir $buildDir
+}
+
+if ($vehicleSuites.Count -gt 0) {
+  Write-Stage 'VehicleTests' ("Running registered Python CTests: " + ($vehicleSuites -join ', '))
+  & ctest --no-tests=error --output-on-failure -R '^(VehicleFitTests|VehiclePanelTests)$'
+  if ($LASTEXITCODE -ne 0) {
+    Fail-Stage 'VehicleTests' ("Vehicle Python CTests failed with exit code " + $LASTEXITCODE) $LASTEXITCODE
+  }
 }
 
 # ── Slice regression gate (conditional: fires only when slicing code changed) ──

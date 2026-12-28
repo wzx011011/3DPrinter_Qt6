@@ -13,6 +13,7 @@
 // settles with removeSource set, its source file is deleted
 // (remove_source, PrintHost.cpp) -- the temp sliced output never lingers.
 #include <QObject>
+#include <QPointer>
 #include <QString>
 #include <QVariantList>
 #include <QVector>
@@ -97,7 +98,7 @@ private:
   QVector<Record> m_jobs;
   int m_nextId = 1;
   int m_activeId = -1;                          // -1 when idle
-  PrintHostUploadHandle *m_activeHandle = nullptr;
+  QPointer<PrintHostUploadHandle> m_activeHandle;
   // The active session's client: an upload touches the client across BOTH
   // async stages, so shared ownership keeps it alive until the terminal
   // callback cleared it.

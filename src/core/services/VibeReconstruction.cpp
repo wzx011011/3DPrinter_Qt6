@@ -14,13 +14,15 @@
 namespace OWzx {
 namespace {
 struct Installation {
+#ifdef Q_OS_WIN
+  static constexpr auto kVenvPythonSuffix = "/Scripts/python.exe";
+#else
+  static constexpr auto kVenvPythonSuffix = "/bin/python";
+#endif
   QString home = qEnvironmentVariable("OWZX_TRIPOSR_HOME",
                                       QDir::homePath() + QStringLiteral("/.cache/owzx-triposr"));
-#ifdef Q_OS_WIN
-  QString python = QDir::homePath() + QStringLiteral("/.cache/owzx-cad-venv/Scripts/python.exe");
-#else
-  QString python = QDir::homePath() + QStringLiteral("/.cache/owzx-cad-venv/bin/python");
-#endif
+  QString python = QDir::homePath() + QStringLiteral("/.cache/owzx-cad-venv")
+      + QLatin1String(kVenvPythonSuffix);
   QString runner;
 
   Installation()
@@ -28,7 +30,7 @@ struct Installation {
     const auto managed = LocalAi::defaultRoot() + "/triposr";
     if (!qEnvironmentVariableIsSet("OWZX_TRIPOSR_HOME") && QDir(managed+"/runtime").exists()) {
       home = managed + "/runtime";
-      python = managed + "/venv/bin/python";
+      python = managed + QStringLiteral("/venv") + QLatin1String(kVenvPythonSuffix);
     }
     const auto overridePython = qEnvironmentVariable("OWZX_TRIPOSR_PYTHON");
     if (!overridePython.isEmpty()) python = overridePython;

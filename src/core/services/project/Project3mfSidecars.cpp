@@ -719,49 +719,15 @@ Slic3r::PlateDataPtrs buildPlateDataList(const OWzx::PartPlateList *plateList)
     // Per-plate config (DynamicPrintConfig) — copy the PartPlate config (D-04 truth).
     if (p) {
       pd->config = p->config();
-      // Bed-type / print-sequence / spiral live inside config (PlateData has no
-      // standalone fields). Write them as config keys so they round-trip; these
-      // are the same keys SliceService reads (SliceService.cpp:379-403).
-      // curr_bed_type / print_sequence / filament_map_mode are coEnum options
-      // (PrintConfig.cpp:1072,1829,2495); ConfigOptionEnum<T> overrides setInt
-      // (Config.hpp:1989) so setInt is valid for them. spiral_mode is a coBool
-      // option (PrintConfig.cpp:5822); ConfigOptionBool does NOT override setInt
-      // (Config.hpp:1809 -- the base ConfigOption::setInt at Config.hpp:275
-      // throws BadOptionTypeException "Calling ConfigOption::setInt on a
-      // non-int ConfigOption"), so it MUST be written via the typed
-      // ConfigOptionBool accessor. Phase 97 (THUMBRT round-trip) exposed this:
-      // the first test to drive saveProject with a real model crashed in
-      // buildPlateDataList on the spiral_mode setInt. Mirrors upstream
-      // set_key_value("spiral_mode", new ConfigOptionBool(...)) (Plater.cpp).
+      // The copied config already carries the exact spiral_mode override,
+      // including the absence of this key when the plate follows the preset.
       if (auto *opt = pd->config.option("curr_bed_type", true))
         opt->setInt(p->bedType());
       syncPlatePrintSequenceConfig(pd->config, p->printSequence());
-      if (auto *opt = pd->config.option<Slic3r::ConfigOptionBool>("spiral_mode", true))
-        opt->value = (p->spiralMode() != 0);
       // v5.16 (PLATE-03): persist the per-plate filament sequences into the
       // upstream plate config block (bbs_3mf.cpp:7458-7500 writes
       // FIRST_LAYER_PRINT_SEQUENCE / OTHER_LAYERS_PRINT_SEQUENCE[_NUMS]).
-      if (p->firstLayerSeqChoice() != 0) {
-        if (auto *opt = pd->config.option<Slic3r::ConfigOptionInts>("first_layer_print_sequence", true)) {
-          const auto &o = p->firstLayerSeqOrder();
-          opt->values.assign(o.begin(), o.end());
-        }
-      } else {
-        pd->config.erase("first_layer_print_sequence");
-      }
-      if (p->otherLayersSeqChoice() != 0) {
-        const auto &entries = p->otherLayersSeqEntries();
-        if (auto *opt = pd->config.option<Slic3r::ConfigOptionInts>("other_layers_print_sequence", true)) {
-          opt->values.clear();
-          for (const auto &e : entries)
-            opt->values.insert(opt->values.end(), e.extruderOrder.begin(), e.extruderOrder.end());
-        }
-        if (auto *numOpt = pd->config.option("other_layers_print_sequence_nums", true))
-          numOpt->setInt(int(entries.size()));
-      } else {
-        pd->config.erase("other_layers_print_sequence");
-        pd->config.erase("other_layers_print_sequence_nums");
-      }
+      writePlateLayerSequences(pd->config, *p);
 
       // v3.2 Phase 31 (FMAP-01/02) + v4.5 Phase 107 (FMAP-02): populate
       // filament_maps from the plate's manual mapping (1-based, matching
@@ -1020,7 +986,7 @@ bool buildProjectSavePayload(const Slic3r::Model *liveModel,
     auto variantToString = [](const QVariant &value) -> QString {
       if (value.typeId() == QMetaType::Bool)
         return value.toBool() ? QStringLiteral("1") : QStringLiteral("0");
-      if (value.type() == QVariant::Double)
+      if (value.typeId() == QMetaType::Double)
         return QString::number(value.toDouble(), 'g', 17);
       return value.toString();
     };

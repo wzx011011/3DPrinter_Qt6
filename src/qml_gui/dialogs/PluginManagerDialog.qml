@@ -111,14 +111,15 @@ CxDialog {
     property string _statusText: ""
     property string _statusLevel: "info"      // success|error|warn|info
 
-    // The selected registry row (upstream pluginsById.get(selectedPluginId)).
-    readonly property var _selected: {
+    // The selected registry index and row (upstream pluginsById.get(selectedPluginId)).
+    readonly property int _selectedIdx: {
         for (let i = 0; i < _registry.length; ++i) {
             if (_registry[i].name === _selectedName)
-                return _registry[i]
+                return i
         }
-        return null
+        return -1
     }
+    readonly property var _selected: _selectedIdx >= 0 ? _registry[_selectedIdx] : null
 
     // Configurable capabilities of the selected plugin (upstream
     // GetConfigurableCapabilities / config_capabilities rows).
@@ -505,7 +506,7 @@ CxDialog {
     }
 
     function loadConfigText() {
-        if (!pluginService || !_selected || !_cfgCapName) {
+        if (!pluginService || _selectedIdx < 0 || !_cfgCapName) {
             _cfgText = ""
             _cfgError = ""
             _cfgValidation = ""
@@ -513,7 +514,7 @@ CxDialog {
             configEditor.text = ""
             return
         }
-        const res = pluginService.capabilityConfig(_selected.idx, _cfgCapName)
+        const res = pluginService.capabilityConfig(_selectedIdx, _cfgCapName)
         _cfgText = String(res.config || "")
         _cfgError = String(res.error || "")
         _cfgValidation = ""
@@ -533,17 +534,17 @@ CxDialog {
     }
 
     function saveCapabilityConfig() {
-        if (!pluginService || !_selected || !_cfgCap || !_cfgValid)
+        if (!pluginService || _selectedIdx < 0 || !_cfgCap || !_cfgValid)
             return
         const res = pluginService.saveCapabilityConfig(
-                    _selected.idx, _cfgCapName, _cfgText)
+                    _selectedIdx, _cfgCapName, _cfgText)
         _cfgError = res.ok === true ? "" : String(res.error || qsTr("保存失败"))
     }
 
     function restoreCapabilityConfig() {
-        if (!pluginService || !_selected || !_cfgCap)
+        if (!pluginService || _selectedIdx < 0 || !_cfgCap)
             return
-        const res = pluginService.restoreCapabilityConfig(_selected.idx, _cfgCapName)
+        const res = pluginService.restoreCapabilityConfig(_selectedIdx, _cfgCapName)
         if (res.ok === true) {
             _cfgText = String(res.config || "")
             configEditor.text = _cfgText
@@ -2082,9 +2083,9 @@ CxDialog {
                                                                 cursorShape: Qt.PointingHandCursor
                                                                 onClicked: {
                                                                     if (root.pluginService
-                                                                            && root._selected)
+                                                                            && root._selectedIdx >= 0)
                                                                         root.pluginService.updatePlugin(
-                                                                                    root._selected.idx)
+                                                                                    root._selectedIdx)
                                                                 }
                                                             }
                                                         }

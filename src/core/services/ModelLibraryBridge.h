@@ -2,6 +2,7 @@
 
 #include <QObject>
 #include <QString>
+#include <QUrl>
 
 class CrealityAuthService;
 class ModelDownloadService;
@@ -48,10 +49,15 @@ public:
                               ModelDownloadService *downloads,
                               QObject *parent = nullptr);
 
-  /// Web→native entry (the CXSWGroupInterface shim forwards here).
+  /// Web->native entry (the CXSWGroupInterface shim forwards here).
   Q_INVOKABLE void postMessage(const QString &json);
   /// Identity payload the panel injects as `window.handleStudioCmd(...)`.
   Q_INVOKABLE void sendCommand(const QString &commandJson);
+  /// Strict URL whitelist for the embedded model library WebEngine view,
+  /// bridge script injection, and auto-import downloads.
+  Q_INVOKABLE bool isTrustedLibraryUrl(const QUrl &url) const;
+  /// Strict scheme/host guard for external browser launches (linkType 403).
+  Q_INVOKABLE bool isSafeExternalUrl(const QUrl &url) const;
 
   /// DUID for get_client_id (MAC-derived with persisted-UUID fallback —
   /// injected so BackendContext owns the QSettings side).
@@ -74,6 +80,7 @@ signals:
 private:
   void routeMessage(const QString &json);
   void handleCommand(const QString &command, const QString &messageJson);
+  bool isPathInsideDownloadRoot(const QString &path) const;
   void reply(const QJsonObject &message);
   void reply(const QString &json);
 

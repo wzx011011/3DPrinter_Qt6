@@ -1936,6 +1936,7 @@ private:
   // v5.16 (PLATE-03): per-plate filament print sequences from the upstream
   // plate config block (first_layer_print_sequence coInts;
   // other_layers_print_sequence flattened + other_layers_print_sequence_nums).
+  void restorePlateOptions(OWzx::PartPlate &plate, int index) const;
   QList<QList<int>> pendingPlateFirstLayerSeq_;
   QList<QList<int>> pendingPlateOtherLayersSeq_;
   QList<int> pendingPlateOtherLayersSeqNums_;

@@ -70,13 +70,30 @@ QString batchDUnknownErrorMessage()
 // The Qt answer to http.auth_digest (Ultimaker.cpp:123 / the PrusaLink
 // digest branch): Qt computes the RFC2617 response when the NAM raises
 // authenticationRequired and the credentials ride the handed
-// QAuthenticator. `context` scopes the wiring to one session so the shared
-// NAM is not wired permanently.
+// QAuthenticator. Scope credentials strictly to the target origin (scheme,
+// host, effective port) so a shared NAM never leaks credentials to other
+// hosts.
 void connectBatchDDigestAuth(QNetworkAccessManager *nam, QObject *context,
+                             const QUrl &targetUrl,
                              const QString &user, const QString &password)
 {
+  const QString targetScheme = targetUrl.scheme().toLower();
+  const QString targetHost = targetUrl.host().toLower();
+  const int targetPort = targetUrl.port(targetScheme == QLatin1String("https") ? 443 : 80);
   QObject::connect(nam, &QNetworkAccessManager::authenticationRequired, context,
-                   [user, password](QNetworkReply *, QAuthenticator *authenticator) {
+                   [targetScheme, targetHost, targetPort, user, password](
+                       QNetworkReply *reply, QAuthenticator *authenticator) {
+                     if (!reply)
+                       return;
+                     const QUrl replyUrl = reply->url();
+                     const QString replyScheme = replyUrl.scheme().toLower();
+                     const int replyPort =
+                         replyUrl.port(replyScheme == QLatin1String("https") ? 443 : 80);
+                     if (replyScheme != targetScheme
+                         || replyUrl.host().compare(targetHost, Qt::CaseInsensitive) != 0
+                         || replyPort != targetPort) {
+                       return;
+                     }
                      authenticator->setUser(user);
                      authenticator->setPassword(password);
                    });
@@ -153,8 +170,8 @@ void batchDPost(QNetworkAccessManager *nam, const QUrl &url,
   request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                        QNetworkRequest::NoLessSafeRedirectPolicy);
   request.setTransferTimeout(30000);
-  if (!contentType.isEmpty())
-    request.setHeader(QNetworkRequest::ContentTypeHeader, contentType);
+  request.setHeader(QNetworkRequest::ContentTypeHeader,
+                    contentType.isEmpty() ? QByteArrayLiteral("application/x-www-form-urlencoded") : contentType);
   auto *device = new QBuffer();
   device->setData(body);
   device->open(QIODevice::ReadOnly);
@@ -272,8 +289,9 @@ class FlashforgeTcpConsole final : public QObject
 public:
   struct Entry
   {
-    QString text;
+    QByteArray payload;
     bool waitForOk = true;
+    bool appendNewline = true;
     int delayMs = 0;
   };
 
@@ -338,7 +356,10 @@ private:
       return;
     m_waitingForOk = entry.waitForOk;
     m_buffer.clear();
-    m_socket->write(entry.text.toUtf8() + '\n');
+    if (entry.appendNewline)
+      m_socket->write(entry.payload + '\n');
+    else
+      m_socket->write(entry.payload);
     if (!entry.waitForOk) {
       // Data entries do not wait for the done line (TCPConsole.cpp:128-130).
       transmitNext();
@@ -436,19 +457,20 @@ void UltiMakerHostClient::applyAuth(QNetworkRequest *, QSslConfiguration *) cons
   // request itself never carries the credentials.
 }
 
-void UltiMakerHostClient::wireDigestAuth(QNetworkAccessManager *nam,
-                                         PrintHostUploadHandle *handle) const
+QObject *UltiMakerHostClient::wireDigestAuth(QNetworkAccessManager *nam,
+                                             PrintHostUploadHandle *handle) const
 {
   if (m_config.user.isEmpty())
-    return;
-  auto *authContext = new QObject();
-  authContext->setParent(nam); // dies with the manager at the latest
-  connectBatchDDigestAuth(nam, authContext, m_config.user, m_config.password);
+    return nullptr;
+  auto *authContext = new QObject(nam);
+  const QUrl targetUrl(makeHostUrl(m_config.url, QString()));
+  connectBatchDDigestAuth(nam, authContext, targetUrl, m_config.user, m_config.password);
   if (handle) {
     // The upload session ends when the handle dies: retire early.
     QObject::connect(handle, &QObject::destroyed, authContext,
                      [authContext] { authContext->deleteLater(); });
   }
+  return authContext;
 }
 
 void UltiMakerHostClient::runAuthChain(
@@ -513,15 +535,18 @@ void UltiMakerHostClient::runTest(QNetworkAccessManager *nam,
                                   PrintHostUploadHandle *handle,
                                   std::function<void(const PrintHostTestOutcome &)> onDone) const
 {
-  wireDigestAuth(nam, handle);
+  QPointer<QObject> testAuthContext = handle ? nullptr : wireDigestAuth(nam, handle);
+  if (handle)
+    wireDigestAuth(nam, handle);
   // test (:53-102): GET api/v1/system/variant; the body must be the quoted
   // "Ultimaker 3*" variant or the exact S5 string (:84). The auth chain
   // runs regardless, and its verdict wins the message (upstream overwrites
   // msg when test_auth fails, :98-99).
   const QUrl url(QUrl(makeHostUrl(m_config.url, QStringLiteral("api/v1/system/variant"))));
   requestGet(nam, url,
-             [this, nam, onDone](bool ok, unsigned /*status*/, const QByteArray &body,
-                                 const QString &error) {
+             [this, nam, onDone, testAuthContext](bool ok, unsigned /*status*/,
+                                                  const QByteArray &body,
+                                                  const QString &error) {
                QString variantError;
                if (!ok) {
                  variantError = error;
@@ -533,7 +558,10 @@ void UltiMakerHostClient::runTest(QNetworkAccessManager *nam,
                    variantError = QString::fromUtf8(body);
                }
                runAuthChain(nam,
-                            [onDone, variantError](bool authOk, const QString &authError) {
+                            [onDone, variantError, testAuthContext](
+                                bool authOk, const QString &authError) {
+                              if (testAuthContext)
+                                testAuthContext->deleteLater();
                               if (!authOk) {
                                 if (onDone)
                                   onDone({false, ultiMakerTestFailedMessage(authError)});
@@ -824,12 +852,26 @@ void FlashforgeHostClient::runConsole(
     const QList<bool> &waitForOk, const QList<int> &delayBeforeEntryMs,
     const std::function<void(bool, const QString &)> &onDone) const
 {
+  QVector<QByteArray> payloads;
+  payloads.reserve(commands.size());
+  for (const QString &cmd : commands)
+    payloads.push_back(cmd.toUtf8());
+  runConsoleBytes(consoleHost, port, payloads, waitForOk, {}, delayBeforeEntryMs, onDone);
+}
+
+void FlashforgeHostClient::runConsoleBytes(
+    const QString &consoleHost, const QString &port,
+    const QVector<QByteArray> &payloads, const QList<bool> &waitForOk,
+    const QList<bool> &appendNewline, const QList<int> &delayBeforeEntryMs,
+    const std::function<void(bool, const QString &)> &onDone) const
+{
   QVector<FlashforgeTcpConsole::Entry> entries;
-  entries.reserve(commands.size());
-  for (int i = 0; i < commands.size(); ++i) {
+  entries.reserve(payloads.size());
+  for (int i = 0; i < payloads.size(); ++i) {
     FlashforgeTcpConsole::Entry entry;
-    entry.text = commands.at(i);
+    entry.payload = payloads.at(i);
     entry.waitForOk = i < waitForOk.size() ? waitForOk.at(i) : true;
+    entry.appendNewline = i < appendNewline.size() ? appendNewline.at(i) : true;
     entry.delayMs = i < delayBeforeEntryMs.size() ? delayBeforeEntryMs.at(i) : 0;
     entries.push_back(entry);
   }
@@ -1005,27 +1047,33 @@ void FlashforgeHostClient::uploadSerial(
                      session->fireCancelled();
                      return;
                    }
-                   QStringList commands;
+                   QVector<QByteArray> payloads;
                    QList<bool> waitForOk;
+                   QList<bool> appendNewline;
                    QList<int> delays;
                    // ~M28 <size> 0:/user/<name> waits for ok (:463-466).
-                   commands.push_back(QStringLiteral("~M28 %1 0:/user/%2")
+                   payloads.push_back(QStringLiteral("~M28 %1 0:/user/%2")
                                           .arg(gcode.size())
-                                          .arg(filename));
+                                          .arg(filename)
+                                          .toUtf8());
                    waitForOk.push_back(true);
+                   appendNewline.push_back(true);
                    delays.push_back(0);
                    for (int bytePos = 0; bytePos < gcode.size(); bytePos += 4096) {
-                     commands.push_back(QString::fromLatin1(
-                         gcode.mid(bytePos, qMin(4096, gcode.size() - bytePos))));
+                     payloads.push_back(
+                         gcode.mid(bytePos, qMin(4096, gcode.size() - bytePos)));
                      waitForOk.push_back(false);
+                     appendNewline.push_back(false);
                      delays.push_back(0);
                    }
                    // The 3s firmware pause, then ~M29 waits (:491-496).
-                   commands.push_back(QStringLiteral("~M29\r\n"));
+                   payloads.push_back(QByteArrayLiteral("~M29\r\n"));
                    waitForOk.push_back(true);
+                   appendNewline.push_back(true);
                    delays.push_back(3000);
 
-                   runConsole(consoleHost, port, commands, waitForOk, delays,
+                   runConsoleBytes(consoleHost, port, payloads, waitForOk,
+                                   appendNewline, delays,
                               [this, handle, session, consoleHost, port, filename,
                                wantStart](bool ok, const QString &error) {
                                 if (session->isSettled())
@@ -1154,11 +1202,20 @@ class ElegooStartSession final : public QObject
 {
 public:
   ElegooStartSession(const QString &bareHost, const QString &port,
-                     const QString &filename,
+                     const QString &filename, PrintHostUploadHandle *handle,
                      const std::shared_ptr<PrintHostUploadSession> &session)
       : m_filename(filename)
+      , m_handle(handle)
       , m_session(session)
   {
+    if (m_handle) {
+      connect(m_handle, &PrintHostUploadHandle::cancelled, this,
+              &ElegooStartSession::cancel);
+      if (m_handle->isCancelled()) {
+        cancel();
+        return;
+      }
+    }
     // The check window (60s, :1296) plus the start window (30s, :1218).
     m_deadline = new QTimer(this);
     m_deadline->setSingleShot(true);
@@ -1322,6 +1379,20 @@ private:
     return message + QLatin1Char(' ') + QObject::tr("Error code: %1").arg(ack);
   }
 
+  void cancel()
+  {
+    if (m_session->isSettled()) {
+      deleteLater();
+      return;
+    }
+    if (m_deadline)
+      m_deadline->stop();
+    if (m_socket)
+      m_socket->close();
+    m_session->fireCancelled();
+    deleteLater();
+  }
+
   void succeed()
   {
     if (m_session->isSettled()) {
@@ -1347,6 +1418,7 @@ private:
   }
 
   QString m_filename;
+  QPointer<PrintHostUploadHandle> m_handle;
   std::shared_ptr<PrintHostUploadSession> m_session;
   QPointer<QWebSocket> m_socket;
   QTimer *m_deadline = nullptr;
@@ -1590,13 +1662,14 @@ void ElegooLinkHostClient::sdcpUpload(
   const int packageCount = int((size + kElegooChunkSize - 1) / kElegooChunkSize);
   const QUrl url(QUrl(makeHostUrl(m_config.url, QStringLiteral("uploadFile/upload"))));
 
-  // The recursive chunk chain; one POST per 1MB package (:833-851). The
-  // shared_ptr indirection keeps the self-recursion out of the lambda's own
-  // initializer.
+  // The recursive chunk chain; one POST per 1MB package (:833-851). Capture
+  // a weak_ptr inside the closure so no self-reference cycle retains
+  // callbacks/SliceOutput after any terminal branch.
   auto uploadChunk = std::make_shared<std::function<void(int)>>();
+  std::weak_ptr<std::function<void(int)>> weakUploadChunk = uploadChunk;
   *uploadChunk =
       [this, nam, req, handle, session, callbacks, filename, md5, uuid, size,
-       packageCount, url, uploadChunk](int index) {
+       packageCount, url, weakUploadChunk](int index) {
         if (session->isSettled())
           return;
         if (handle->isCancelled()) {
@@ -1656,11 +1729,11 @@ void ElegooLinkHostClient::sdcpUpload(
                                 * 100 / size)));
         };
 
+        const auto nextUploadChunk = weakUploadChunk.lock();
         requestPostMultiPartWithReply(
             nam, url, multiPart, handle, chunkCallbacks,
-            [this, nam, req, handle, session, filename, md5, uuid, size,
-             packageCount, url, uploadChunk, index](unsigned status,
-                                                    const QByteArray &body) {
+            [handle, session, nextUploadChunk, index](unsigned status,
+                                                      const QByteArray &body) {
               if (session->isSettled())
                 return;
               if (handle->isCancelled()) {
@@ -1679,7 +1752,8 @@ void ElegooLinkHostClient::sdcpUpload(
               const QString code =
                   doc.object().value(QLatin1String("code")).toString();
               if (code == QLatin1String("000000")) {
-                (*uploadChunk)(index + 1);
+                if (nextUploadChunk)
+                  (*nextUploadChunk)(index + 1);
                 return;
               }
               QString errorText = QObject::tr("Error code: %1\n").arg(code);
@@ -1735,14 +1809,14 @@ void ElegooLinkHostClient::cc2Upload(
   const int packageCount = int((size + kElegooChunkSize - 1) / kElegooChunkSize);
   const QUrl url(QUrl(makeHostUrl(m_config.url, QStringLiteral("upload"))));
 
-  // The chunk chain: a shared index counter plus the shared_ptr function
-  // indirection (the onCompleted2xx continuation advances the counter and
-  // re-enters).
+  // The chunk chain: a shared index counter plus a weak self-reference so
+  // no cycle retains callbacks/SliceOutput after any terminal branch.
   auto nextIndex = std::make_shared<int>(0);
   auto uploadNext = std::make_shared<std::function<void()>>();
+  std::weak_ptr<std::function<void()>> weakUploadNext = uploadNext;
   *uploadNext = [this, nam, req, handle, session, callbacks, filename, token,
                  hostHeader, md5, size, packageCount, url, nextIndex,
-                 uploadNext]() {
+                 weakUploadNext]() {
     const int index = *nextIndex;
     if (session->isSettled())
       return;
@@ -1794,9 +1868,10 @@ void ElegooLinkHostClient::cc2Upload(
                             * 100 / size)));
     };
 
+    const auto nextUpload = weakUploadNext.lock();
     requestSendBody(
         nam, url, PrintHostBodyVerb::Put, device, headers, handle, chunkCallbacks,
-        [handle, session](unsigned /*status*/, const QByteArray &body) {
+        [](unsigned /*status*/, const QByteArray &body) {
           // on_complete (:936-944): the CC2 error_code gate.
           QString parseError;
           if (!elegooParseCc2Response(body, &parseError, nullptr))
@@ -1804,21 +1879,22 @@ void ElegooLinkHostClient::cc2Upload(
                                         : parseError;
           return QString();
         },
-        [nextIndex, uploadNext](unsigned /*status*/, const QByteArray & /*body*/) {
+        [nextIndex, nextUpload](unsigned /*status*/, const QByteArray & /*body*/) {
           ++(*nextIndex);
-          (*uploadNext)();
+          if (nextUpload)
+            (*nextUpload)();
       });
   };
   (*uploadNext)();
 }
 
 void ElegooLinkHostClient::startPrintViaWebSocket(
-    const QString &filename, PrintHostUploadHandle * /*handle*/,
+    const QString &filename, PrintHostUploadHandle *handle,
     const std::shared_ptr<PrintHostUploadSession> &session) const
 {
   // loopUpload (:854-888): the WebSocket chain on port 3030 (/websocket).
   new ElegooStartSession(batchDBareHost(m_config.url), webSocketPort(), filename,
-                         session);
+                         handle, session);
 }
 
 PrintHostUploadHandle *ElegooLinkHostClient::upload(QNetworkAccessManager *nam,
@@ -2045,8 +2121,9 @@ void SimplyPrintHostClient::chunkUpload(
   auto nextIndex = std::make_shared<int>(0);
   auto chunkId = std::make_shared<QString>();
   auto uploadNext = std::make_shared<std::function<void()>>();
+  std::weak_ptr<std::function<void()>> weakUploadNext = uploadNext;
   *uploadNext = [this, nam, req, handle, session, callbacks, filename, fileSize,
-                 chunkAmount, nextIndex, chunkId, uploadNext]() {
+                 chunkAmount, nextIndex, chunkId, weakUploadNext]() {
     const int index = *nextIndex;
     if (session->isSettled())
       return;
@@ -2088,13 +2165,13 @@ void SimplyPrintHostClient::chunkUpload(
     multiPart->append(filePart);
 
     PrintHostUploadCallbacks chunkCallbacks = callbacks;
+    const auto nextUpload = weakUploadNext.lock();
     requestPostMultiPartWithReply(
         nam, QUrl(apiBaseUrl() + QStringLiteral("/0/files/ChunkReceive?")
                   + query),
         multiPart, handle, chunkCallbacks,
-        [this, nam, req, handle, session, filename, fileSize, chunkAmount,
-         nextIndex, chunkId, uploadNext](unsigned /*status*/,
-                                         const QByteArray &body) {
+        [handle, session, nextIndex, chunkId, nextUpload](unsigned /*status*/,
+                                                          const QByteArray &body) {
           if (session->isSettled())
             return;
           if (handle->isCancelled()) {
@@ -2115,7 +2192,8 @@ void SimplyPrintHostClient::chunkUpload(
             *chunkId = id;
           }
           ++(*nextIndex);
-          (*uploadNext)();
+          if (nextUpload)
+            (*nextUpload)();
         });
   };
   (*uploadNext)();

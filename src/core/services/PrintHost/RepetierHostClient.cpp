@@ -203,83 +203,61 @@ PrintHostUploadHandle *RepetierHostClient::upload(QNetworkAccessManager *nam,
                                                   const PrintHostUploadCallbacks &callbacks) const
 {
   auto *handle = new PrintHostUploadHandle();
-  auto sharedCallbacks = std::make_shared<PrintHostUploadCallbacks>(callbacks);
+  const auto session = std::make_shared<PrintHostUploadSession>(handle, callbacks);
   const QString filename =
       QFileInfo(req.uploadPath.isEmpty() ? req.sourcePath : req.uploadPath).fileName();
 
   // Stage 1: pre-test (:127-131).
-  runTest(nam, handle, [this, nam, req, sharedCallbacks, handle, filename](
-                           const PrintHostTestOutcome &outcome) {
-    if (handle->isCancelled()) {
-      sharedCallbacks->onCancelled();
-      return;
-    }
-    if (!outcome.ok) {
-      if (sharedCallbacks->onError)
-        sharedCallbacks->onError(outcome.message);
-      return;
-    }
-    if (req.sourcePath.isEmpty()) {
-      if (sharedCallbacks->onError)
-        sharedCallbacks->onError(QObject::tr("Upload source file is missing."));
-      return;
-    }
-    auto *sourceFile = new QFile(req.sourcePath);
-    if (!sourceFile->open(QIODevice::ReadOnly)) {
-      delete sourceFile;
-      if (sharedCallbacks->onError)
-        sharedCallbacks->onError(QObject::tr("Cannot open source file: %1")
-                                     .arg(req.sourcePath));
-      return;
-    }
+  runUploadPretest(
+      nam, req, handle, session,
+      [this, nam, req, callbacks, handle, filename](QFile *sourceFile) {
+        // Stage 2: StartPrint -> printer/job/{port}, else printer/model/{port}
+        // (:135-137).
+        const QString endpoint =
+            (req.postAction & PostActionStartPrint)
+                ? QStringLiteral("printer/job/%1").arg(m_config.port)
+                : QStringLiteral("printer/model/%1").arg(m_config.port);
+        auto *multiPart = new QHttpMultiPart(QHttpMultiPart::FormDataType);
 
-    // Stage 2: StartPrint -> printer/job/{port}, else printer/model/{port}
-    // (:135-137).
-    const QString endpoint =
-        (req.postAction & PostActionStartPrint)
-            ? QStringLiteral("printer/job/%1").arg(m_config.port)
-            : QStringLiteral("printer/model/%1").arg(m_config.port);
-    auto *multiPart = new QHttpMultiPart(QHttpMultiPart::FormDataType);
+        // group (only when non-empty and not the Default group, :151-153).
+        if (!req.group.isEmpty() && req.group != QLatin1String("Default")) {
+          QHttpPart groupPart;
+          groupPart.setHeader(QNetworkRequest::ContentDispositionHeader,
+                              QStringLiteral("form-data; name=\"group\""));
+          groupPart.setBody(req.group.toUtf8());
+          multiPart->append(groupPart);
+        }
+        if ((req.postAction & PostActionStartPrint) != 0) {
+          // StartPrint carries the job name + autostart (:155-158).
+          QHttpPart namePart;
+          namePart.setHeader(QNetworkRequest::ContentDispositionHeader,
+                             QStringLiteral("form-data; name=\"name\""));
+          namePart.setBody(filename.toUtf8());
+          multiPart->append(namePart);
+          QHttpPart autostartPart;
+          autostartPart.setHeader(QNetworkRequest::ContentDispositionHeader,
+                                  QStringLiteral("form-data; name=\"autostart\""));
+          autostartPart.setBody("true");
+          multiPart->append(autostartPart);
+        }
+        QHttpPart aPart;
+        aPart.setHeader(QNetworkRequest::ContentDispositionHeader,
+                        QStringLiteral("form-data; name=\"a\""));
+        aPart.setBody("upload");
+        multiPart->append(aPart);
 
-    // group (only when non-empty and not the Default group, :151-153).
-    if (!req.group.isEmpty() && req.group != QLatin1String("Default")) {
-      QHttpPart groupPart;
-      groupPart.setHeader(QNetworkRequest::ContentDispositionHeader,
-                          QStringLiteral("form-data; name=\"group\""));
-      groupPart.setBody(req.group.toUtf8());
-      multiPart->append(groupPart);
-    }
-    if ((req.postAction & PostActionStartPrint) != 0) {
-      // StartPrint carries the job name + autostart (:155-158).
-      QHttpPart namePart;
-      namePart.setHeader(QNetworkRequest::ContentDispositionHeader,
-                         QStringLiteral("form-data; name=\"name\""));
-      namePart.setBody(filename.toUtf8());
-      multiPart->append(namePart);
-      QHttpPart autostartPart;
-      autostartPart.setHeader(QNetworkRequest::ContentDispositionHeader,
-                              QStringLiteral("form-data; name=\"autostart\""));
-      autostartPart.setBody("true");
-      multiPart->append(autostartPart);
-    }
-    QHttpPart aPart;
-    aPart.setHeader(QNetworkRequest::ContentDispositionHeader,
-                    QStringLiteral("form-data; name=\"a\""));
-    aPart.setBody("upload");
-    multiPart->append(aPart);
+        // The file part's field name is "filename" (:160-161).
+        QHttpPart filePart;
+        filePart.setHeader(QNetworkRequest::ContentDispositionHeader,
+                           QStringLiteral("form-data; name=\"filename\"; filename=\"%1\"")
+                               .arg(filename));
+        filePart.setBodyDevice(sourceFile);
+        sourceFile->setParent(multiPart);
+        multiPart->append(filePart);
 
-    // The file part's field name is "filename" (:160-161).
-    QHttpPart filePart;
-    filePart.setHeader(QNetworkRequest::ContentDispositionHeader,
-                       QStringLiteral("form-data; name=\"filename\"; filename=\"%1\"")
-                           .arg(filename));
-    filePart.setBodyDevice(sourceFile);
-    sourceFile->setParent(multiPart);
-    multiPart->append(filePart);
-
-    requestPostMultiPart(nam, QUrl(makeHostUrl(m_config.url, endpoint)),
-                         multiPart, handle, *sharedCallbacks);
-  });
+        requestPostMultiPart(nam, QUrl(makeHostUrl(m_config.url, endpoint)),
+                             multiPart, handle, callbacks);
+      });
   return handle;
 }
 

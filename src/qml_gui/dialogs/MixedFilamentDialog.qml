@@ -84,7 +84,7 @@ CxDialog {
                 objectName: "mixedStudy"
                 text: study.active ? qsTr("返回配方") : qsTr("曲面与色卡")
                 visible: root.pool.slot >= 0 && !root.draftGradient
-                enabled: !!root.draft.original && !root.vm?.stale && !study.item?.pending
+                enabled: !!root.draft.original && !root.vm?.stale && !(study.item as MixedStudyPane)?.pending
                 cxStyle: CxButton.Style.Secondary
                 onClicked: {
                     study.active = !study.active

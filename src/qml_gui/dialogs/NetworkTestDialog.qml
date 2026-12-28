@@ -59,7 +59,7 @@ CxDialog {
         }
         testRunning = true
         var rows = testRows
-        for (var i = 0; i < rows.length; ++i)
+        for (let i = 0; i < rows.length; ++i)
             rows[i].status = qsTr("测试中…")
         testRows = rows
         // Upstream step events (NetworkTestDialog.cpp:246-252 start_test_url).
@@ -131,25 +131,26 @@ CxDialog {
             }
 
             Repeater {
-                model: testRows
+                model: root.testRows
                 delegate: RowLayout {
+                    id: testRow
                     required property var modelData
                     Layout.fillWidth: true
                     spacing: Theme.spacingMD
                     Text {
-                        text: modelData.name
+                        text: testRow.modelData.name
                         color: Theme.textSecondary
                         font.pixelSize: Theme.fontSizeSM
                         Layout.fillWidth: true
                     }
                     Text {
-                        text: modelData.status
+                        text: testRow.modelData.status
                         // UI-review fix (2026-12-19): failure rendered as a
                         // neutral grey (textTertiary) — same weight as the
                         // initial "N/A", easy to miss. A measured 失败 reads
                         // as an error now; the untouched "N/A" stays neutral.
-                        color: modelData.ok ? Theme.statusSuccess
-                              : modelData.status === "N/A" ? Theme.textTertiary
+                        color: testRow.modelData.ok ? Theme.statusSuccess
+                              : testRow.modelData.status === "N/A" ? Theme.textTertiary
                                                            : Theme.statusError
                         font.pixelSize: Theme.fontSizeSM
                     }
@@ -248,14 +249,14 @@ CxDialog {
                 target: Backend
                 function onNetworkTestFinished(dnsOk, online, latencyMs, detail) {
                     root.testRunning = false
-                    var rows = testRows
+                    var rows = root.testRows
                     rows[0].status = dnsOk ? qsTr("正常") : qsTr("失败")
                     rows[0].ok = dnsOk
                     rows[1].status = online ? qsTr("正常") : qsTr("失败")
                     rows[1].ok = online
                     rows[2].status = latencyMs >= 0 ? latencyMs + " ms" : qsTr("失败")
                     rows[2].ok = online
-                    testRows = rows
+                    root.testRows = rows
                     // Upstream step + ip events appended to txt_log
                     // (NetworkTestDialog.cpp:195-219/:285-288; the resolved ip
                     // and HTTP status travel inside the Backend detail).

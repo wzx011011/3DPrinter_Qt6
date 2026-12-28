@@ -136,7 +136,7 @@ public:
   QString selectedDeviceTaskName() const override;
   /// 多品牌：选中设备的 Moonraker 自动发现摄像头 URL（空 = 未发现）。
   QString selectedDeviceCameraUrl() const override;
-  QString selectedDeviceErrorText() const;
+  QString selectedDeviceErrorText() const override;
 
   /// Test/dev hook: override the ws/HTTP ports for loopback stubs (production
   /// derives them from mDNS//info).
@@ -155,18 +155,18 @@ public:
   void setEnableSelfTest(bool enabled) override { enableSelfTest_ = enabled; }
   bool enableSelfTest() const { return enableSelfTest_; }
   /// 收尾#4：设备文件列表（ws pFileList / Moonraker /server/files/list）。
-  Q_INVOKABLE void requestDeviceFiles();
+  Q_INVOKABLE void requestDeviceFiles() override;
   /// 收尾#4：启动打印设备上的文件（ws printprt / Moonraker print/start）。
-  Q_INVOKABLE void printDeviceFile(const QString &fileName);
+  Q_INVOKABLE void printDeviceFile(const QString &fileName) override;
   /// 收尾#4：删除设备上的文件（ws delFile / Moonraker file/delete）。
-  Q_INVOKABLE void deleteDeviceFile(const QString &fileName);
+  Q_INVOKABLE void deleteDeviceFile(const QString &fileName) override;
   /// 收尾#5：打印速度四档（官方 speedMode 0=极速 1=标准 2=平稳 3=静音，
   /// 4408 ws 语义；Moonraker 无此语义为诚实 no-op）。
-  Q_INVOKABLE void setPrintSpeedMode(int mode);
+  Q_INVOKABLE void setPrintSpeedMode(int mode) override;
   /// 收尾#5：舱灯（ws lightSw；接口默认 no-op 的真实现）。
   void setChamberLight(bool on) override;
   /// 收尾#5：喷嘴目标温度（ws setNozzleTemp）。
-  Q_INVOKABLE void setNozzleTemp(int celsius);
+  Q_INVOKABLE void setNozzleTemp(int celsius) override;
   /// 收尾#7：设备管理（重命名持久化 / 移除并清理状态通道）。
   void renameDevice(int filteredIndex, const QString &newName) override;
   void removeDevice(int filteredIndex) override;
@@ -265,6 +265,7 @@ private:
   int resolveTargetRealIndex(int filteredIndex) const;
   Device *selected();
   const Device *selected() const;
+  Device *findBambuTarget();
   static QVariantMap displayData(const Device &dev);
   bool matchesFilter(const Device &dev) const;
   int filteredToReal(int filteredIndex) const;
@@ -274,7 +275,6 @@ private:
   QString moonrakerBase(const Device &dev) const;
 
   MdnsDiscovery *mdns_ = nullptr;
-  LanDeviceProbe *probe_ = nullptr;
   QNetworkAccessManager *manager_ = nullptr;
   QWebSocket *ws_ = nullptr;          // 4408 状态通道（选中设备）
   QTimer *moonrakerPoller_ = nullptr; // Moonraker 轮询（选中设备）
@@ -297,7 +297,8 @@ private:
   QHash<QString, QVariantMap> pendingMdns_;
   /// Bambu LAN-Only 通道（惰性创建，见 ensureBambuClient）。
   owzx::BambuLanClient *bambuClient_ = nullptr;
-  /// sendPrintViaFtp Bambu 分支在途/取消标记（uploadFinished 桥接收尾）。
+  QString bambuConnectedIp_;
+  QString bambuConnectedSerial_;
   bool bambuUploadInFlight_ = false;
   bool bambuCancelRequested_ = false;
 };

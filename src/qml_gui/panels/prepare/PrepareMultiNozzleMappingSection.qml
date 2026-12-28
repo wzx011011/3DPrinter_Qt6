@@ -132,6 +132,7 @@ Rectangle {
             Repeater {
                 model: multiNozzleCol.mapping.capabilities
                 delegate: Rectangle {
+                    id: capability
                     required property var modelData
                     width: capRow.implicitWidth + 14
                     height: 24
@@ -145,7 +146,7 @@ Rectangle {
                         spacing: 4
                         Text {
                             text: {
-                                const c = modelData
+                                const c = capability.modelData
                                 let text = "E" + c.extruderId + " · " +
                                     Number(c.diameter).toFixed(1) + "mm" +
                                     " · " + c.volumeTypeLabel
@@ -192,6 +193,7 @@ Rectangle {
         Repeater {
             model: multiNozzleCol.mapping.badges.length
             delegate: RowLayout {
+                id: slotRow
                 required property int index
                 Layout.fillWidth: true
                 spacing: 6
@@ -204,19 +206,19 @@ Rectangle {
                     radius: Theme.radiusSM
                     color: {
                         const colours = root.editorVm ? root.editorVm.mmuExtruderColors : []
-                        return index < colours.length && colours[index]
-                               ? colours[index] : Theme.accent
+                        return slotRow.index < colours.length && colours[slotRow.index]
+                               ? colours[slotRow.index] : Theme.accent
                     }
                     border.width: 1
                     border.color: Theme.borderSubtle
                     // 槽位预设名（configVm 是耗材预设的唯一名称源）
                     ToolTip.visible: slotNameHover.containsMouse
                     ToolTip.text: root.configVm
-                                  ? root.configVm.filamentPresetForSlot(index) : ""
+                                  ? root.configVm.filamentPresetForSlot(slotRow.index) : ""
                     MouseArea { id: slotNameHover; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
                 }
                 Text {
-                    text: qsTr("耗材槽 %1").arg(index + 1)
+                    text: qsTr("耗材槽 %1").arg(slotRow.index + 1)
                     color: Theme.textSecondary
                     font.pixelSize: Theme.fontSizeXS
                     Layout.preferredWidth: 62
@@ -225,7 +227,7 @@ Rectangle {
                 // 挤出机选择器（E1..EN；手动挤出机模式启用）
                 CxComboBox {
                     id: extruderSelector
-                    objectName: "plateExtruderSelector" + index
+                    objectName: "plateExtruderSelector" + slotRow.index
                     Layout.preferredWidth: 72
                     font.pixelSize: Theme.fontSizeXS
                     enabled: multiNozzleCol.mapping.mapMode === 2
@@ -237,8 +239,8 @@ Rectangle {
                     }
                     currentIndex: {
                         const maps = multiNozzleCol.mapping.extruderMaps
-                        if (index < maps.length) {
-                            const id = maps[index]
+                        if (slotRow.index < maps.length) {
+                            const id = maps[slotRow.index]
                             for (let i = 0; i < multiNozzleCol.mapping.capabilities.length; i++)
                                 if (multiNozzleCol.mapping.capabilities[i].extruderId === id) return i
                         }
@@ -249,7 +251,7 @@ Rectangle {
                         const cap = multiNozzleCol.mapping.capabilities[sel]
                         if (!cap) return
                         root.editorVm.setPlateFilamentExtruderForSlot(
-                            root.plateIndex, index, cap.extruderId)
+                            root.plateIndex, slotRow.index, cap.extruderId)
                     }
                 }
                 // 喷头组/流量类型选择器（C++ 描述符决定模式与选项：
@@ -261,7 +263,7 @@ Rectangle {
                     readonly property var descriptor: multiNozzleCol.mapping.nozzleSelector
                     visible: descriptor.mode !== "none"
                              && descriptor.options.length > 0
-                    enabled: manualMode
+                    enabled: slotRow.manualMode
                     model: {
                         const labels = []
                         const options = descriptor.options
@@ -274,10 +276,10 @@ Rectangle {
                         const maps = descriptor.mode === "volume"
                                      ? multiNozzleCol.mapping.volumeMaps
                                      : multiNozzleCol.mapping.nozzleMaps
-                        if (index < maps.length && maps[index] !== undefined
-                            && maps[index] !== null) {
+                        if (slotRow.index < maps.length && maps[slotRow.index] !== undefined
+                            && maps[slotRow.index] !== null) {
                             for (let i = 0; i < options.length; i++)
-                                if (options[i].value === maps[index]) return i
+                                if (options[i].value === maps[slotRow.index]) return i
                             return 0
                         }
                         return 0
@@ -288,16 +290,16 @@ Rectangle {
                         if (!option) return
                         if (multiNozzleCol.mapping.nozzleSelector.mode === "volume")
                             root.editorVm.setPlateFilamentVolumeForSlot(
-                                root.plateIndex, index, option.value)
+                                root.plateIndex, slotRow.index, option.value)
                         else
                             root.editorVm.setPlateFilamentNozzleForSlot(
-                                root.plateIndex, index, option.value)
+                                root.plateIndex, slotRow.index, option.value)
                     }
                 }
                 // 当前解析出的喷头徽标（E1 · 0.4 等）
                 Text {
-                    text: index < multiNozzleCol.mapping.badges.length
-                          ? multiNozzleCol.mapping.badges[index] : ""
+                    text: slotRow.index < multiNozzleCol.mapping.badges.length
+                          ? multiNozzleCol.mapping.badges[slotRow.index] : ""
                     color: Theme.textMuted
                     font.pixelSize: Theme.fontSizeXS
                     Layout.fillWidth: true
@@ -331,18 +333,18 @@ Rectangle {
             Repeater {
                 model: multiNozzleCol.mapping.validationWarnings
                 delegate: Rectangle {
+                    id: warningRow
                     required property string modelData
                     Layout.fillWidth: true
                     Layout.preferredHeight: warnRow.implicitHeight + 10
                     radius: Theme.radiusMD
-                    color: Qt.rgba(Theme.statusWarning.r, Theme.statusWarning.g,
-                                   Theme.statusWarning.b, 0.14)
+                    color: Theme.tint(Theme.statusWarning, 0.14)
                     border.color: Theme.statusWarning
                     border.width: 1
                     RowLayout {
                         id: warnRow
                         anchors.fill: parent
-                        anchors.margins: 5
+                        anchors.margins: Theme.insetSM
                         spacing: 6
                         Text {
                             text: "!"
@@ -351,7 +353,7 @@ Rectangle {
                             font.bold: true
                         }
                         Text {
-                            text: modelData
+                            text: warningRow.modelData
                             color: Theme.textPrimary
                             font.pixelSize: Theme.fontSizeXS
                             Layout.fillWidth: true

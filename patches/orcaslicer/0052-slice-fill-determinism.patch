@@ -1,0 +1,387 @@
+diff --git a/src/libslic3r/Fill/Fill.cpp b/src/libslic3r/Fill/Fill.cpp
+--- a/src/libslic3r/Fill/Fill.cpp
++++ b/src/libslic3r/Fill/Fill.cpp
+@@ -2,6 +2,7 @@
+ #include <assert.h>
+ #include <regex>
+ #include <cstdlib>
++#include <cstdint>
+ #include <cmath>
+ #include <iterator>
+ #include <math.h>
+@@ -118,6 +119,14 @@
+         bool              _negative = false;
+         std::vector<bool> stop(tk.size(), false);
+ 
++        // Each call replays the template from the first object layer. Use the
++        // default Windows CRT sequence locally so calls never affect each other.
++        uint32_t random_state = 1;
++        auto next_random_fraction = [&random_state]() {
++            random_state = random_state * 214013u + 2531011u;
++            return double((random_state >> 16) & 0x7fffu) / 32767.;
++        };
++
+         for (int i = 0; i <= layer_id; i++) {
+             double fill_z = object->get_layer(i)->bottom_z();
+ 
+@@ -236,8 +245,8 @@
+             case 9: negvalue = pow(1 - negvalue, 2); break;                 // u-joint, squared, x2 inverse
+             case 10: negvalue = 1. - pow(1. - negvalue, 3); break;          // Q-joint, cubic, x3
+             case 11: negvalue = pow(1. - negvalue, 3); break;               // q-joint, cubic, x3 inverse
+-            case 12: negvalue = (double) rand() / RAND_MAX; break;          // ~-joint, random, fill the whole angle
+-            case 13: negvalue += (double) rand() / RAND_MAX - 0.5; break;   // ^-joint, pseudorandom, disperse at middle line
++            case 12: negvalue = next_random_fraction(); break;          // ~-joint, random, fill the whole angle
++            case 13: negvalue += next_random_fraction() - 0.5; break;   // ^-joint, pseudorandom, disperse at middle line
+             case 14: negvalue = 0.5; break;                                 // |-joint, like #-joint but placed at middle angle
+             case 15: negvalue = _negative ? 0. : 1.; break;                 // #-joint, vertical at the end angle
+             }
+diff --git a/src/libslic3r/Fill/FillBase.cpp b/src/libslic3r/Fill/FillBase.cpp
+--- a/src/libslic3r/Fill/FillBase.cpp
++++ b/src/libslic3r/Fill/FillBase.cpp
+@@ -1599,10 +1599,8 @@
+                     }
+                 }
+             std::sort(intersection_points.begin(), intersection_points.end(), [](const std::pair<EdgeGrid::Grid::ClosestPointResult, size_t> &cp1, const std::pair<EdgeGrid::Grid::ClosestPointResult, size_t> &cp2) {
+-                return   cp1.first.contour_idx < cp2.first.contour_idx ||
+-                        (cp1.first.contour_idx == cp2.first.contour_idx &&
+-                            (cp1.first.start_point_idx < cp2.first.start_point_idx ||
+-                                (cp1.first.start_point_idx == cp2.first.start_point_idx && cp1.first.t < cp2.first.t)));
++                return std::tie(cp1.first.contour_idx, cp1.first.start_point_idx, cp1.first.t, cp1.second) <
++                       std::tie(cp2.first.contour_idx, cp2.first.start_point_idx, cp2.first.t, cp2.second);
+             });
+         }
+         auto it = intersection_points.begin();
+@@ -1790,7 +1788,9 @@
+                 connections_sorted.emplace_back(idx_chain - 1, len.second, true);
+         }
+     }
+-    std::sort(connections_sorted.begin(), connections_sorted.end(), [](const ConnectionCost& l, const ConnectionCost& r) { return l.cost < r.cost; });
++    std::sort(connections_sorted.begin(), connections_sorted.end(), [](const ConnectionCost& l, const ConnectionCost& r) {
++        return std::tie(l.cost, l.idx_first, l.reversed) < std::tie(r.cost, r.idx_first, r.reversed);
++    });
+ 
+     for (ConnectionCost &connection_cost : connections_sorted) {
+ 		ContourIntersectionPoint *cp1    = &graph.map_infill_end_point_to_boundary[connection_cost.idx_first * 2 + 1];
+@@ -1854,7 +1854,7 @@
+         for (ContourIntersectionPoint& cp : graph.map_infill_end_point_to_boundary)
+             if (cp.contour_idx != boundary_idx_unconnected && cp.next_on_contour != &cp && cp.could_connect_next())
+                 arches.push_back({ &cp, path_length_along_contour_ccw(&cp, cp.next_on_contour, graph.boundary_params[cp.contour_idx].back()) });
+-        std::sort(arches.begin(), arches.end(), [](const auto& l, const auto& r) { return l.arc_length < r.arc_length; });
++        std::stable_sort(arches.begin(), arches.end(), [](const auto& l, const auto& r) { return l.arc_length < r.arc_length; });
+ 
+         // Lines the arcs would join in this order.
+         auto count_joins = [&](const std::vector<Arc> &order) {
+@@ -1917,7 +1917,7 @@
+         const double bucket = 0.5 * scale_(spacing);
+         for (const bool backwards : { false, true }) {
+             std::vector<Arc> along_contour = arches;
+-            std::sort(along_contour.begin(), along_contour.end(), [bucket, backwards](const Arc &l, const Arc &r) {
++            std::stable_sort(along_contour.begin(), along_contour.end(), [bucket, backwards](const Arc &l, const Arc &r) {
+                 const long long bucket_l = std::llround(l.arc_length / bucket), bucket_r = std::llround(r.arc_length / bucket);
+                 if (bucket_l != bucket_r)
+                     return bucket_l < bucket_r;
+@@ -2760,7 +2760,7 @@
+                 selected.emplace_back(&cost_next);
+         }
+         // Take the longest arch first.
+-        std::sort(selected.begin(), selected.end(), [](const auto *l, const auto *r) { return l->cost > r->cost; });
++        std::stable_sort(selected.begin(), selected.end(), [](const auto *l, const auto *r) { return l->cost > r->cost; });
+         // And connect along the arches.
+         for (const SupportArcCost *arc : selected) {
+             ContourIntersectionPoint &cp = graph.map_infill_end_point_to_boundary[(arc - arches.data()) / 2];
+@@ -2835,7 +2835,7 @@
+             }
+         }
+         // Take the longest arch first.
+-        std::sort(arches.begin(), arches.end(), [](const auto &l, const auto &r) { return l.arc_length > r.arc_length; });
++        std::stable_sort(arches.begin(), arches.end(), [](const auto &l, const auto &r) { return l.arc_length > r.arc_length; });
+         // And connect along the arches.
+         for (Arc &arc : arches)
+             if (arc.take_next)
+@@ -2900,7 +2900,7 @@
+             if (cp.could_take_next())
+                 candidates.emplace_back(&arches[(&cp - graph.map_infill_end_point_to_boundary.data()) * 2 + 1]);
+         }
+-        std::sort(candidates.begin(), candidates.end(), [](auto *c1, auto *c2) { return c1->cost > c2->cost; });
++        std::stable_sort(candidates.begin(), candidates.end(), [](auto *c1, auto *c2) { return c1->cost > c2->cost; });
+         for (const SupportArcCost *candidate : candidates) {
+             ContourIntersectionPoint &cp   = graph.map_infill_end_point_to_boundary[(candidate - arches.data()) / 2];
+             bool                      prev = ((candidate - arches.data()) & 1) == 0;
+diff --git a/src/libslic3r/Fill/FillRectilinear.cpp b/src/libslic3r/Fill/FillRectilinear.cpp
+--- a/src/libslic3r/Fill/FillRectilinear.cpp
++++ b/src/libslic3r/Fill/FillRectilinear.cpp
+@@ -8,6 +8,7 @@
+ 
+ #include <algorithm>
+ #include <cmath>
++#include <functional>
+ #include <limits>
+ #include <random>
+ 
+@@ -33,6 +34,7 @@
+ #include "libslic3r/Polygon.hpp"
+ #include "libslic3r/Point.hpp"
+ #include "libslic3r/Polyline.hpp"
++#include "libslic3r/StableRandom.hpp"
+ #include "libslic3r/Utils.hpp"
+ #include "libslic3r/PrintConfig.hpp"
+ #include "libslic3r/Flow.hpp"
+@@ -866,8 +868,8 @@
+     // Sort the intersections along their segments, specify the intersection types.
+     for (size_t i_seg = 0; i_seg < segs.size(); ++ i_seg) {
+         SegmentedIntersectionLine &sil = segs[i_seg];
+-        // Sort the intersection points using exact rational arithmetic.
+-        std::sort(sil.intersections.begin(), sil.intersections.end());
++        // Keep contour and segment traversal order at equal rational positions.
++        std::stable_sort(sil.intersections.begin(), sil.intersections.end());
+         // Assign the intersection types, remove duplicate or overlapping intersection points.
+         // When a loop vertex touches a vertical line, intersection point is generated for both segments.
+         // If such two segments are oriented equally, then one of them is removed.
+@@ -2106,9 +2108,11 @@
+ 		map_intersection_to_region_start.emplace_back(&segs[region.left.vline].intersections[region.left.low], &region);
+ 		map_intersection_to_region_end.emplace_back(&segs[region.right.vline].intersections[region.right.low], &region);
+ 	}
+-	auto intersections_lower = [](const MapType &l, const MapType &r){ return l.first < r.first ; };
+-    std::sort(map_intersection_to_region_start.begin(), map_intersection_to_region_start.end(), intersections_lower);
+-	std::sort(map_intersection_to_region_end.begin(), map_intersection_to_region_end.end(), intersections_lower);
++	auto intersections_lower = [](const MapType &l, const MapType &r) {
++        return std::less<SegmentIntersection*>{}(l.first, r.first);
++    };
++    std::stable_sort(map_intersection_to_region_start.begin(), map_intersection_to_region_start.end(), intersections_lower);
++	std::stable_sort(map_intersection_to_region_end.begin(), map_intersection_to_region_end.end(), intersections_lower);
+ 
+ 	// Scatter links to neighboring regions.
+ 	for (MonotonicRegion &region : regions) {
+@@ -2119,7 +2123,7 @@
+             if (lbegin != nullptr) {
+                 for (;;) {
+                     MapType key(lbegin, nullptr);
+-                    auto it = std::lower_bound(map_intersection_to_region_end.begin(), map_intersection_to_region_end.end(), key);
++                    auto it = std::lower_bound(map_intersection_to_region_end.begin(), map_intersection_to_region_end.end(), key, intersections_lower);
+                     assert(it != map_intersection_to_region_end.end() && it->first == key.first);
+ 				    it->second->right_neighbors.emplace_back(&region);
+ 				    SegmentIntersection *lnext = &vertical_run_top(vline_left, *lbegin);
+@@ -2138,7 +2142,7 @@
+             if (rbegin != nullptr) {
+ 			    for (;;) {
+ 				    MapType key(rbegin, nullptr);
+-				    auto it = std::lower_bound(map_intersection_to_region_start.begin(), map_intersection_to_region_start.end(), key);
++				    auto it = std::lower_bound(map_intersection_to_region_start.begin(), map_intersection_to_region_start.end(), key, intersections_lower);
+ 				    assert(it != map_intersection_to_region_start.end() && it->first == key.first);
+ 				    it->second->left_neighbors.emplace_back(&region);
+ 				    SegmentIntersection *rnext = &vertical_run_top(vline_right, *rbegin);
+@@ -2338,9 +2342,6 @@
+     constexpr float const pheromone_diversification = 0.1f;
+ 	// Probability at which to take the next best path. Otherwise take the path based on the cost distribution.
+ 	constexpr float const probability_take_best = 0.9f;
+-	// Exponents of the cost function.
+-	constexpr float const pheromone_alpha = 1.f; // pheromone exponent
+-	constexpr float const pheromone_beta  = 2.f; // attractiveness weighted towards edge length
+ 
+     AntPathMatrix path_matrix(regions, poly_with_offset, segs, pheromone_initial_deposit);
+ 
+@@ -2412,9 +2413,10 @@
+     }
+ 
+     // Probability (unnormalized) of traversing a link between two monotonic regions.
+-	auto path_probability = [pheromone_alpha, pheromone_beta](AntPath &path) {
+-		return pow(path.pheromone, pheromone_alpha) * pow(path.visibility, pheromone_beta);
+-	};
++    auto path_probability = [](const AntPath &path) {
++        const float visibility_squared = path.visibility * path.visibility;
++        return path.pheromone * visibility_squared;
++    };
+ 
+ #ifdef SLIC3R_DEBUG_ANTS
+     static int irun = 0;
+@@ -2436,7 +2438,7 @@
+             // Pick randomly the first from the queue at random orientation.
+             //FIXME picking the 1st monotonic region should likely be done based on accumulated pheromone level as well,
+             // but the inefficiency caused by the random pick of the 1st monotonic region is likely insignificant.
+-            int first_idx = std::uniform_int_distribution<>(0, int(queue.size()) - 1)(rng);
++            const size_t first_idx = StableRandom::bounded(rng, queue.size());
+             path.emplace_back(MonotonicRegionLink{ queue[first_idx], rng() > rng.max() / 2 });
+             *(queue.begin() + first_idx) = std::move(queue.back());
+             queue.pop_back();
+@@ -2545,7 +2547,10 @@
+ 				// Update pheromones along this link, see Ant Colony System (ACS) update rule.
+ 				// http://www.scholarpedia.org/article/Ant_colony_optimization
+ 				// The goal here is to lower the pheromone trace for paths taken to diversify the next path picked in the same batch of ants.
+-				take_path->link->pheromone = (1.f - pheromone_diversification) * take_path->link->pheromone + pheromone_diversification * pheromone_initial_deposit;
++                // Round each term before adding to keep the sampling weights independent of FMA.
++                const volatile float retained = (1.f - pheromone_diversification) * take_path->link->pheromone;
++                const volatile float deposit = pheromone_diversification * pheromone_initial_deposit;
++                take_path->link->pheromone = retained + deposit;
+                 assert(validate_unprocessed());
+             }
+ 
+@@ -2581,7 +2586,8 @@
+         float total_cost = best_path_length + float(EPSILON);
+         for (size_t i = 0; i + 1 < path.size(); ++ i) {
+             MonotonicRegionLink &link = path[i];
+-            link.next->pheromone = (1.f - pheromone_evaporation) * link.next->pheromone + pheromone_evaporation / total_cost;
++            const volatile float retained = (1.f - pheromone_evaporation) * link.next->pheromone;
++            link.next->pheromone = retained + pheromone_evaporation / total_cost;
+         }
+ 
+         if (improved)
+diff --git a/src/libslic3r/Arachne/SkeletalTrapezoidation.cpp b/src/libslic3r/Arachne/SkeletalTrapezoidation.cpp
+--- a/src/libslic3r/Arachne/SkeletalTrapezoidation.cpp
++++ b/src/libslic3r/Arachne/SkeletalTrapezoidation.cpp
+@@ -1453,7 +1453,8 @@
+         }
+     }
+     
+-    std::sort(upward_quad_mids.begin(), upward_quad_mids.end(), [](edge_t* a, edge_t* b)
++    // Equal priorities follow graph traversal order.
++    std::stable_sort(upward_quad_mids.begin(), upward_quad_mids.end(), [](edge_t* a, edge_t* b)
+     {
+         if (a->to->data.distance_to_boundary == b->to->data.distance_to_boundary)
+         { // Ordering between two 'upward' edges of the same distance is important when one of the edges is flat and connected to the other
+@@ -1870,17 +1871,18 @@
+     {
+         edge_t* edge_to;
+         coord_t dist;
+-        DistEdge(edge_t* edge_to, coord_t dist)
+-        : edge_to(edge_to), dist(dist)
+-        {}
++        size_t discovery_order;
+     };
+ 
+-    auto compare = [](const DistEdge& l, const DistEdge& r) -> bool { return l.dist > r.dist; };
++    auto compare = [](const DistEdge& l, const DistEdge& r) {
++        return l.dist != r.dist ? l.dist > r.dist : l.discovery_order > r.discovery_order;
++    };
+     std::priority_queue<DistEdge, std::vector<DistEdge>, decltype(compare)> further_edges(compare);
++    size_t discovery_order = 0;
+     bool first = true;
+     for (edge_t* outgoing = node->incident_edge; outgoing && (first || outgoing != node->incident_edge); outgoing = outgoing->twin->next)
+     {
+-        further_edges.emplace(outgoing, (outgoing->to->p - outgoing->from->p).cast<int64_t>().norm());
++        further_edges.push({outgoing, coord_t((outgoing->to->p - outgoing->from->p).cast<int64_t>().norm()), discovery_order++});
+         first = false;
+     }
+ 
+@@ -1898,7 +1900,7 @@
+         { // recurse
+             for (edge_t* further_edge = here.edge_to->next; further_edge && further_edge != here.edge_to->twin; further_edge = further_edge->twin->next)
+             {
+-                further_edges.emplace(further_edge, here.dist + (further_edge->to->p - further_edge->from->p).cast<int64_t>().norm());
++                further_edges.push({further_edge, coord_t(here.dist + (further_edge->to->p - further_edge->from->p).cast<int64_t>().norm()), discovery_order++});
+             }
+         }
+     }
+diff --git a/src/libslic3r/TriangleMeshSlicer.cpp b/src/libslic3r/TriangleMeshSlicer.cpp
+--- a/src/libslic3r/TriangleMeshSlicer.cpp
++++ b/src/libslic3r/TriangleMeshSlicer.cpp
+@@ -244,6 +244,15 @@
+     Cutting = 2
+ };
+ 
++// Keep the separate binary64 multiply and add used by Windows. Fusing them
++// can move a half-unit intersection to the other side of the rounding boundary.
++static inline coord_t interpolate_slice_coordinate(float a, float b, double t)
++{
++    const volatile double offset = (double(a) - double(b)) * t;
++    const double position = double(b) + offset;
++    return coord_t(std::floor(position + 0.5));
++}
++
+ // Return true, if the facet has been sliced and line_out has been filled.
+ static FacetSliceType slice_facet(
+     // Z height of the slice in XY plane. Scaled or unscaled (same as vertices[].z()).
+@@ -366,8 +375,8 @@
+                     point.point_id = b_id;
+                 }
+             } else {
+-                point.x() = coord_t(floor(double(b->x()) + (double(a->x()) - double(b->x())) * t + 0.5));
+-                point.y() = coord_t(floor(double(b->y()) + (double(a->y()) - double(b->y())) * t + 0.5));
++                point.x() = interpolate_slice_coordinate(a->x(), b->x(), t);
++                point.y() = interpolate_slice_coordinate(a->y(), b->y(), t);
+                 point.edge_id = edge_id;
+                 ++ num_points;
+             }
+@@ -533,8 +542,8 @@
+                     point.point_id = b_id;
+                 }
+             } else {
+-                point.x()     = coord_t(floor(double(b->x()) + (double(a->x()) - double(b->x())) * t + 0.5));
+-                point.y()     = coord_t(floor(double(b->y()) + (double(a->y()) - double(b->y())) * t + 0.5));
++                point.x()     = interpolate_slice_coordinate(a->x(), b->x(), t);
++                point.y()     = interpolate_slice_coordinate(a->y(), b->y(), t);
+                 point.edge_id = edge_id;
+                 ++num_points;
+             }
+@@ -1195,8 +1204,13 @@
+     }
+     auto by_edge_lower = [](const IntersectionLine* il1, const IntersectionLine *il2) { return il1->edge_a_id < il2->edge_a_id; };
+     auto by_vertex_lower = [](const IntersectionLine* il1, const IntersectionLine *il2) { return il1->a_id < il2->a_id; };
+-    std::sort(by_edge_a_id.begin(), by_edge_a_id.end(), by_edge_lower);
+-    std::sort(by_a_id.begin(), by_a_id.end(), by_vertex_lower);
++    // Within one start ID, continue in the original line order.
++    std::sort(by_edge_a_id.begin(), by_edge_a_id.end(), [](const IntersectionLine *l, const IntersectionLine *r) {
++        return l->edge_a_id != r->edge_a_id ? l->edge_a_id < r->edge_a_id : l < r;
++    });
++    std::sort(by_a_id.begin(), by_a_id.end(), [](const IntersectionLine *l, const IntersectionLine *r) {
++        return l->a_id != r->a_id ? l->a_id < r->a_id : l < r;
++    });
+     // Chain the segments with a greedy algorithm, collect the loops and unclosed polylines.
+     IntersectionLines::iterator it_line_seed = lines.begin();
+     for (;;) {
+@@ -1301,7 +1315,9 @@
+                 opl.length = Slic3r::length(opl.points);
+             out.emplace_back(&opl);
+         }
+-    std::sort(out.begin(), out.end(), [](const OpenPolyline *lhs, const OpenPolyline *rhs){ return lhs->length > rhs->length; });
++    std::sort(out.begin(), out.end(), [](const OpenPolyline *lhs, const OpenPolyline *rhs) {
++        return lhs->length != rhs->length ? lhs->length > rhs->length : lhs < rhs;
++    });
+     return out;
+ }
+ 
+@@ -1317,8 +1333,8 @@
+         bool             start;
+         const IntersectionReference& ipref() const { return start ? polyline->start : polyline->end; }
+         // Return a unique ID for the intersection point.
+-        // Return a positive id for a point, or a negative id for an edge.
+-        int id() const { const IntersectionReference &r = ipref(); return (r.point_id >= 0) ? r.point_id : - r.edge_id; }
++        // Use disjoint IDs for points and edges, including index zero.
++        int id() const { const IntersectionReference &r = ipref(); return r.point_id >= 0 ? r.point_id : -1 - r.edge_id; }
+         bool operator==(const OpenPolylineEnd &rhs) const { return this->polyline == rhs.polyline && this->start == rhs.start; }
+     };
+     auto by_id_lower = [](const OpenPolylineEnd &ope1, const OpenPolylineEnd &ope2) { return ope1.id() < ope2.id(); };
+@@ -1330,7 +1346,7 @@
+         if (try_connect_reversed && (opl.end.point_id != -1 || opl.end.edge_id != -1))
+             by_id.emplace_back(OpenPolylineEnd(&opl, false));
+     }
+-    std::sort(by_id.begin(), by_id.end(), by_id_lower);
++    std::stable_sort(by_id.begin(), by_id.end(), by_id_lower);
+     // Find an iterator to by_id_lower for the particular end of OpenPolyline (by comparing the OpenPolyline pointer and the start attribute).
+     auto find_polyline_end = [&by_id, by_id_lower](const OpenPolylineEnd &end) -> std::vector<OpenPolylineEnd>::iterator {
+         for (auto it = std::lower_bound(by_id.begin(), by_id.end(), end, by_id_lower);
+@@ -1445,12 +1461,22 @@
+         size_t n_segments_joined = 1;
+         for (;;) {
+             // Find a line starting where last one finishes, only return non-consumed open polylines (OpenPolylineEndAccessor returns null for consumed).
+-            std::pair<const OpenPolylineEnd*, double> next_start_and_dist = closest_end_point_lookup.find(end.point());
+-            const OpenPolylineEnd *next_start = next_start_and_dist.first;
++            const OpenPolylineEnd *next_start = nullptr;
++            double nearest_distance2 = double(max_gap_scaled) * max_gap_scaled;
++            for (const auto &[candidate, distance2] : closest_end_point_lookup.find_all(end.point())) {
++                // Equal distances follow polyline order, with starts before ends.
++                if (distance2 < nearest_distance2 ||
++                    (distance2 == nearest_distance2 && next_start != nullptr &&
++                     std::make_tuple(candidate->polyline, !candidate->start) <
++                     std::make_tuple(next_start->polyline, !next_start->start))) {
++                    next_start = candidate;
++                    nearest_distance2 = distance2;
++                }
++            }
+             // Check whether we closed this loop.
+             double current_loop_closing_distance2 = (opl->points.back() - opl->points.front()).cast<double>().squaredNorm();
+             bool   loop_closed = current_loop_closing_distance2 < coordf_t(max_gap_scaled) * coordf_t(max_gap_scaled);
+-            if (next_start != nullptr && loop_closed && current_loop_closing_distance2 < next_start_and_dist.second) {
++            if (next_start != nullptr && loop_closed && current_loop_closing_distance2 < nearest_distance2) {
+                 // Heuristics to decide, whether to close the loop, or connect another polyline.
+                 // One should avoid closing loops shorter than max_gap_scaled.
+                 loop_closed = sqrt(current_loop_closing_distance2) < 0.3 * length(opl->points);

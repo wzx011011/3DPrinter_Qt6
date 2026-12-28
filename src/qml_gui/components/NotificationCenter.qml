@@ -93,8 +93,8 @@ Item {
                 // Unread badge
                 Rectangle {
                     visible: Backend.unreadHistoryCount > 0
-                    width: unreadBadge.implicitWidth + 12
-                    height: 20
+                    Layout.preferredWidth: unreadBadge.implicitWidth + 12
+                    Layout.preferredHeight: 20
                     radius: Theme.radiusXL
                     color: Theme.statusErrorDark
 
@@ -138,7 +138,7 @@ Item {
                 }
             }
 
-            Rectangle { Layout.fillWidth: true; height: 1; color: Theme.bgCard }
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.bgCard }
 
             // Notification list, most important first (importance stable sort
             // in BackendContext::archiveNotification, upstream sort_notifications

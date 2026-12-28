@@ -36,7 +36,7 @@ def collect(json_path, repo_root):
     fatal = []
     total = 0
     for file_entry in data.get("files", []):
-        fname = os.path.relpath(file_entry.get("filename", ""), repo_root)
+        fname = os.path.relpath(file_entry.get("filename", ""), repo_root).replace("\\", "/")
         for warning in file_entry.get("warnings", []):
             total += 1
             wid = warning.get("id", "?")

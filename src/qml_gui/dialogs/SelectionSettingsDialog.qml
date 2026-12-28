@@ -1,6 +1,5 @@
 import QtQuick
 pragma ComponentBehavior: Bound
-import QtQuick.Controls
 import QtQuick.Layouts
 import OWzx
 
@@ -81,7 +80,7 @@ CxDialog {
 
     readonly property var categoryNames: {
         var names = []
-        for (var i = 0; i < optionCatalog.length; ++i)
+        for (let i = 0; i < optionCatalog.length; ++i)
             names.push(optionCatalog[i].category)
         return names
     }
@@ -91,9 +90,9 @@ CxDialog {
     property var overrideRows: []
 
     function keyMeta(key) {
-        for (var c = 0; c < optionCatalog.length; ++c) {
-            var options = optionCatalog[c].options
-            for (var i = 0; i < options.length; ++i) {
+        for (let c = 0; c < optionCatalog.length; ++c) {
+            let options = optionCatalog[c].options
+            for (let i = 0; i < options.length; ++i) {
                 if (options[i].key === key)
                     return options[i]
             }
@@ -104,12 +103,12 @@ CxDialog {
     function refreshModel() {
         var rows = []
         if (root.editorVm && root.objectIndex >= 0) {
-            var count = root.editorVm.scopedOverrideCount(root.objectIndex, root.volumeIndex)
-            for (var i = 0; i < count; ++i) {
-                var key = root.editorVm.scopedOverriddenKey(root.objectIndex, root.volumeIndex, i)
+            let count = root.editorVm.scopedOverrideCount(root.objectIndex, root.volumeIndex)
+            for (let i = 0; i < count; ++i) {
+                let key = root.editorVm.scopedOverriddenKey(root.objectIndex, root.volumeIndex, i)
                 if (!key || key.length === 0)
                     continue
-                var meta = root.keyMeta(key)
+                let meta = root.keyMeta(key)
                 rows.push({
                     key: key,
                     label: meta ? meta.label : key,
@@ -177,6 +176,7 @@ CxDialog {
             Repeater {
                 model: root.overrideRows
                 delegate: RowLayout {
+                    id: settingRow
                     required property var modelData
                     Layout.fillWidth: true
                     Layout.preferredHeight: 30
@@ -184,7 +184,7 @@ CxDialog {
 
                     Text {
                         Layout.preferredWidth: 100
-                        text: modelData.label
+                        text: settingRow.modelData.label
                         color: Theme.textPrimary
                         font.pixelSize: Theme.fontSizeSM
                         elide: Text.ElideRight
@@ -197,15 +197,15 @@ CxDialog {
                     Loader {
                         Layout.preferredWidth: 119
                         Layout.preferredHeight: 25
-                        sourceComponent: modelData.type === "bool" ? boolEditComp : numEditComp
+                        sourceComponent: settingRow.modelData.type === "bool" ? boolEditComp : numEditComp
                         Component {
                             id: numEditComp
                             CxTextField {
-                                text: modelData.value
+                                text: settingRow.modelData.value
                                 font.pixelSize: Theme.fontSizeSM
                                 onEditingFinished: {
                                     if (root.editorVm && text.length > 0) {
-                                        root.editorVm.setScopedOptionValue(root.objectIndex, root.volumeIndex, modelData.key, text)
+                                        root.editorVm.setScopedOptionValue(root.objectIndex, root.volumeIndex, settingRow.modelData.key, text)
                                         root.refreshModel()
                                     }
                                 }
@@ -214,10 +214,10 @@ CxDialog {
                         Component {
                             id: boolEditComp
                             CxCheckBox {
-                                checked: modelData.value === true || modelData.value === "1" || modelData.value === "true"
+                                checked: settingRow.modelData.value === true || settingRow.modelData.value === "1" || settingRow.modelData.value === "true"
                                 onToggled: {
                                     if (root.editorVm) {
-                                        root.editorVm.setScopedOptionValue(root.objectIndex, root.volumeIndex, modelData.key, checked ? "1" : "0")
+                                        root.editorVm.setScopedOptionValue(root.objectIndex, root.volumeIndex, settingRow.modelData.key, checked ? "1" : "0")
                                         root.refreshModel()
                                     }
                                 }
@@ -227,7 +227,7 @@ CxDialog {
 
                     Text {
                         Layout.preferredWidth: 30
-                        text: modelData.unit
+                        text: settingRow.modelData.unit
                         color: Theme.textMuted
                         font.pixelSize: Theme.fontSizeXS
                     }
@@ -244,7 +244,7 @@ CxDialog {
                         toolTipText: qsTr("移除参数")
                         onClicked: {
                             if (root.editorVm) {
-                                root.editorVm.resetScopedOptionValue(root.objectIndex, root.volumeIndex, modelData.key)
+                                root.editorVm.resetScopedOptionValue(root.objectIndex, root.volumeIndex, settingRow.modelData.key)
                                 root.refreshModel()
                             }
                         }
@@ -283,7 +283,7 @@ CxDialog {
                     var labels = []
                     var category = root.optionCatalog[addCategoryCombo.currentIndex]
                     if (category) {
-                        for (var i = 0; i < category.options.length; ++i)
+                        for (let i = 0; i < category.options.length; ++i)
                             labels.push(category.options[i].label)
                     }
                     return labels

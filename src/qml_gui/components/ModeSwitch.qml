@@ -6,6 +6,7 @@
 // ConfigViewModel.cycleUserMode(); developer mode locks it on Expert.
 
 import QtQuick
+pragma ComponentBehavior: Bound
 import QtQuick.Controls
 import OWzx
 
@@ -42,7 +43,7 @@ Item {
                     height: current ? 10 : 4
                     radius: width / 2
                     anchors.verticalCenter: parent.verticalCenter
-                    color: "white"
+                    color: Theme.textOnAccent
                     opacity: current ? 1.0 : 0.7
                 }
             }

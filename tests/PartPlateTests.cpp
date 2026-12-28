@@ -45,11 +45,13 @@
 #include <QXmlStreamReader>
 #include <libslic3r/TriangleMesh.hpp>  // its_make_cube (Phase 113 raycaster test)
 #include <libslic3r/ModelArrange.hpp>  // get_arrange_polys (temp-model contract)
-#include <libslic3r/Format/stl.hpp>    // store_stl (sphere fixture writer)
+#include <libslic3r/Format/STL.hpp>    // store_stl (sphere fixture writer)
 #include <libslic3r/PrintConfig.hpp>   // TimelapseType (PLATE batch 5 arrange gates)
 #include "core/services/project/ArrangeJob.h" // buildTempArrangeModel (HULL-DEFER lock)
 #include "core/services/UndoRedoManager.h"    // PER-INSTANCE-SEL transform undo
 #include "core/rendering/MeshRaycaster.h"
+#include <limits>
+#include <stdexcept>
 #include "core/rendering/PaintEngine.h"
 #include "core/rendering/SceneRaycaster.h"
 #include "core/rendering/MeasureEngine.h"  // Phase 114 (MEASURE-03)
@@ -4209,6 +4211,20 @@ void PartPlateTests::meshAndSceneRaycasterHitMissAndClosestPick()
   // is already in its local frame so no transform is needed for this stage.
   const Slic3r::Vec3d downOrigin(0.5, 0.5, 5.0);
   const Slic3r::Vec3d downDir(0.0, 0.0, -1.0);
+  QVERIFY_THROWS_EXCEPTION(std::invalid_argument, OWzx::MeshRaycaster(nullptr));
+  auto invalid = std::make_shared<indexed_triangle_set>();
+  QVERIFY_THROWS_EXCEPTION(std::invalid_argument, OWzx::MeshRaycaster{invalid});
+  *invalid = *cubeIts;
+  invalid->indices.front()(0) = -1;
+  QVERIFY_THROWS_EXCEPTION(std::invalid_argument, OWzx::MeshRaycaster{invalid});
+  *invalid = *cubeIts;
+  invalid->vertices.front().x() = std::numeric_limits<float>::quiet_NaN();
+  QVERIFY_THROWS_EXCEPTION(std::invalid_argument, OWzx::MeshRaycaster{invalid});
+  const Slic3r::Vec3d badRay(std::numeric_limits<double>::infinity(), 0., 1.);
+  QVERIFY(!raycaster.rayCast(downOrigin, Slic3r::Vec3d::Zero()).hit);
+  QVERIFY(raycaster.rayCastAll(downOrigin, Slic3r::Vec3d::Zero()).empty());
+  QVERIFY(!raycaster.rayCast(badRay, downDir).hit);
+  QVERIFY(raycaster.rayCastAll(downOrigin, badRay).empty());
   const OWzx::MeshRaycasterHit topHit = raycaster.rayCast(downOrigin, downDir);
   QVERIFY2(topHit.hit,
            "MEASURE-02/MR-06a: a downward ray through the cube center must hit the top face");
@@ -4384,6 +4400,20 @@ void PartPlateTests::measureEngineProducesFeatureAndReadout()
   OWzx::MeshRaycaster raycaster(cubeIts);
   const Slic3r::Vec3d downOrigin(0.5, 0.5, 5.0);
   const Slic3r::Vec3d downDir(0.0, 0.0, -1.0);
+  QVERIFY_THROWS_EXCEPTION(std::invalid_argument, OWzx::MeshRaycaster(nullptr));
+  auto invalid = std::make_shared<indexed_triangle_set>();
+  QVERIFY_THROWS_EXCEPTION(std::invalid_argument, OWzx::MeshRaycaster{invalid});
+  *invalid = *cubeIts;
+  invalid->indices.front()(0) = -1;
+  QVERIFY_THROWS_EXCEPTION(std::invalid_argument, OWzx::MeshRaycaster{invalid});
+  *invalid = *cubeIts;
+  invalid->vertices.front().x() = std::numeric_limits<float>::quiet_NaN();
+  QVERIFY_THROWS_EXCEPTION(std::invalid_argument, OWzx::MeshRaycaster{invalid});
+  const Slic3r::Vec3d badRay(std::numeric_limits<double>::infinity(), 0., 1.);
+  QVERIFY(!raycaster.rayCast(downOrigin, Slic3r::Vec3d::Zero()).hit);
+  QVERIFY(raycaster.rayCastAll(downOrigin, Slic3r::Vec3d::Zero()).empty());
+  QVERIFY(!raycaster.rayCast(badRay, downDir).hit);
+  QVERIFY(raycaster.rayCastAll(downOrigin, badRay).empty());
   const OWzx::MeshRaycasterHit topHit = raycaster.rayCast(downOrigin, downDir);
   QVERIFY2(topHit.hit,
            "MEASURE-03: preconditions -- downward ray must hit the cube top face");

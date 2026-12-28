@@ -91,13 +91,26 @@ jobs:
           # once a release with the fix lands on PyPI.
           aqtsource: "git+https://github.com/miurahr/aqtinstall.git"
           # Include optional browser integrations in the release kit.
-          modules: "qtshadertools qtwebengine qtwebchannel qtwebsockets qtpositioning qtlocation"
+          modules: "qtshadertools qtwebengine qtwebchannel qtwebsockets qtpositioning qtlocation qtserialport"
 
       - name: Provision Python for dependency tools and benchmarks
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           architecture: x64
+
+      - name: Prepare and test local vehicle fitting runtime
+        shell: pwsh
+        run: |
+          python -m venv "$HOME/.cache/owzx-vehicle-fit"
+          if ($LASTEXITCODE -ne 0) { throw "Failed to create vehicle environment" }
+          $fitPython = "$HOME/.cache/owzx-vehicle-fit/Scripts/python.exe"
+          & $fitPython -m pip install --only-binary=:all: -r scripts/cad/vehicle_fit/requirements.txt
+          if ($LASTEXITCODE -ne 0) { throw "Failed to prepare vehicle runtime" }
+          & $fitPython -I -B tests/cad/vehicle_fit_checks.py
+          if ($LASTEXITCODE -ne 0) { throw "Vehicle fitting tests failed" }
+          & $fitPython -I -B tests/cad/test_panel_parts.py
+          if ($LASTEXITCODE -ne 0) { throw "Vehicle panel tests failed" }
 
       - name: Test verification scripts before building dependencies
         shell: pwsh
@@ -394,14 +407,12 @@ jobs:
           if (Test-Path $outDir) { Remove-Item $outDir -Recurse -Force }
           New-Item -Path $outDir -ItemType Directory -Force | Out-Null
 
-          # Core binaries: GUI + CLI companion + every runtime DLL produced by
-          # the build (libslic3r/OCCT/FFmpeg/Deps/Qt are all copied beside the
-          # exe by CMake POST_BUILD or by windeployqt below).
+          . ./packaging/windows/release.ps1
+          # Stage native dependencies, including the complete OCCT set.
+          # Deploy Qt only from the active kit below.
           Copy-Item "build/OWzxSlicer.exe" $outDir -Force
           Copy-Item "build/owzx-cli.exe" $outDir -Force
-          Get-ChildItem "build/*.dll" -File | ForEach-Object {
-            Copy-Item $_.FullName $outDir -Force
-          }
+          Copy-WindowsNativeLibraries "build" $outDir
 
           foreach ($qm in @("en", "zh_CN", "ja", "ko", "de", "fr")) {
             Copy-Item "build/$qm.qm" $outDir
@@ -420,6 +431,7 @@ jobs:
           # OCCT set for STEP imports on machines without a developer kit.
           windeployqt --release --qmldir build/OWzx "$outDir/OWzxSlicer.exe" "$outDir/owzx-cli.exe"
           if ($LASTEXITCODE -ne 0) { throw "windeployqt failed ($LASTEXITCODE)" }
+          Assert-WindowsQtRuntime $outDir (Split-Path -Parent (Get-Command windeployqt.exe).Source)
 
       - name: Pre-pack verification (self-contained payload)
         id: package_check

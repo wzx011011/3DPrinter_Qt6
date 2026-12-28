@@ -253,6 +253,7 @@ private slots:
   void bead_instances_carry_layer_top_z();
   void layer_range_table_exact_sub_ranges();
   void layer_range_table_survives_unsorted_layers();
+  void playbackRangeCullsOnlyHiddenInstances();
   void fragment_range_query_covers_every_visible_instance();
   void instance_streams_split_by_kind();
   void marker_instances_match_upstream_option_geometry();
@@ -546,6 +547,42 @@ void PreviewToolpathGeometryTests::layer_range_table_survives_unsorted_layers()
   QCOMPARE(mid[0].instanceCount, 2u);
   QCOMPARE(mid[1].firstInstance, 5u);
   QCOMPARE(mid[1].instanceCount, 1u);
+}
+
+void PreviewToolpathGeometryTests::playbackRangeCullsOnlyHiddenInstances()
+{
+  PreviewRenderPackage pkg;
+  for (int k = 0; k < 256; ++k)
+    pkg.segments.push_back(makeSeg(PreviewKindExtrude, float(k), 0.f, 1.f, float(k + 1),
+                                   0.f, 1.f, .42f, .2f, k / 64, k));
+  pkg.kindCounts[PreviewKindExtrude] = 256;
+  std::atomic_bool cancelled{false};
+  auto upload = buildPreviewUpload(pkg, cancelled);
+  const auto &stream = upload.extrusions;
+  QCOMPARE(stream.count, 256u);
+  QVERIFY(stream.bytes.capacity() < stream.bytes.size() * 1.1);
+  QVERIFY(queryPreviewInstanceDrawRanges(stream.layers, 0, 3, 0).empty());
+  const auto prefix = queryPreviewInstanceDrawRanges(stream.layers, 0, 3, 65);
+  QCOMPARE(prefix.size(), size_t(1));
+  QCOMPARE(prefix.front().firstInstance, 0u);
+  QCOMPARE(prefix.front().instanceCount, 65u);
+  const auto single = queryPreviewInstanceDrawRanges(stream.layers, 1, 2, 65);
+  QCOMPARE(single.size(), size_t(1));
+  QCOMPARE(single.front().firstInstance, 64u);
+  QCOMPARE(single.front().instanceCount, 1u);
+
+  // Synthetic markers, arcs and merged plates need not advance one move per instance.
+  for (int k = 0; k < 256; ++k)
+    pkg.segments[k].move = k < 128 ? k / 3 : (255 - k) * 2;
+  upload = buildPreviewUpload(pkg, cancelled);
+  for (int end = 1; end <= 256; ++end) {
+    const auto ranges = queryPreviewInstanceDrawRanges(stream.layers, 0, 3, end);
+    for (unsigned k = 0; k < 256; ++k)
+      if (pkg.segments[k].move < end)
+        QVERIFY(std::any_of(ranges.begin(), ranges.end(), [k](const auto &r) {
+          return r.firstInstance <= k && k < r.firstInstance + r.instanceCount;
+        }));
+  }
 }
 
 void PreviewToolpathGeometryTests::fragment_range_query_covers_every_visible_instance()
@@ -1738,7 +1775,7 @@ void PreviewToolpathGeometryTests::metalPasses_preserveColorAndDepth()
     MetalPreviewPasses passes;
     PreviewGpuCache::Entry entry;
     entry.extrusions.count = 1'200'000;
-    entry.extrusions.layers = {{0, 0, 62'500}, {1, 62'500, 337'500}, {2, 400'000, 800'000}};
+    entry.extrusions.layers = {{0, 0, 62'500, 0}, {1, 62'500, 337'500, 62'500}, {2, 400'000, 800'000, 400'000}};
     for (int side : {32, 64}) {
       QSize size(side, side);
       std::unique_ptr<QRhiTexture> output(rhi->newTexture(QRhiTexture::RGBA8, size, 1,
@@ -1755,6 +1792,26 @@ void PreviewToolpathGeometryTests::metalPasses_preserveColorAndDepth()
       base->setRenderPassDescriptor(rp.get());
       QVERIFY(base->create());
       QCOMPARE(base->sampleCount(), 4);
+      entry.lines.layers = entry.markers.layers = {{0, 0, 2, 0}};
+      entry.lines.count = entry.markers.count = 2;
+      PreviewViewState view;
+      view.showTravelMoves = view.showWipeMoves = view.showRetractMoves = false;
+      view.showUnretractMoves = view.showSeamMarks = view.showToolChanges = false;
+      const auto prepare = [&](int end) {
+        return passes.prepare(rhi, base.get(), output.get(), depth.get(), &entry, 0, 2, end, &view);
+      };
+      QCOMPARE(prepare(11), static_cast<QRhiRenderTarget *>(base.get()));
+      QCOMPARE(passes.ranges(0).size(), size_t(1));
+      QCOMPARE(passes.ranges(0).front().instanceCount, 11u);
+      QVERIFY(passes.ranges(1).empty() && passes.ranges(2).empty());
+      view.showTravelMoves = view.showSeamMarks = true;
+      QVERIFY(prepare(11));
+      QVERIFY(!passes.ranges(1).empty() && !passes.ranges(2).empty());
+      QVERIFY(prepare(0));
+      QVERIFY(passes.ranges(0).empty() && passes.ranges(1).empty() && passes.ranges(2).empty());
+      entry.lines.layers.clear();
+      entry.markers.layers.clear();
+      entry.lines.count = entry.markers.count = 0;
       QCOMPARE(passes.prepare(rhi, base.get(), output.get(), depth.get(), &entry, 0, 0),
                static_cast<QRhiRenderTarget *>(base.get()));
       auto *target = passes.prepare(rhi, base.get(), output.get(), depth.get(), &entry, 0, 2);
@@ -1857,6 +1914,10 @@ void PreviewToolpathGeometryTests::gpuCache_reusesThreeStreamsAcrossPlateSwitche
   const auto *extrusions = first->extrusions.buffer.get();
   const auto *lines = first->lines.buffer.get();
   const auto *markers = first->markers.buffer.get();
+  for (const auto *buffer : {extrusions, lines, markers}) {
+    QVERIFY(buffer);
+    QCOMPARE(buffer->type(), QRhiBuffer::Immutable);
+  }
   QCOMPARE(initial[0].size(), qsizetype(2 * sizeof(GpuToolpathInstance)));
   QCOMPARE(initial[1].size(), qsizetype(sizeof(GpuPreviewLineInstance)));
   QCOMPARE(initial[2].size(), qsizetype(sizeof(GpuPreviewMarkerInstance)));

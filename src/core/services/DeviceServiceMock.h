@@ -344,46 +344,46 @@ public:
   Q_INVOKABLE bool applyMqttReportPayload(const QString &payload, int deviceIndex = -1) override;
 
   // ── DeviceServiceMock 自有面（QML/Q_PROPERTY/Q_INVOKABLE） ──
-  QString deviceListJson() const;
+  QString deviceListJson() const override;
 
-  int selectedDeviceIndex() const;
-  QString selectedDeviceName() const;
-  QString selectedDeviceModel() const;
-  QString selectedDeviceSerial() const;
-  int selectedDeviceProgress() const;
-  QString selectedDeviceTaskName() const;
+  int selectedDeviceIndex() const override;
+  QString selectedDeviceName() const override;
+  QString selectedDeviceModel() const override;
+  QString selectedDeviceSerial() const override;
+  int selectedDeviceProgress() const override;
+  QString selectedDeviceTaskName() const override;
   static QString buildPrintCommandEnvelope(const QString &command,
                                            const QString &param,
                                            int sequenceId);
   static QString buildPrintCommandTopic(const QString &serial);
   static QString buildPrintRemotePath(const QString &gcodePath);
-  int selectedDeviceSignalStrength() const;
-  bool selectedDeviceChamberLightOn() const;
-  bool selectedDeviceWorkLightOn() const;
-  bool selectedDeviceCameraRecording() const;
-  bool selectedDeviceCameraTimelapse() const;
-  bool selectedDeviceFilesystemSupported() const;
+  int selectedDeviceSignalStrength() const override;
+  bool selectedDeviceChamberLightOn() const override;
+  bool selectedDeviceWorkLightOn() const override;
+  bool selectedDeviceCameraRecording() const override;
+  bool selectedDeviceCameraTimelapse() const override;
+  bool selectedDeviceFilesystemSupported() const override;
 
-  QString searchText() const;
-  void setSearchText(const QString &text);
+  QString searchText() const override;
+  void setSearchText(const QString &text) override;
 
-  int filteredDeviceCount() const;
+  int filteredDeviceCount() const override;
   bool networkOnline() const;
 
   // ── SelectMachineDialog send-job state machine ─────────────────────────
-  int sendJobState() const { return sendJobState_; }
-  int sendJobProgress() const { return sendJobProgress_; }
-  QString sendJobErrorCode() const { return sendJobErrorCode_; }
-  QString sendJobErrorDesc() const { return sendJobErrorDesc_; }
-  QString sendJobErrorExtra() const { return sendJobErrorExtra_; }
+  int sendJobState() const override { return sendJobState_; }
+  int sendJobProgress() const override { return sendJobProgress_; }
+  QString sendJobErrorCode() const override { return sendJobErrorCode_; }
+  QString sendJobErrorDesc() const override { return sendJobErrorDesc_; }
+  QString sendJobErrorExtra() const override { return sendJobErrorExtra_; }
   /// Begin the mock send flow for SelectMachineDialog (prepare -> sending).
   /// The progress ticks asynchronously; on completion the mock device starts
   /// printing the file (startPrint), mirroring the upstream send-then-print
   /// sequence (Plater.cpp:12921-12928 open_machine_select_dialog flow).
-  Q_INVOKABLE void startSendJob(int filteredIndex, const QString &gcodePath);
+  Q_INVOKABLE void startSendJob(int filteredIndex, const QString &gcodePath) override;
   /// Abort an in-flight mock send and return to the prepare page
   /// (upstream on_cancel stops the send worker, SelectMachine.cpp:139).
-  Q_INVOKABLE void cancelSendJob();
+  Q_INVOKABLE void cancelSendJob() override;
 
   // ── SelectMachineDialog advanced print options ─────────────────────────
   // Upstream PrintOption segmented values (SelectMachine.cpp:565-614):
@@ -391,35 +391,35 @@ public:
   // (Auto/On/Off), "pa_value" (On/Off).
   /// Current option values keyed by option key (NOTIFY drives QML bindings).
   Q_PROPERTY(QVariantMap printOptions READ printOptions NOTIFY printOptionsChanged)
-  QVariantMap printOptions() const;
-  Q_INVOKABLE QString printOptionValue(const QString &key) const;
-  Q_INVOKABLE void setPrintOptionValue(const QString &key, const QString &value);
+  QVariantMap printOptions() const override;
+  Q_INVOKABLE QString printOptionValue(const QString &key) const override;
+  Q_INVOKABLE void setPrintOptionValue(const QString &key, const QString &value) override;
   /// Feature visibility per device capability. Upstream creates all five
   /// options but initially hides four of them (SelectMachine.cpp:646-649);
   /// the mock exposes only timelapse until per-device capability lands.
-  Q_INVOKABLE bool printOptionSupported(const QString &key) const;
+  Q_INVOKABLE bool printOptionSupported(const QString &key) const override;
 
   // deviceAt / selectDevice / addManualDevice：声明已收编进 IDeviceDataPlane
   // 覆写组（X1），Q_INVOKABLE 保留在覆写上——此处不再重复声明。
 
   /// Raw filtered index of the selected device (for bridging print state queries)
-  int selectedFilteredIndex() const { return selectedDeviceIndex_; }
+  int selectedFilteredIndex() const override { return selectedDeviceIndex_; }
 
   /// Trigger mock data refresh (simulates polling)
-  Q_INVOKABLE void refresh();
+  Q_INVOKABLE void refresh() override;
 
   /// 模拟设备扫描（对齐上游 SSDP discovery）
-  Q_INVOKABLE void scanDevices();
+  Q_INVOKABLE void scanDevices() override;
 
   /// 连接/断开设备（对齐上游 DeviceManager connect / disconnect）
-  Q_INVOKABLE void connectDevice(int filteredIndex);
-  Q_INVOKABLE void disconnectDevice(int filteredIndex);
+  Q_INVOKABLE void connectDevice(int filteredIndex) override;
+  Q_INVOKABLE void disconnectDevice(int filteredIndex) override;
   // v2.5 DEV-02: MQTT 真实连接（替代 mock 模拟）
   Q_INVOKABLE void connectViaMqtt(const QString &host, int port, const QString &accessCode);
   Q_INVOKABLE void disconnectMqtt();
 
   /// 打印任务控制（对齐上游 Plater print/pause/resume/stop）
-  Q_INVOKABLE void startPrint(int filteredIndex, const QString &gcodePath);
+  Q_INVOKABLE void startPrint(int filteredIndex, const QString &gcodePath) override;
 
   /// v2.8 P2-C: 通过 FTP 上传 .gcode 到打印机，然后发 MQTT print 命令启动打印。
   /// 仅在 MQTT 已连接时启用（需要 IP + access code）。
@@ -429,9 +429,9 @@ public:
   /// sendPrintFailed；X1：demo 假设备条目拒绝作为 FTP/MQTT 目标）。
   /// U11: 中止在途的 send-print FTP 上传（PrintDialog 取消按钮）。
   /// 无在途任务时为安全 no-op；取消结果经 sendPrintCancelled 通知。
-  Q_INVOKABLE void pausePrint(int filteredIndex);
-  Q_INVOKABLE void resumePrint(int filteredIndex);
-  Q_INVOKABLE void stopPrint(int filteredIndex);
+  Q_INVOKABLE void pausePrint(int filteredIndex) override;
+  Q_INVOKABLE void resumePrint(int filteredIndex) override;
+  Q_INVOKABLE void stopPrint(int filteredIndex) override;
 
   /// v2.7 P2-B: 通过 MQTT 发布 Bambu 打印控制命令。
   /// 构造 {"print":{"sequence_id":N,"command":"<cmd>",...}} 信封，
@@ -444,26 +444,26 @@ public:
   QString lastPublishTopic() const { return lastPublishTopic_; }
 
   /// 获取设备打印状态信息（对齐上游 MachineObject 打印状态）
-  Q_INVOKABLE QString devicePrintStage(int filteredIndex) const;
-  Q_INVOKABLE int devicePrintLayer(int filteredIndex) const;
-  Q_INVOKABLE int devicePrintTimeLeft(int filteredIndex) const; // seconds
+  Q_INVOKABLE QString devicePrintStage(int filteredIndex) const override;
+  Q_INVOKABLE int devicePrintLayer(int filteredIndex) const override;
+  Q_INVOKABLE int devicePrintTimeLeft(int filteredIndex) const override; // seconds
 
   /// HMS 健康管理（对齐上游 HMSPanel / DeviceManager hms_list）
-  Q_INVOKABLE int selectedDeviceHmsCount() const;
-  Q_INVOKABLE int selectedDeviceUnreadHmsCount() const;
-  Q_INVOKABLE QVariantMap selectedDeviceHmsAt(int hmsIndex) const;
-  Q_INVOKABLE void markHmsRead(int hmsIndex);
+  Q_INVOKABLE int selectedDeviceHmsCount() const override;
+  Q_INVOKABLE int selectedDeviceUnreadHmsCount() const override;
+  Q_INVOKABLE QVariantMap selectedDeviceHmsAt(int hmsIndex) const override;
+  Q_INVOKABLE void markHmsRead(int hmsIndex) override;
 
   /// 灯光和录制控制（对齐上游 MachineObject lights / camera）
-  Q_INVOKABLE void setChamberLight(bool on);
-  Q_INVOKABLE void setWorkLight(bool on);
-  Q_INVOKABLE void toggleRecording();
-  Q_INVOKABLE void toggleTimelapse();
+  Q_INVOKABLE void setChamberLight(bool on) override;
+  Q_INVOKABLE void setWorkLight(bool on) override;
+  Q_INVOKABLE void toggleRecording() override;
+  Q_INVOKABLE void toggleTimelapse() override;
 
   /// AMS 多耗材管理（对齐上游 AMSScreen / AMSModel）
-  Q_INVOKABLE int selectedDeviceAmsSlotCount() const;
-  Q_INVOKABLE QVariantMap selectedDeviceAmsSlotAt(int slotIndex) const;
-  Q_INVOKABLE void setSelectedDeviceAmsSlot(int slotIndex);
+  Q_INVOKABLE int selectedDeviceAmsSlotCount() const override;
+  Q_INVOKABLE QVariantMap selectedDeviceAmsSlotAt(int slotIndex) const override;
+  Q_INVOKABLE void setSelectedDeviceAmsSlot(int slotIndex) override;
 
 signals:
   // X1: devicesChanged / selectedDeviceChanged / sendPrint* / searchTextChanged

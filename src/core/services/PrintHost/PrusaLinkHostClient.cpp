@@ -67,13 +67,30 @@ QString escapePathByElement(const QString &path)
 
 // The Qt answer to http.auth_digest (:597): Qt computes the RFC2617 digest
 // when the NAM raises authenticationRequired and the credentials ride the
-// handed QAuthenticator. `context` scopes the connection to one session so
-// the shared NAM is not wired permanently.
+// handed QAuthenticator. Scope credentials strictly to the target origin
+// (scheme, host, effective port) so a shared NAM never leaks credentials to
+// unrelated hosts.
 void connectDigestAuth(QNetworkAccessManager *nam, QObject *context,
+                       const QUrl &targetUrl,
                        const QString &user, const QString &password)
 {
+  const QString targetScheme = targetUrl.scheme().toLower();
+  const QString targetHost = targetUrl.host().toLower();
+  const int targetPort = targetUrl.port(targetScheme == QLatin1String("https") ? 443 : 80);
   QObject::connect(nam, &QNetworkAccessManager::authenticationRequired, context,
-                   [user, password](QNetworkReply *, QAuthenticator *authenticator) {
+                   [targetScheme, targetHost, targetPort, user, password](
+                       QNetworkReply *reply, QAuthenticator *authenticator) {
+                     if (!reply)
+                       return;
+                     const QUrl replyUrl = reply->url();
+                     const QString replyScheme = replyUrl.scheme().toLower();
+                     const int replyPort =
+                         replyUrl.port(replyScheme == QLatin1String("https") ? 443 : 80);
+                     if (replyScheme != targetScheme
+                         || replyUrl.host().compare(targetHost, Qt::CaseInsensitive) != 0
+                         || replyPort != targetPort) {
+                       return;
+                     }
                      authenticator->setUser(user);
                      authenticator->setPassword(password);
                    });
@@ -135,23 +152,28 @@ void PrusaLinkHostClient::testWithMethodCheck(
     QNetworkAccessManager *nam, PrintHostUploadHandle *handle,
     const std::function<void(bool ok, const QString &message, bool usePut)> &onDone) const
 {
+  const QUrl url = QUrl(makeHostUrl(m_config.url, QStringLiteral("api/version")));
   // The digest wiring (:597) needs the NAM's authenticationRequired
-  // signal; scope it to the upload handle, or to a nam-owned one-off
-  // context for the plain test (which has no handle).
+  // signal; scope it to the target origin and tie lifetime to the upload
+  // handle (or to this probe request when handle == nullptr).
+  QPointer<QObject> testAuthContext;
   if (!m_config.user.isEmpty()) {
-    auto *authContext = new QObject();
-    authContext->setParent(nam); // dies with the manager at the latest
-    connectDigestAuth(nam, authContext, m_config.user, m_config.password);
+    auto *authContext = new QObject(nam);
+    connectDigestAuth(nam, authContext, url, m_config.user, m_config.password);
     if (handle) {
       // The upload session ends when the handle dies: retire early.
       QObject::connect(handle, &QObject::destroyed, authContext,
                        [authContext] { authContext->deleteLater(); });
+    } else {
+      testAuthContext = authContext;
     }
   }
-  const QUrl url = QUrl(makeHostUrl(m_config.url, QStringLiteral("api/version")));
   requestGet(nam, url,
-             [this, onDone](bool ok, unsigned /*status*/, const QByteArray &body,
-                            const QString &error) {
+             [this, onDone, testAuthContext](bool ok, unsigned /*status*/,
+                                             const QByteArray &body,
+                                             const QString &error) {
+               if (testAuthContext)
+                 testAuthContext->deleteLater();
                if (!ok) {
                  // (:810-814) format_error through the failed message.
                  if (onDone)

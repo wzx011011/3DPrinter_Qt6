@@ -780,7 +780,7 @@ void BackendContext::initHintDatabase()
   }
 
   m_currentHintIndex = -1;
-  qInfo("[Backend] Loaded %d hints from hints.json", m_hints.size());
+  qInfo("[Backend] Loaded %lld hints from hints.json", qlonglong(m_hints.size()));
 }
 
 void BackendContext::initFallbackHintDatabase()

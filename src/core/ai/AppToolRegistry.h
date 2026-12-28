@@ -201,7 +201,7 @@ class AppToolRegistry final : public QObject {
 
   /// Parametric CAD backend wired by the composition root (null in headless
   /// tests); AiViewModel resolves it to subscribe to staging events.
-  CadParametricService *cadService() const { return cad_; }
+  CadParametricService *cadService() const { return cad_.data(); }
 
   /// Config backend wired by the composition root (null only in exotic
   /// headless constructions); AiViewModel resolves it for the slice-doctor

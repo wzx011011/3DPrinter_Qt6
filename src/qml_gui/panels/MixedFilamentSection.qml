@@ -114,7 +114,7 @@ ColumnLayout {
                 }
                 RowLayout {
                     anchors.fill: parent
-                    anchors.leftMargin: 5
+                    anchors.leftMargin: Theme.insetSM
                     anchors.rightMargin: 2
                     spacing: 4
 
@@ -128,7 +128,7 @@ ColumnLayout {
                         border.width: 1
                         border.color: Theme.presetBorder
                         color: mixedRow.modelData.gradientStops.length > 0
-                               ? "#00000000"
+                               ? "transparent"
                                : mixedRow.predicted
 
                         Column {

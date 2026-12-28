@@ -38,6 +38,9 @@ CxDialog {
     Component.onCompleted: {
         liteModeEnabled = Backend.gcodePreviewLiteMode
     }
+    onAboutToShow: {
+        liteModeEnabled = Backend.gcodePreviewLiteMode
+    }
 
     contentItem: ScrollView {
         id: liteScroll
@@ -53,8 +56,8 @@ CxDialog {
             Layout.fillWidth: true
             spacing: Theme.spacingLG
             Rectangle {
-                width: 40
-                height: 40
+                Layout.preferredWidth: 40
+                Layout.preferredHeight: 40
                 radius: Theme.radiusLG
                 color: Qt.alpha(Theme.accent, 0.12)
 
@@ -131,12 +134,13 @@ CxDialog {
                     ]
 
                     RowLayout {
+                        id: detailRow
                         required property var modelData
                         Layout.fillWidth: true
                         spacing: Theme.spacingMD
-                        Text { Layout.preferredWidth: 100; text: modelData.feature; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeXS }
-                        Text { Layout.preferredWidth: 80; text: modelData.full; color: Theme.textPrimary; font.pixelSize: Theme.fontSizeXS }
-                        Text { Layout.fillWidth: true; text: modelData.lite; color: modelData.lite === "✓" ? Theme.accent : Theme.statusError; font.pixelSize: Theme.fontSizeXS }
+                        Text { Layout.preferredWidth: 100; text: detailRow.modelData.feature; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeXS }
+                        Text { Layout.preferredWidth: 80; text: detailRow.modelData.full; color: Theme.textPrimary; font.pixelSize: Theme.fontSizeXS }
+                        Text { Layout.fillWidth: true; text: detailRow.modelData.lite; color: detailRow.modelData.lite === "✓" ? Theme.accent : Theme.statusError; font.pixelSize: Theme.fontSizeXS }
                     }
                 }
             }
@@ -194,7 +198,7 @@ CxDialog {
                 // previous accept() dropped the choice on the floor. Cancel
                 // rejects without writing.
                 onClicked: {
-                    Backend.setGcodePreviewLiteMode(root.liteModeEnabled)
+                    Backend.gcodePreviewLiteMode = root.liteModeEnabled
                     root.accept()
                 }
             }

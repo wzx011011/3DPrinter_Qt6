@@ -59,6 +59,8 @@ quint64 BackendContext::presetsFingerprintOf() const
 #include "core/viewmodels/MultiMachineViewModel.h"
 #include "core/viewmodels/AmsMaterialsViewModel.h"
 #include "core/viewmodels/AiViewModel.h"
+#include "core/viewmodels/LocalAiViewModel.h"
+#include "core/viewmodels/MultiViewViewModel.h"
 // ThemeTokens and ThemeState live in src/core/theme so core and QML layers
 // share a single palette definition without depending on renderer headers.
 #include "core/theme/ThemeTokens.h"
@@ -69,6 +71,7 @@ quint64 BackendContext::presetsFingerprintOf() const
 #include "core/services/CadParametricService.h"
 #include "core/services/ExportDestination.h"
 
+#include <atomic>
 #include <QByteArray>
 #include <QGuiApplication>
 #include <QFont>
@@ -1007,24 +1010,50 @@ BackendContext::BackendContext(QObject *parent)
   // (upstream check_new_version_sf, GUI_App.cpp:1145-1152). Implemented in
   // BackendContextUpdate.cpp.
   initUpdateChecks();
+
+  // Orderly shutdown on app quit: main_qml.cpp intentionally leaks the QML
+  // engine, so child processes and background jobs must be stopped here.
+  if (QCoreApplication *app = QCoreApplication::instance()) {
+    connect(app, &QCoreApplication::aboutToQuit, this, &BackendContext::shutdownForQuit);
+  }
+}
+
+void BackendContext::shutdownForQuit()
+{
+  if (shutDown_)
+    return;
+  shutDown_ = true;
+  if (aiMcp_)
+    aiMcp_->stop();
+  if (aiRuntime_)
+    aiRuntime_->stop();
+  delete aiRegistry_;
+  aiRegistry_ = nullptr;
+  delete localAi_;
+  localAi_ = nullptr;
+  if (cadParametricService_)
+    cadParametricService_->cancelAsyncUpdate();
+  if (multiView_)
+    multiView_->cancelFit();
+  if (projectService_) {
+    projectService_->cancelLoad();
+    projectService_->cancelCalibrationLoad();
+    projectService_->cancelEmbossVolume();
+    projectService_->cancelGcode3mfExport();
+    projectService_->cancelProject3mfExport();
+  }
+  if (overrideCursorActive_) {
+    QGuiApplication::restoreOverrideCursor();
+    overrideCursorActive_ = false;
+  }
+  // Delete SliceService (joining its worker) while ProjectService is still alive.
+  delete sliceService_;
+  sliceService_ = nullptr;
 }
 
 BackendContext::~BackendContext()
 {
-  // Revoke pending tool calls before their service dependencies are torn down.
-  aiMcp_->stop();
-  aiRuntime_->stop();
-  delete aiRegistry_;
-  aiRegistry_ = nullptr;
-  if (overrideCursorActive_)
-    QGuiApplication::restoreOverrideCursor();
-  // Review P1-2: Qt deletes children in creation order, so ProjectService
-  // (created first) would die before SliceService (created second) -- but
-  // ~SliceService joins the slice worker, and that worker dereferences
-  // projectService_. Delete the slice service (and its in-flight worker join)
-  // while the project service is still alive.
-  delete sliceService_;
-  sliceService_ = nullptr;
+  shutdownForQuit();
 }
 
 bool BackendContext::openExternalGcode(const QString &filePath)
@@ -1134,10 +1163,23 @@ QObject *BackendContext::sliceService() const { return sliceService_; }
 QObject *BackendContext::aiViewModel() const { return aiViewModel_; }
 QObject *BackendContext::cadParametricService() const { return cadParametricService_; }
 
+namespace
+{
+// Default true so tests constructing BackendContext without main_qml.cpp keep
+// existing behavior; main_qml.cpp writes the actual dynamic init result.
+std::atomic<bool> g_webEngineInitialized{true};
+}
+
+void BackendContext::setWebEngineInitialized(bool initialized)
+{
+  g_webEngineInitialized.store(initialized, std::memory_order_release);
+}
+
 bool BackendContext::webEngineEnabled() const
 {
 #if defined(OWZX_WEBENGINE_ENABLED) && OWZX_WEBENGINE_ENABLED
-  return !qEnvironmentVariableIsSet("OWZX_DISABLE_WEBENGINE");
+  return g_webEngineInitialized.load(std::memory_order_acquire)
+         && !qEnvironmentVariableIsSet("OWZX_DISABLE_WEBENGINE");
 #else
   return false;
 #endif

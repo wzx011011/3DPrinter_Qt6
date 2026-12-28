@@ -160,7 +160,10 @@ bool BackendContext::exportDiagnosticLogs(const QString &destZipPath)
     for (const QFileInfo &entry : entries)
     {
       const QString archiveName = QStringLiteral("crash_logs/") + entry.fileName();
-      ok = addZipFileEntry(zip, archiveName, entry.filePath(), /*sanitize=*/true) && ok;
+      // Preserve binary Windows minidumps verbatim; UTF-8 text sanitization
+      // corrupts non-UTF-8 bytes with U+FFFD replacement sequences.
+      const bool sanitize = entry.suffix().compare(QStringLiteral("dmp"), Qt::CaseInsensitive) != 0;
+      ok = addZipFileEntry(zip, archiveName, entry.filePath(), sanitize) && ok;
     }
   }
   // system summary (generated from known-safe fields; no secrets by

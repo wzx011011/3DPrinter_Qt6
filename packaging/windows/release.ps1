@@ -22,6 +22,33 @@ function Get-WindowsPackageVersion([string]$Header, [string]$Requested) {
   return $version
 }
 
+# The build tree may contain Qt libraries left by an older kit. Only the
+# selected kit's windeployqt may populate the initially empty Qt runtime.
+function Copy-WindowsNativeLibraries([string]$BuildDir, [string]$Payload) {
+  Get-ChildItem -LiteralPath $BuildDir -File -Filter '*.dll' -ErrorAction Stop |
+    Where-Object { $_.Name -notlike 'Qt6*.dll' } |
+    Copy-Item -Destination $Payload -Force -ErrorAction Stop
+}
+
+function Assert-WindowsQtRuntime([string]$Payload, [string]$QtBin) {
+  $core = Get-Item -LiteralPath (Join-Path $QtBin 'Qt6Core.dll') -ErrorAction Stop
+  $expected = $core.VersionInfo.FileVersion
+  if (!$expected) { throw 'Cannot identify Qt kit version' }
+  foreach ($name in 'Qt6Core.dll', 'Qt6Quick.dll', 'Qt6Qml.dll') {
+    if (!(Test-Path -LiteralPath (Join-Path $Payload $name) -PathType Leaf)) { throw "Missing $name" }
+  }
+  if ((Test-Path -LiteralPath (Join-Path $Payload 'position/qtposition_nmea.dll')) -and
+      !(Test-Path -LiteralPath (Join-Path $Payload 'Qt6SerialPort.dll') -PathType Leaf)) {
+    throw 'qtposition_nmea requires the Qt Serial Port module'
+  }
+  foreach ($dll in (Get-ChildItem -LiteralPath $Payload -File -Filter 'Qt6*.dll' -ErrorAction Stop)) {
+    if ($dll.VersionInfo.FileVersion -ne $expected -or
+        !(Test-Path -LiteralPath (Join-Path $QtBin $dll.Name) -PathType Leaf)) {
+      throw "Unexpected Qt runtime $($dll.Name) ($($dll.VersionInfo.FileVersion)), expected kit $expected"
+    }
+  }
+}
+
 function Assert-WindowsInstallerVersion($Info, [string]$Expected) {
   # Inno Setup's loader stores ProductVersion in a fixed-width, space-padded
   # resource. Only trailing ASCII spaces are padding. Preserve the full suffix.

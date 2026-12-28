@@ -1028,6 +1028,45 @@ CadBuildResult runSandboxProcess(const QString &engineRaw,
   res.errorLine = payload.value(QStringLiteral("errorLine")).toInt(0);
   res.stepPath = payload.value(QStringLiteral("stepPath")).toString();
   res.stlPath = payload.value(QStringLiteral("stlPath")).toString();
+
+  // Enforce strict output-directory containment on every path returned by the
+  // sandboxed child process. Reject missing files, symlinks, and any canonical
+  // path escaping outDir so the unsandboxed parent cannot be tricked into
+  // reading or copying host files.
+  const QString canonOutDir = canonicalOrClean(outDir);
+  const QString canonPrefix = canonOutDir.endsWith(QLatin1Char('/'))
+      ? canonOutDir
+      : canonOutDir + QLatin1Char('/');
+  auto isContainedOutputPath = [&](const QString &path) -> bool {
+    if (path.isEmpty())
+      return true;
+    const QFileInfo info(path);
+    if (!info.exists() || !info.isFile() || info.isSymLink())
+      return false;
+    const QString canonPath = info.canonicalFilePath();
+    if (canonPath.isEmpty())
+      return false;
+#ifdef Q_OS_WIN
+    return canonPath.startsWith(canonPrefix, Qt::CaseInsensitive);
+#else
+    return canonPath.startsWith(canonPrefix);
+#endif
+  };
+  auto rejectContainmentViolation = [&](const QString &field, const QString &badPath) -> CadBuildResult {
+    res.ok = false;
+    res.errorType = QStringLiteral("security_violation");
+    res.error = QStringLiteral("CAD sandbox returned %1 outside output directory").arg(field);
+    res.securityViolations.append(QStringLiteral("%1=%2").arg(field, badPath));
+    res.stepPath.clear();
+    res.stlPath.clear();
+    res.buildSteps.clear();
+    res.colorParts.clear();
+    return res;
+  };
+  if (!isContainedOutputPath(res.stepPath))
+    return rejectContainmentViolation(QStringLiteral("stepPath"), res.stepPath);
+  if (!isContainedOutputPath(res.stlPath))
+    return rejectContainmentViolation(QStringLiteral("stlPath"), res.stlPath);
   res.build123dVersion = payload.value(QStringLiteral("build123dVersion")).toString();
   res.engineVersion = payload.value(QStringLiteral("engineVersion")).toString();
   res.params = payload.value(QStringLiteral("params")).toObject().toVariantMap();
@@ -1054,8 +1093,11 @@ CadBuildResult runSandboxProcess(const QString &engineRaw,
     step.triangleCount = so.value(QStringLiteral("triangleCount")).toInt(0);
     step.volumeCm3 = so.value(QStringLiteral("volumeCm3")).toDouble(0.0);
     step.elapsedMs = so.value(QStringLiteral("elapsedMs")).toInt(0);
-    if (!step.stlPath.isEmpty())
+    if (!step.stlPath.isEmpty()) {
+      if (!isContainedOutputPath(step.stlPath))
+        return rejectContainmentViolation(QStringLiteral("buildSteps.stlPath"), step.stlPath);
       res.buildSteps.append(step);
+    }
   }
 
   auto normalizeHexColor = [](const QString &raw) -> QString {
@@ -1104,8 +1146,11 @@ CadBuildResult runSandboxProcess(const QString &engineRaw,
     part.stlPath = co.value(QStringLiteral("stlPath")).toString();
     part.triangleCount = co.value(QStringLiteral("triangleCount")).toInt(0);
     part.volumeCm3 = co.value(QStringLiteral("volumeCm3")).toDouble(0.0);
-    if (!part.stlPath.isEmpty() && QFileInfo::exists(part.stlPath))
+    if (!part.stlPath.isEmpty()) {
+      if (!isContainedOutputPath(part.stlPath))
+        return rejectContainmentViolation(QStringLiteral("colorParts.stlPath"), part.stlPath);
       res.colorParts.append(std::move(part));
+    }
   }
 
   if (payload.contains(QStringLiteral("geometry"))) {

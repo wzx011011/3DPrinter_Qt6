@@ -114,7 +114,9 @@ std::unique_ptr<Slic3r::DynamicPrintConfig> defaultConfigForKey(const std::strin
 int upstreamPrintSequenceForUiIndex(int uiIndex);
 int uiPrintSequenceIndexForUpstream(int upstreamValue);
 void syncPlatePrintSequenceConfig(Slic3r::DynamicPrintConfig &config, int uiIndex);
-void syncPlateOtherLayersSeqConfig(OWzx::PartPlate *p);
+void writePlateLayerSequences(Slic3r::DynamicPrintConfig &config, const OWzx::PartPlate &plate);
+void restorePlateLayerSequences(OWzx::PartPlate &plate, const QList<int> &first,
+                                const QList<int> &other, int count);
 const ScopedConfig *scopedConfigForRead(const Slic3r::Model *model, int objectIndex, int volumeIndex);
 ScopedConfig *scopedConfigForWrite(Slic3r::Model *model, int objectIndex, int volumeIndex);
 QString resolvedBedTempKey(const ScopedConfig *config);

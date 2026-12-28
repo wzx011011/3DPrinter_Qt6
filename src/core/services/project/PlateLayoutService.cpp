@@ -640,7 +640,6 @@ bool ProjectService::clonePlate(int sourceIndex)
   dst->setPrintable(src->isPrintable());
   dst->setBedType(src->bedType());
   dst->setPrintSequence(src->printSequence());
-  dst->setSpiralMode(src->spiralMode());
   dst->setFirstLayerSeqChoice(src->firstLayerSeqChoice());
   dst->setFirstLayerSeqOrder(src->firstLayerSeqOrder());
   dst->setOtherLayersSeqChoice(src->otherLayersSeqChoice());

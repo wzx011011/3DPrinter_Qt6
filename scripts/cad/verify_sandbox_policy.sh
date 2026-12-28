@@ -46,9 +46,9 @@ for tool in node python3 otool; do
   fi
 done
 
-SCRATCH="$(mktemp -d /tmp/owzx_sbx_verify.XXXXXX)"
+SCRATCH="$(mktemp -d /tmp/owzx_sbx_verify.XXXXXX)" || exit 1
 trap 'rm -rf "$SCRATCH"' EXIT
-mkdir -p "$SCRATCH/out" "$SCRATCH/outpy" "$SCRATCH/home" "$SCRATCH/tmp"
+mkdir -p "$SCRATCH/out" "$SCRATCH/outpy" "$SCRATCH/home" "$SCRATCH/tmp" || exit 1
 
 # ── Extract the shipped templates from the C++ source ────────────────────────
 cat > "$SCRATCH/extract_tmpl.py" <<'PYEOF'
@@ -225,17 +225,19 @@ EOF
     [[ "$got" == "DENIED" ]] && log_pass "threejs: network connect denied (EPERM)" \
       || log_fail "threejs: network NOT denied (got: $got)"
 
+    # The probe targets the parent of the sandbox output, inside our private
+    # temporary directory. Never check or delete a file in the home directory.
     got="$(sbexec "$SCRATCH/out/tj.sb" "$NODE_EXE" "$SCRATCH/out" --input-type=module -e \
       'const fs=await import("node:fs");try{fs.writeFileSync(process.cwd()+"/../OWZX-ESCAPE-TEST.txt","x");console.log("NOT-DENIED")}catch(e){console.log(e.code==="EPERM"?"DENIED":"OTHER:"+e.code)}' \
       2>/dev/null | tail -1)"
-    if [[ "$got" == "DENIED" && ! -e "$HOME/OWZX-ESCAPE-TEST.txt" ]]; then
+    if [[ "$got" == "DENIED" && ! -e "$SCRATCH/OWZX-ESCAPE-TEST.txt" ]]; then
       log_pass "threejs: write outside scratch denied (EPERM)"
     else
-      log_fail "threejs: write-outside got: $got"; rm -f "$HOME/OWZX-ESCAPE-TEST.txt"
+      log_fail "threejs: write-outside got: $got"
     fi
 
     got="$(sbexec "$SCRATCH/out/tj.sb" "$NODE_EXE" "$SCRATCH/out" --input-type=module -e \
-      "const fs=await import(\"node:fs\");try{fs.readFileSync('$RUNNER_CPP');console.log(\"NOT-DENIED\")}catch(e){console.log(e.code===\"EPERM\"?\"DENIED\":\"OTHER:\"+e.code)}" \
+      'const fs=await import("node:fs");try{fs.readFileSync(process.argv[1]);console.log("NOT-DENIED")}catch(e){console.log(e.code==="EPERM"?"DENIED":"OTHER:"+e.code)}' "$RUNNER_CPP" \
       2>/dev/null | tail -1)"
     [[ "$got" == "DENIED" ]] && log_pass "threejs: read outside whitelist denied (EPERM)" \
       || log_fail "threejs: sensitive read got: $got"
@@ -256,12 +258,13 @@ EOF
     fi
 
     # ── Kill/reap semantics: sandbox-exec execs the target in place ─────────
-    PREV_CWD="$PWD"; cd "$SCRATCH/out"
-    env -i PATH=/usr/bin:/bin HOME="$SCRATCH/home" \
+    (
+      cd "$SCRATCH/out" || exit 1
+      exec env -i PATH=/usr/bin:/bin HOME="$SCRATCH/home" \
       "$SANDBOX_EXEC" -f "$SCRATCH/out/tj.sb" /bin/sh "$SCRATCH/out/wrap.sh" "$NODE_EXE" \
-      -e 'setInterval(()=>{},1000)' >/dev/null 2>&1 &
+      -e 'setInterval(()=>{},1000)'
+    ) >/dev/null 2>&1 &
     BG_PID=$!
-    cd "$PREV_CWD"
     sleep 1
     ps -o comm= -p "$BG_PID" 2>/dev/null | grep -q node && EXEC_SEMANTICS=yes || EXEC_SEMANTICS=no
     kill -9 "$BG_PID" 2>/dev/null
@@ -332,10 +335,10 @@ try:
     print("NOT-DENIED")
 except PermissionError:
     print("DENIED")' 2>/dev/null | tail -1)"
-    if [[ "$got" == "DENIED" && ! -e "$HOME/OWZX-ESCAPE-PY.txt" ]]; then
+    if [[ "$got" == "DENIED" && ! -e "$SCRATCH/OWZX-ESCAPE-PY.txt" ]]; then
       log_pass "build123d: write outside scratch denied (PermissionError)"
     else
-      log_fail "build123d: write-outside got: $got"; rm -f "$HOME/OWZX-ESCAPE-PY.txt"
+      log_fail "build123d: write-outside got: $got"
     fi
   fi
 else

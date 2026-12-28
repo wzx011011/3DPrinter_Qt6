@@ -1,6 +1,5 @@
 import QtQuick
 pragma ComponentBehavior: Bound
-import QtQuick.Controls
 import QtQuick.Layouts
 import OWzx
 
@@ -420,8 +419,8 @@ Item {
                         spacing: 8
                         Layout.alignment: Qt.AlignHCenter
                         Rectangle {
-                            width: 8; height: 8; radius: 4
-                            color: "#00B4D8"
+                            Layout.preferredWidth: 8; Layout.preferredHeight: 8; radius: 4
+                            color: Theme.cutUpper
                             Layout.alignment: Qt.AlignVCenter
                         }
                         Text { text: qsTr("上半部分"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS; Layout.preferredWidth: 52 }
@@ -442,8 +441,8 @@ Item {
                         spacing: 8
                         Layout.alignment: Qt.AlignHCenter
                         Rectangle {
-                            width: 8; height: 8; radius: 4
-                            color: "#C724B4"
+                            Layout.preferredWidth: 8; Layout.preferredHeight: 8; radius: 4
+                            color: Theme.cutLower
                             Layout.alignment: Qt.AlignVCenter
                         }
                         Text { text: qsTr("下半部分"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS; Layout.preferredWidth: 52 }

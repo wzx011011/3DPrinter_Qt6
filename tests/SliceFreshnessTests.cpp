@@ -14,6 +14,11 @@
 
 #include <QtTest>
 
+#ifdef Q_OS_WIN
+#include <QScopeGuard>
+#include <qt_windows.h>
+#endif
+
 namespace {
 
 QByteArray bytes(const QString &path)
@@ -392,8 +397,10 @@ private slots:
     request(b, false, false);
     request(bad, true, false);
 
-    // Approve the real tool, then replace its input while completion is
-    // queued. Even a fast worker cannot commit before the event loop turns.
+    // Approve the real tool, then replace its input inside the completion
+    // notification, after the reader has closed and before commit checks.
+    const auto content = bytes(b);
+    QVERIFY(!content.isEmpty());
     replies.clear();
     pending.clear();
     tools.executeAsync(open, {{"path", b}}, [&](auto result) { replies.append(result); });
@@ -402,10 +409,28 @@ private slots:
     QVERIFY(replies.isEmpty());
     QVERIFY(backend.guiBusy());
     QCOMPARE(slice->plateResultId(0), a);
-    const auto content = bytes(b);
-    QVERIFY(QFile::remove(b));
-    QVERIFY(write(b, content + "; replaced\n"));
+    bool enteredCompletion = false;
+    bool acceptedReentry = false;
+    bool removed = false;
+    bool rewritten = false;
+    QString removeError;
+    QObject completionObserver;
+    connect(&backend, &BackendContext::stateChanged, &completionObserver, [&] {
+      if (backend.guiBusy() || enteredCompletion)
+        return;
+      enteredCompletion = true;
+      acceptedReentry = backend.openExternalGcode(bad);
+      QFile input(b);
+      removed = input.remove();
+      if (!removed)
+        removeError = input.errorString();
+      rewritten = removed && write(b, content + "; replaced\n");
+    });
     QTRY_COMPARE_WITH_TIMEOUT(replies.size(), 1, 30000);
+    QVERIFY(enteredCompletion);
+    QVERIFY(!acceptedReentry);
+    QVERIFY2(removed, qPrintable(removeError));
+    QVERIFY(rewritten);
     QVERIFY(!replies.first().ok);
     QVERIFY(!backend.guiBusy());
     QCOMPARE(slice->plateResultId(0), a);
@@ -422,6 +447,18 @@ private slots:
     QCOMPARE(project->plateNames().at(0), QStringLiteral("during-preview"));
     QVERIFY(!preview->externalGcodeReadOnly());
     QVERIFY(project->modelCount() > 0);
+
+#ifdef Q_OS_WIN
+    // Holding delete access makes a reader that omits FILE_SHARE_DELETE
+    // fail deterministically, even for a file too small to race the read.
+    const QString native = QDir::toNativeSeparators(b);
+    const HANDLE replaceHandle = CreateFileW(
+        reinterpret_cast<LPCWSTR>(native.utf16()), DELETE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    QVERIFY(replaceHandle != INVALID_HANDLE_VALUE);
+    const auto closeReplaceHandle = qScopeGuard([replaceHandle] { CloseHandle(replaceHandle); });
+#endif
     request(b, true, true);
     QVERIFY(preview->externalGcodeReadOnly());
     QCOMPARE(preview->layerCount(), 4);

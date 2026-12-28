@@ -1454,6 +1454,14 @@
             <source>温度塔</source>
             <translation>温度タワー</translation>
         </message>
+        <message>
+            <source>GLB (*.glb)</source>
+            <translation>GLB (*.glb)</translation>
+        </message>
+        <message>
+            <source>多视角重建</source>
+            <translation>多視点再構成</translation>
+        </message>
     </context>
     <context>
         <name>BackendContext</name>
@@ -4579,6 +4587,10 @@ Enable their prerequisites under Printer settings -&gt; Motion ability.</source>
         <source>第 %1 轮</source>
         <translation>第 %1 ラウンド</translation>
     </message>
+        <message>
+            <source>多视角重建</source>
+            <translation>多視点再構成</translation>
+        </message>
 </context>
     <context>
         <name>CloneDialog</name>
@@ -14903,6 +14915,14 @@ This permanently removes the plugin folder.</source>
             <source>模型 (*.stl *.3mf *.obj *.amf *.step *.stp)</source>
             <translation>モデル (*.stl *.3mf *.obj *.amf *.step *.stp)</translation>
         </message>
+        <message>
+            <source>3D model files (*.3mf *.stl *.obj *.glb *.step *.stp *.amf *.drc)</source>
+            <translation>モデル (*.3mf *.stl *.obj *.glb *.step *.stp *.amf *.drc)</translation>
+        </message>
+        <message>
+            <source>模型 (*.stl *.3mf *.obj *.glb *.amf *.step *.stp)</source>
+            <translation>モデル (*.stl *.3mf *.obj *.glb *.amf *.step *.stp)</translation>
+        </message>
     </context>
     <context>
         <name>PrepareMeasureAndMeshPanels</name>
@@ -19482,6 +19502,10 @@ Note that saving します overwrite  現在 preset.</translation>
         <message>
             <source>请先导入模型后再导出</source>
             <translation>エクスポートする前にモデルをインポートしてください</translation>
+        </message>
+        <message>
+            <source>模型 (*.stl *.3mf *.obj *.glb *.amf *.step *.stp)</source>
+            <translation>モデル (*.stl *.3mf *.obj *.glb *.amf *.step *.stp)</translation>
         </message>
     </context>
     <context>
@@ -25396,6 +25420,10 @@ Please note that saving will overwrite the current preset.</source>
             <translation>上書きすると元のファイルを復元できません。
 %1</translation>
         </message>
+        <message>
+            <source>GLB (*.glb)</source>
+            <translation>GLB (*.glb)</translation>
+        </message>
     </context>
     <context>
         <name>ConfigOption</name>
@@ -30074,6 +30102,262 @@ EmberSliceはプリンターの能力を超えないよう、移動加速度を�
         <message>
             <source>下载的文件为空</source>
             <translation>ダウンロードしたファイルが空です。</translation>
+        </message>
+    </context>
+    <context>
+        <name>MultiViewDialog</name>
+        <message>
+            <source>使用等距环拍的透明 PNG，水平视场角 20°。保持相同取景，每次旋转 90°。</source>
+            <translation>水平画角 20°、一定の距離で撮影した透過 PNG を使用します。構図を保ち、90° ずつ回転してください。</translation>
+        </message>
+        <message>
+            <source>前</source>
+            <translation>正面</translation>
+        </message>
+        <message>
+            <source>右</source>
+            <translation>右</translation>
+        </message>
+        <message>
+            <source>后</source>
+            <translation>背面</translation>
+        </message>
+        <message>
+            <source>处理中…</source>
+            <translation>処理中…</translation>
+        </message>
+        <message>
+            <source>多视角重建</source>
+            <translation>多視点再構成</translation>
+        </message>
+        <message>
+            <source>导出任务包</source>
+            <translation>タスクを書き出す</translation>
+        </message>
+        <message>
+            <source>左</source>
+            <translation>左</translation>
+        </message>
+        <message>
+            <source>放入当前盘</source>
+            <translation>現在のプレートに配置</translation>
+        </message>
+        <message>
+            <source>请在外部运行推理。已有结果包可直接选择目录，校验后将定标 STL 放入当前盘。</source>
+            <translation>推論は外部で実行します。結果フォルダーを選び、検証後に調整済み STL を現在のプレートに配置します。</translation>
+        </message>
+        <message>
+            <source>读取结果包</source>
+            <translation>結果を読み込む</translation>
+        </message>
+        <message>
+            <source>选择任务导出位置</source>
+            <translation>書き出し先を選択</translation>
+        </message>
+        <message>
+            <source>选择结果包目录</source>
+            <translation>結果フォルダーを選択</translation>
+        </message>
+        <message>
+            <source>重置</source>
+            <translation>リセット</translation>
+        </message>
+        <message>
+            <source>初版</source>
+            <translation>初期モデル</translation>
+        </message>
+        <message>
+            <source>取消</source>
+            <translation>キャンセル</translation>
+        </message>
+        <message>
+            <source>打开结果目录</source>
+            <translation>結果フォルダーを開く</translation>
+        </message>
+        <message>
+            <source>最终版</source>
+            <translation>最終モデル</translation>
+        </message>
+        <message>
+            <source>本地车模</source>
+            <translation>ローカル車両モデル</translation>
+        </message>
+        <message>
+            <source>极氪 001 Plus · 120 mm。按前、左、后、右选择等比例透明正视图，自动对比并调整模板。</source>
+            <translation>Zeekr 001 Plus · 120 mm。同縮尺で背景が透明な正面・左・背面・右の画像を選ぶと、テンプレートを自動で比較・調整します。</translation>
+        </message>
+        <message>
+            <source>自动建模</source>
+            <translation>自動モデリング</translation>
+        </message>
+        <message>
+            <source>青线为模型轮廓，底图为输入视图。</source>
+            <translation>入力画像の上にモデルの輪郭を水色で表示します。</translation>
+        </message>
+        <message>
+            <source>前侧</source>
+            <translation>斜め前</translation>
+        </message>
+        <message>
+            <source>正侧</source>
+            <translation>側面</translation>
+        </message>
+        <message>
+            <source>后侧</source>
+            <translation>斜め後ろ</translation>
+        </message>
+        <message>
+            <source>彩色 GLB 预览。上盘使用单体 STL。</source>
+            <translation>カラー GLB のプレビュー。プレートには一体型 STL を配置します。</translation>
+        </message>
+        <message>
+            <source>四图起模</source>
+            <translation>4面図から作成</translation>
+        </message>
+        <message>
+            <source>极氪 001 模板</source>
+            <translation>Zeekr 001 テンプレート</translation>
+        </message>
+        <message>
+            <source>按前、左、后、右选择等比例透明车图，保留完整车轮。根据轮廓和轮位生成 120 mm 车模，自动对比调整。</source>
+            <translation>同じ縮尺で車輪全体が写った背景が透明な画像を前・左・後・右の順に選びます。輪郭と車輪の位置から 120 mm のモデルを作成して自動調整します。</translation>
+        </message>
+        <message>
+            <source>仅本次通过 Codex CLI 向 GPT-6.3 Astra Max 发送四向对照图、两张模型预览及测量值，使用账号额度。曲面和零件在本地重建。</source>
+            <translation>今回のみ、Codex CLI 経由で四方向の比較画像、モデルのプレビュー 2 枚と計測値を GPT-6.3 Astra Max に送信し、アカウントの利用枠を消費します。曲面と部品はローカルで再構築します。</translation>
+        </message>
+        <message>
+            <source>Max 视觉精修…</source>
+            <translation>Max で形状を調整…</translation>
+        </message>
+        <message>
+            <source>发送并精修</source>
+            <translation>送信して調整</translation>
+        </message>
+        <message>
+            <source>本地版</source>
+            <translation>ローカル版</translation>
+        </message>
+        <message>
+            <source>Max 精修版</source>
+            <translation>Max 調整版</translation>
+        </message>
+    </context>
+    <context>
+        <name>OWzx::MultiView</name>
+        <message>
+            <source>无法导出，请选择可写目录并检查是否已有同名任务。</source>
+            <translation>書き出せません。書き込み可能なフォルダーを選び、同名のタスクがないか確認してください。</translation>
+        </message>
+        <message>
+            <source>结果包不完整或校验失败，请检查输入、原始 GLB 和封闭 STL。</source>
+            <translation>結果が不完全か無効です。入力、元の GLB、閉じた STL を確認してください。</translation>
+        </message>
+        <message>
+            <source>请提供四张不同的视图。</source>
+            <translation>異なる 4 方向の画像を指定してください。</translation>
+        </message>
+        <message>
+            <source>请选择 1024 × 1024 的透明 RGBA PNG，主体与背景均须可辨。</source>
+            <translation>被写体が見え、背景が透明な 1024 × 1024 の RGBA PNG を選択してください。</translation>
+        </message>
+    </context>
+    <context>
+        <name>OWzx::MultiViewViewModel</name>
+        <message>
+            <source>任务已导出到 %1</source>
+            <translation>タスクを %1 に書き出しました</translation>
+        </message>
+        <message>
+            <source>已校验 120 mm 打印件，原始 GLB 保存在 %1</source>
+            <translation>120 mm の印刷用モデルを検証しました。元の GLB の保存先は %1 です。</translation>
+        </message>
+        <message>
+            <source>当前无法导入，请等待其他操作完成。</source>
+            <translation>他の操作が完了するまでインポートできません。</translation>
+        </message>
+        <message>
+            <source>请为每个方向选择不同的图片。</source>
+            <translation>方向ごとに異なる画像を選択してください。</translation>
+        </message>
+        <message>
+            <source>保留初版</source>
+            <translation>初期モデルを維持</translation>
+        </message>
+        <message>
+            <source>四视图轮廓 IoU  %1% → %2%</source>
+            <translation>4 方向の輪郭 IoU  %1% → %2%</translation>
+        </message>
+        <message>
+            <source>选用第 %1 轮，共 %2 轮</source>
+            <translation>全 %2 回のうち %1 回目を採用</translation>
+        </message>
+        <message>
+            <source>Max 调整 %1 项 · 轮廓 IoU 本地 %2% / 精修 %3%</source>
+            <translation>Max で %1 項目を調整 · 輪郭 IoU ローカル %2% / 調整後 %3%</translation>
+        </message>
+        <message>
+            <source>请在偏好设置中启用 AI 助手并选择 Codex CLI 和 gpt-6.3-astra。</source>
+            <translation>環境設定で AI アシスタントを有効にし、Codex CLI と gpt-6.3-astra を選択してください。</translation>
+        </message>
+    </context>
+    <context>
+        <name>OWzx::VehicleFit</name>
+        <message>
+            <source>建模超时，已停止。</source>
+            <translation>時間切れのためモデリングを停止しました。</translation>
+        </message>
+        <message>
+            <source>未找到可用的车模环境，请按安装说明配置 owzx-vehicle-fit。</source>
+            <translation>車両モデリング環境がありません。手順に従って owzx-vehicle-fit を設定してください。</translation>
+        </message>
+        <message>
+            <source>正在复核网格和尺寸…</source>
+            <translation>メッシュと寸法を確認中…</translation>
+        </message>
+        <message>
+            <source>方案 %1 · 重建并核对局部轮廓</source>
+            <translation>候補 %1 · 部品の輪郭を再構築して確認中</translation>
+        </message>
+        <message>
+            <source>正在构建参数化车身…</source>
+            <translation>パラメトリック車体を作成中…</translation>
+        </message>
+        <message>
+            <source>正在测量初始轮廓…</source>
+            <translation>初期輪郭を測定中…</translation>
+        </message>
+        <message>
+            <source>第 %1 轮 · 调整并对比四向轮廓</source>
+            <translation>%1 回目 · 4 方向の輪郭を調整して比較中</translation>
+        </message>
+        <message>
+            <source>视图不符合车模要求。请检查方向、透明背景、完整车轮和取景比例。</source>
+            <translation>方向、透明な背景、車輪全体の写り、縮尺を確認してください。</translation>
+        </message>
+        <message>
+            <source>车模生成或校验失败，请检查建模环境和可用空间。</source>
+            <translation>車両モデルの生成または検証に失敗しました。実行環境と空き容量を確認してください。</translation>
+        </message>
+        <message>
+            <source>未找到通过校验的调整，已保留本地版。</source>
+            <translation>検証に合格した調整がないため、ローカル版を保持しました。</translation>
+        </message>
+        <message>
+            <source>GPT-6.3 Astra Max 正在对比参考图和车模…</source>
+            <translation>GPT-6.3 Astra Max が参照画像と車両モデルを比較中…</translation>
+        </message>
+        <message>
+            <source>Max 复核超时，已保留本地版。</source>
+            <translation>Max の確認がタイムアウトしたため、ローカル版を保持しました。</translation>
+        </message>
+        <message>
+            <source>Max 未返回结果，请检查 Codex 登录、网络和额度。</source>
+            <translation>Max から結果が返りませんでした。Codex のログイン、接続、利用枠を確認してください。</translation>
+        </message>
+        <message>
+            <source>模型或精修参数校验失败，已保留本地版。</source>
+            <translation>モデルまたは調整値の検証に失敗したため、ローカル版を保持しました。</translation>
         </message>
     </context>
 </TS>

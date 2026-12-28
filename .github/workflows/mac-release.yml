@@ -69,6 +69,17 @@ jobs:
           echo "QT_BIN=$(brew --prefix qt@6)/bin" >> "$GITHUB_ENV"
           echo "CMAKE_PREFIX_PATH=$(brew --prefix qt@6)" >> "$GITHUB_ENV"
 
+      - name: Set up Python for vehicle fitting tests
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Prepare local vehicle fitting runtime
+        shell: bash
+        run: |
+          python -m venv "$HOME/.cache/owzx-vehicle-fit"
+          "$HOME/.cache/owzx-vehicle-fit/bin/python" -m pip install --only-binary=:all: -r scripts/cad/vehicle_fit/requirements.txt
+
       - name: Configure (CMake)
         shell: bash
         run: |

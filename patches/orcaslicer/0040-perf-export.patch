@@ -1,0 +1,230 @@
+diff --git a/src/libslic3r/GCode/GCodeProcessor.cpp b/src/libslic3r/GCode/GCodeProcessor.cpp
+--- a/src/libslic3r/GCode/GCodeProcessor.cpp
++++ b/src/libslic3r/GCode/GCodeProcessor.cpp
+@@ -70,6 +70,7 @@
+ #include <type_traits>
+ #include <unordered_map>
+ #include <unordered_set>
++#include <utility>
+ 
+ #if __has_include(<charconv>)
+     #include <charconv>
+@@ -891,17 +892,28 @@
+     {
+         if (m_buffer.empty())
+             return;
+-        fwrite(m_buffer.data(), 1, m_buffer.size(), m_out.f);
+-        if (ferror(m_out.f)) {
+-            m_out.close();
+-            boost::nowide::remove(m_out_path.c_str());
+-            throw Slic3r::RuntimeError(m_error_message);
+-        }
++        if (std::fwrite(m_buffer.data(), 1, m_buffer.size(), m_out.f) != m_buffer.size() || std::ferror(m_out.f))
++            throw_write_error();
+         m_file_pos += m_buffer.size();
+         m_buffer.clear();
+     }
+ 
++    void finish()
++    {
++        flush();
++        // fclose also flushes the CRT buffer, where a trailing write can still fail.
++        if (std::fclose(std::exchange(m_out.f, nullptr)) != 0)
++            throw_write_error();
++    }
++
+ private:
++    [[noreturn]] void throw_write_error()
++    {
++        m_out.close();
++        boost::nowide::remove(m_out_path.c_str());
++        throw Slic3r::RuntimeError(m_error_message);
++    }
++
+     FilePtr&             m_out;
+     const std::string&   m_out_path;
+     std::vector<size_t>& m_lines_ends;
+@@ -1185,8 +1197,8 @@
+         }
+     }
+ 
+-    // flush the current content of the cache and the writer to file
+-    void flush()
++    // Write the remaining cached lines and close the output file.
++    void finish()
+     {
+         while (!m_lines.empty()) {
+             m_writer.append(m_lines.front().line);
+@@ -1196,7 +1208,7 @@
+ #ifndef NDEBUG
+         m_statistics.remove_all_lines();
+ #endif // NDEBUG
+-        m_writer.flush();
++        m_writer.finish();
+     }
+ 
+     void synchronize_moves(GCodeProcessorResult& result) const
+@@ -1873,7 +1885,8 @@
+     };
+ 
+     {
+-        const bool fast_bysize_g1 = !m_result.backtrace_enabled && !m_enable_pre_heating && !m_has_inline_placeholder;
++        const bool fast_bysize_g1 = !m_result.backtrace_enabled;
++        const bool check_move_line = m_enable_pre_heating || m_has_inline_placeholder;
+         // Read the input stream in 1 MiB blocks, extract lines and process them.
+         std::vector<char> buffer(1024 * 1024, 0);
+         // Line buffer.
+@@ -1891,10 +1904,15 @@
+                 const size_t avail    = size_t(it_bufend - it);
+                 const char  *p_nl     = avail ? static_cast<const char *>(std::memchr(p_cur, '\n', avail)) : nullptr;
+ 
+-                // Ultra-fast zero-copy path for standard "G1 ..." / "G0 ..." lines (~99% of file).
++                // Ordinary moves carry no usage-block markers. With usage tracking or inline
++                // placeholders enabled, keep CR-delimited input and lines with '@' on the
++                // general path, which splits logical lines and performs substitutions.
+                 if (fast_bysize_g1 && gcode_line.empty() && p_nl != nullptr &&
+                     size_t(p_nl - p_cur) >= 3 && p_cur[0] == 'G' &&
+-                    (p_cur[1] == '1' || p_cur[1] == '0') && p_cur[2] == ' ') {
++                    (p_cur[1] == '1' || p_cur[1] == '0') && p_cur[2] == ' ' &&
++                    (!check_move_line ||
++                     (std::memchr(p_cur + 3, '\r', size_t(p_nl - (p_cur + 3))) == nullptr &&
++                      (!m_has_inline_placeholder || std::memchr(p_cur + 3, '@', size_t(p_nl - (p_cur + 3))) == nullptr)))) {
+                     const size_t line_len = size_t(p_nl - p_cur) + 1;
+                     it += ptrdiff_t(line_len);
+                     ++line_id;
+@@ -2028,9 +2046,7 @@
+         }
+     }
+ 
+-    export_line.flush();
+-
+-    out.close();
++    export_line.finish();
+     in.close();
+ 
+     const std::string result_filename = m_result.filename;
+@@ -2077,13 +2093,12 @@
+ // handle_offsets_of_second_process). It runs only when m_enable_pre_heating — the byte-frozen fleet
+ // (X1/P1/A1/H2S) never sets the flag, so it never enters this pass. The PreCoolingInjector (below)
+ // fills the map; when the injector produces no lines (no idle windows / no usage blocks) the map is
+-// empty and the pass is a byte-for-byte identity rewrite of the finished file.
++// empty and no file rewrite is needed.
+ void GCodeProcessor::run_second_pass_injection()
+ {
+     // The ordered map of M632/M400/M104/M633 lines to splice into the finished g-code, keyed on the
+     // final output line id. Populated by the PreCoolingInjector below. If the injector produces
+-    // nothing (no idle windows / no usage blocks), the map stays empty and the rewrite below is a
+-    // byte-for-byte identity pass.
++    // nothing (no idle windows / no usage blocks), the map stays empty.
+     TimeProcessor::InsertedLinesMap inserted_operation_lines;
+ 
+     // The enable_pre_heating orchestration block. Build the injector from the reconciled first-pass
+@@ -2102,7 +2117,7 @@
+         }
+         // Reach the concrete layer-aware grouping (get_nozzle_from_id / is_support_dynamic_nozzle_map
+         // are not on the base interface). Orca: nil-guard it — on a slicing path that never populated
+-        // the grouping, skip injection → empty map → identity rewrite. The shared_ptr local keeps the
++        // the grouping, skip injection. The shared_ptr local keeps the
+         // object alive for the injector's const ref.
+         auto layered_ngr = std::dynamic_pointer_cast<MultiNozzleUtils::LayeredNozzleGroupResult>(m_result.nozzle_group_result);
+         if (layered_ngr) {
+@@ -2165,6 +2180,10 @@
+         }
+     }
+ 
++    // The first pass already recorded the offset of every LF in the finished file.
++    if (inserted_operation_lines.empty())
++        return;
++
+     FilePtr in{ boost::nowide::fopen(m_result.filename.c_str(), "rb") };
+     if (in.f == nullptr)
+         throw Slic3r::RuntimeError(_u8L("G-code processor pre-heat injection pass failed.\nCannot open file for reading.\n"));
+@@ -2174,15 +2193,11 @@
+     if (out.f == nullptr)
+         throw Slic3r::RuntimeError(_u8L("G-code processor pre-heat injection pass failed.\nCannot open file for writing.\n"));
+ 
+-    // The rewrite may shift byte positions (once the injector inserts lines), so rebuild lines_ends from scratch.
+-    // With an empty map the scanned '\n' offsets reproduce the current lines_ends exactly.
++    // Inserted lines may shift byte positions, so rebuild lines_ends from scratch.
+     m_result.lines_ends.clear();
+     GCodeFileWriter writer(out, out_path, m_result.lines_ends, "GCode processor pre-heat injection pass failed.\nIs the disk full?\n");
+ 
+-    // Orca: read/split lines with EOL-preserving semantics (keep the original \r and \n bytes, and
+-    // synthesize no trailing newline). This is required for the empty-map identity: normalizing every
+-    // line ending to "\n" would not be byte-identical if the finished file used \r\n or lacked a
+-    // final newline.
++    // Preserve original line endings, including CRLF and a missing final newline.
+     std::string gcode_line;
+     unsigned int line_id = 0;
+     auto op_it = inserted_operation_lines.begin();
+@@ -2232,12 +2247,10 @@
+         if (eof)
+             break;
+     }
+-    writer.flush();
+-
+-    out.close();
++    writer.finish();
+     in.close();
+ 
+-    // Re-shift the moves by the inserted-line counts (no-op with an empty map).
++    // Re-shift the moves by the inserted-line counts.
+     handle_offsets_of_second_process(inserted_operation_lines);
+ 
+     if (rename_file(out_path, m_result.filename))
+@@ -4287,10 +4300,7 @@
+ 
+     if (post_process){
+         run_post_process();
+-        // Additive pre-heat/pre-cool injection second pass. Gated on m_enable_pre_heating so the
+-        // byte-frozen fleet (X1/P1/A1/H2S) never enters it. When the injector produces no lines the
+-        // InsertedLinesMap is empty, so this is a byte-for-byte identity rewrite; it exercises the
+-        // merge/offset machinery on the multi-nozzle fleet (H2D/X2D/H2D-Pro/H2C).
++        // The pre-heat/pre-cool injector rewrites the file only when it adds lines.
+         if (m_enable_pre_heating)
+             run_second_pass_injection();
+     }
+@@ -7868,23 +7878,19 @@
+         (type == EMoveType::Travel) ? get_travel_acceleration(normal_mode) :
+         ((type == EMoveType::Retract || type == EMoveType::Unretract) ? get_retract_acceleration(normal_mode) :
+                                                                     get_acceleration(normal_mode));
+-    const float junction_deviation = get_option_value(m_time_processor.machine_limits.machine_max_junction_deviation, normal_mode_id);
+-    const bool use_jd_jerk = (m_flavor == gcfMarlinFirmware && junction_deviation > 0.0f);
++    const bool use_jd_jerk = m_flavor == gcfMarlinFirmware &&
++        get_option_value(m_time_processor.machine_limits.machine_max_junction_deviation, normal_mode_id) > 0.0f;
+     const auto axis_jerk_for_preview = [this, use_jd_jerk, move_acceleration, normal_mode](Axis axis) {
+         return use_jd_jerk ? get_axis_max_jerk_with_jd(normal_mode, axis, move_acceleration) : get_axis_max_jerk(normal_mode, axis);
+     };
+-    const float jerk_x = axis_jerk_for_preview(X);
+-    const float jerk_y = axis_jerk_for_preview(Y);
+-    const float jerk_z = axis_jerk_for_preview(Z);
+-    const float jerk_e = axis_jerk_for_preview(E);
+     const float move_jerk =
+-        (has_e && !has_x && !has_y && !has_z) ? jerk_e :
+-        (has_z && !has_x && !has_y) ? jerk_z :
+-        (has_x && has_y) ? std::min(jerk_x, jerk_y) :
+-        has_x ? jerk_x :
+-        has_y ? jerk_y :
+-        has_z ? jerk_z :
+-                std::min(jerk_x, jerk_y);
++        (has_e && !has_x && !has_y && !has_z) ? axis_jerk_for_preview(E) :
++        (has_z && !has_x && !has_y) ? axis_jerk_for_preview(Z) :
++        (has_x && has_y) ? std::min(axis_jerk_for_preview(X), axis_jerk_for_preview(Y)) :
++        has_x ? axis_jerk_for_preview(X) :
++        has_y ? axis_jerk_for_preview(Y) :
++        has_z ? axis_jerk_for_preview(Z) :
++                std::min(axis_jerk_for_preview(X), axis_jerk_for_preview(Y));
+     m_last_line_id = (type == EMoveType::Color_change || type == EMoveType::Pause_Print || type == EMoveType::Custom_GCode) ?
+         m_line_id + 1 :
+         ((type == EMoveType::Seam) ? m_last_line_id : m_line_id);
+@@ -8290,8 +8296,8 @@
+ float GCodeProcessor::get_axis_max_jerk(PrintEstimatedStatistics::ETimeMode mode, Axis axis) const
+ {
+     const size_t id = static_cast<size_t>(mode);
+-    const float jd = get_option_value(m_time_processor.machine_limits.machine_max_junction_deviation, id);
+-    if (m_flavor == gcfMarlinFirmware && jd > 0.0f) {
++    if (m_flavor == gcfMarlinFirmware &&
++        get_option_value(m_time_processor.machine_limits.machine_max_junction_deviation, id) > 0.0f) {
+         return get_axis_max_jerk_with_jd(mode, axis);
+     }
+ 

@@ -1,6 +1,7 @@
 import QtQuick
 pragma ComponentBehavior: Bound
 import QtQuick.Controls
+import QtQuick.Controls.impl as ControlsImpl
 import QtQuick.Layouts
 import OWzx
 
@@ -16,6 +17,7 @@ import OWzx
 Item {
     id: root
     required property var calibrationVm
+    readonly property url calibrationIcon: "qrc:/qml/assets/icons/settings.svg"
     // Q11-⑥: machine-scoped preset source (ConfigViewModel exposes the
     // PresetService compatibility-filtered lists for the active printer).
     readonly property var configVm: (typeof Backend !== "undefined" && Backend)
@@ -32,15 +34,14 @@ Item {
     function reloadCalibItems() {
         var arr = []
         var n = calibrationVm.calibItemCount()
-        for (var i = 0; i < n; ++i) {
-            var category = calibrationVm.calibItemCategory(i)
+        for (let i = 0; i < n; ++i) {
+            let category = calibrationVm.calibItemCategory(i)
             if (activeFilter !== "all" && category !== activeFilter)
                 continue
             arr.push({
                          sourceIndex: i,
                          category: category,
                          id: calibrationVm.calibItemId(i),
-                         icon: calibrationVm.calibItemIcon(i),
                          name: calibrationVm.calibItemName(i),
                          desc: calibrationVm.calibItemDesc(i),
                          status: calibrationVm.calibItemStatus(i),
@@ -105,7 +106,7 @@ Item {
     function reloadSteps() {
         var arr = []
         var n = calibrationVm.stepCount()
-        for (var i = 0; i < n; ++i)
+        for (let i = 0; i < n; ++i)
             arr.push({
                          title: calibrationVm.stepTitle(i),
                          desc: calibrationVm.stepDesc(i),
@@ -130,10 +131,10 @@ Item {
     Connections {
         target: root.calibrationVm
         function onCatalogChanged() { root.reloadCalibItems() }
-        function onSelectionChanged() { reloadSteps() }
-        function onStatusChanged() { reloadCalibItems(); reloadSteps() }
-        function onStepChanged() { reloadSteps() }
-        function onCalibrationParamsChanged() { reloadSteps() }
+        function onSelectionChanged() { root.reloadSteps() }
+        function onStatusChanged() { root.reloadCalibItems(); root.reloadSteps() }
+        function onStepChanged() { root.reloadSteps() }
+        function onCalibrationParamsChanged() { root.reloadSteps() }
     }
 
     CalibrationDialog {
@@ -280,11 +281,12 @@ Item {
                         id: historyBtnRow
                         anchors.centerIn: parent
                         spacing: 6
-                        Text {
-                            text: "\u231B" // Clock/history icon
-                            color: Theme.textSecondary
-                            font.pixelSize: Theme.fontSizeMD
+                        ControlsImpl.IconImage {
                             anchors.verticalCenter: parent.verticalCenter
+                            width: Theme.fontSizeXL
+                            height: width
+                            source: "qrc:/qml/assets/icons/print-time.svg"
+                            color: Theme.textSecondary
                         }
                         Text {
                             text: qsTr("历史记录")
@@ -324,6 +326,7 @@ Item {
                                 { label: qsTr("Hardware Calibration"), cat: "hardware" }
                             ]
                             Rectangle {
+                                id: categoryRow
                                 required property var modelData
                                 height: 26
                                 width: catLbl.implicitWidth + 20
@@ -335,13 +338,13 @@ Item {
                                 Text {
                                     id: catLbl
                                     anchors.centerIn: parent
-                                    text: modelData.label
-                                    color: root.activeFilter === modelData.cat ? Theme.textOnAccent : Theme.textTertiary
+                                    text: categoryRow.modelData.label
+                                    color: root.activeFilter === categoryRow.modelData.cat ? Theme.textOnAccent : Theme.textTertiary
                                     font.pixelSize: Theme.fontSizeSM
                                 }
 
                                 TapHandler {
-                                    onTapped: root.activeFilter = modelData.cat
+                                    onTapped: root.activeFilter = categoryRow.modelData.cat
                                 }
                             }
                         }
@@ -434,7 +437,7 @@ Item {
                                     border.width: 1
 
                                     // Status indicator dot
-                                    property string statusColor: {
+                                    property color statusColor: {
                                         if (modelData.status === 1) return Theme.statusInfo    // InProgress
                                         if (modelData.status === 2) return Theme.statusSuccess  // Completed
                                         if (modelData.status === 3) return Theme.statusError    // Failed
@@ -470,12 +473,13 @@ Item {
                                         anchors.leftMargin: Theme.spacingLG
                                         spacing: Theme.spacingMD
 
-                                        Text {
-                                            id: calibIconGlyph
-                                            text: modelData.icon || "\u2699"
-                                            font.pixelSize: Theme.fontSizeXXL
-                                            color: modelData.startable ? Theme.textSecondary : Theme.textDisabled
+                                        ControlsImpl.IconImage {
+                                            id: calibIcon
                                             anchors.verticalCenter: parent.verticalCenter
+                                            width: Theme.fontSizeMD
+                                            height: width
+                                            source: root.calibrationIcon
+                                            color: calibRow.modelData.startable ? Theme.textSecondary : Theme.textDisabled
                                         }
 
                                         Column {
@@ -487,27 +491,27 @@ Item {
                                             // of clipping at a hardcoded 190px.
                                             readonly property real textMaxWidth:
                                                 calibRow.width - Theme.spacingLG
-                                                - Theme.spacingMD - calibIconGlyph.width
+                                                - Theme.spacingMD - calibIcon.width
                                                 - Theme.spacingMD - Theme.spacingMD
                                             Text {
                                                 width: calibTextCol.textMaxWidth
                                                 wrapMode: Text.Wrap
-                                                text: modelData.name
-                                                color: modelData.startable ? Theme.textPrimary : Theme.textDisabled
+                                                text: calibRow.modelData.name
+                                                color: calibRow.modelData.startable ? Theme.textPrimary : Theme.textDisabled
                                                 font.pixelSize: Theme.fontSizeMD
                                             }
                                             Text {
-                                                text: modelData.desc || ""
+                                                text: calibRow.modelData.desc || ""
                                                 color: Theme.textSecondary
                                                 font.pixelSize: Theme.fontSizeXS
                                                 width: calibTextCol.textMaxWidth
                                                 wrapMode: Text.Wrap
                                             }
                                             Text {
-                                                text: modelData.unavailableReason || ""
+                                                text: calibRow.modelData.unavailableReason || ""
                                                 color: Theme.statusWarning
                                                 font.pixelSize: Theme.fontSizeXS
-                                                visible: !modelData.startable && modelData.unavailableReason !== ""
+                                                visible: !calibRow.modelData.startable && calibRow.modelData.unavailableReason !== ""
                                                 width: calibTextCol.textMaxWidth
                                                 wrapMode: Text.Wrap
                                             }
@@ -517,7 +521,7 @@ Item {
                                     HoverHandler { id: itemHov }
                                     TapHandler {
                                         onTapped: {
-                                            root.calibrationVm.selectItem(modelData.sourceIndex)
+                                            root.calibrationVm.selectItem(calibRow.modelData.sourceIndex)
                                             root.reloadSteps()
                                         }
                                     }
@@ -544,12 +548,23 @@ Item {
                 // Empty state
                 // Phase 172 (P2): shared empty-state component (also
                 // localizes the former hardcoded English copy).
-                CxEmptyState {
+                Column {
                     anchors.centerIn: parent
                     visible: root.calibrationVm.selectedIndex < 0
-                    glyph: "\u2699"
-                    title: qsTr("从左侧选择一个校准类型")
                     width: 300
+                    spacing: Theme.spacingMD
+
+                    ControlsImpl.IconImage {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: Theme.fontSizeDisplayXL
+                        height: width
+                        source: root.calibrationIcon
+                        color: Theme.textDisabled
+                    }
+                    CxEmptyState {
+                        width: parent.width
+                        title: qsTr("从左侧选择一个校准类型")
+                    }
                 }
 
                 // Selected calibration detail
@@ -792,7 +807,7 @@ Item {
                                                 objectName: "calibration_primaryValue"
                                                 id: kSpinBox
                                                 readonly property real editedK: root.paResult && contentItem
-                                                    ? root.resultNumber(contentItem.text, locale) : NaN
+                                                    ? root.resultNumber(kSpinBox.editText, locale) : NaN
                                                 readonly property bool validK: isFinite(editedK)
                                                     && editedK >= from / factor && editedK <= to / factor
                                                 readonly property bool matchesCurrentK: validK
@@ -828,7 +843,7 @@ Item {
 
                                             // Fine adjustment buttons
                                             Rectangle {
-                                                width: 24; height: 24
+                                                Layout.preferredWidth: 24; Layout.preferredHeight: 24
                                                 radius: Theme.radiusSM
                                                 color: kFineDec.hovered ? Theme.bgHover : Theme.bgPanel
                                                 border.color: Theme.borderSubtle
@@ -850,7 +865,7 @@ Item {
                                                 TapHandler { onTapped: root.adjustPrimaryValue(-0.001) }
                                             }
                                             Rectangle {
-                                                width: 24; height: 24
+                                                Layout.preferredWidth: 24; Layout.preferredHeight: 24
                                                 radius: Theme.radiusSM
                                                 objectName: "calibration_increment"
                                                 color: kFineInc.hovered ? Theme.bgHover : Theme.bgPanel
@@ -904,7 +919,7 @@ Item {
 
                                             // Fine adjustment buttons
                                             Rectangle {
-                                                width: 24; height: 24
+                                                Layout.preferredWidth: 24; Layout.preferredHeight: 24
                                                 radius: Theme.radiusSM
                                                 color: nFineDec.hovered ? Theme.bgHover : Theme.bgPanel
                                                 border.color: Theme.borderSubtle
@@ -923,7 +938,7 @@ Item {
                                                 TapHandler { onTapped: root.adjustNozzleDiameter(-0.01) }
                                             }
                                             Rectangle {
-                                                width: 24; height: 24
+                                                Layout.preferredWidth: 24; Layout.preferredHeight: 24
                                                 radius: Theme.radiusSM
                                                 color: nFineInc.hovered ? Theme.bgHover : Theme.bgPanel
                                                 border.color: Theme.borderSubtle
@@ -1248,7 +1263,7 @@ Item {
                                             // with the truncation fix below.)
                                             Rectangle {
                                                 Layout.fillWidth: true
-                                                height: 30
+                                                Layout.preferredHeight: 30
                                                 radius: Theme.radiusMD
                                                 color: Theme.bgPanel
                                                 border.width: 1
@@ -1293,6 +1308,7 @@ Item {
                                                        ? root.configVm.compatibleFilamentPresetNames
                                                        : []
                                                 delegate: Rectangle {
+                                                    id: stepRow
                                                     required property string modelData
                                                     required property int index
                                                     width: filLabel.implicitWidth + 16
@@ -1307,8 +1323,8 @@ Item {
                                                     Text {
                                                         id: filLabel
                                                         anchors.centerIn: parent
-                                                        text: modelData
-                                                        color: root.calibrationVm.selectedFilamentPreset === modelData
+                                                        text: stepRow.modelData
+                                                        color: root.calibrationVm.selectedFilamentPreset === stepRow.modelData
                                                                ? Theme.textOnAccent : Theme.textSecondary
                                                         font.pixelSize: Theme.fontSizeXS
                                                         elide: Text.ElideRight
@@ -1316,7 +1332,7 @@ Item {
 
                                                     HoverHandler { id: filHov }
                                                     TapHandler {
-                                                        onTapped: root.calibrationVm.selectedFilamentPreset = modelData
+                                                        onTapped: root.calibrationVm.selectedFilamentPreset = stepRow.modelData
                                                     }
                                                 }
                                                 // Empty scope: keep an honest empty state
