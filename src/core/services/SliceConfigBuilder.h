@@ -13,7 +13,10 @@
 
 #include <libslic3r/PrintConfig.hpp>
 
-namespace Slic3r { class Model; }
+namespace Slic3r {
+class Model;
+class Print;
+}
 
 namespace OWzx
 {
@@ -86,6 +89,14 @@ public:
   // and check authored tool assignments before Print::apply normalizes them.
   static void preparePlateMixes(Slic3r::DynamicPrintConfig &config,
                                 const SliceConfigInputs &inputs, const Slic3r::Model &model);
+
+  // If the resolved print's prime tower footprint (actual estimated width,
+  // depth, rib/cone first-layer outline, rotation and brim) extends outside
+  // the shared printable area or enters a bed exclusion area, shifts
+  // wipe_tower_x/y for print.get_plate_index() to the nearest valid position.
+  // Leaves already-valid positions untouched; returns true if config changed.
+  static bool fitWipeTowerToPrintableArea(Slic3r::DynamicPrintConfig &config,
+                                          const Slic3r::Print &print);
 };
 
 } // namespace OWzx

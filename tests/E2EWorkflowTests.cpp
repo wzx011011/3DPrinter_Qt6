@@ -360,6 +360,7 @@ private slots:
   void mixedSublayerProcessGuards();
   void mixedSublayerManualChanges_data();
   void mixedSublayerManualChanges();
+  void primeTowerAutoFitOnCompactBed();
   // Per-volume translate/rotate/scale through the real EditorViewModel
   // setters plus structural volume delete/add: every step restores the
   // exact per-volume state under undo and redo.
@@ -7757,6 +7758,116 @@ void E2EWorkflowTests::mixedSublayerManualChanges()
     const auto again = crossVolumeRunSlice(slice);
     QVERIFY2(again.ok, qPrintable(again.failReason));
     QCOMPARE(macroWarnings(), 1);
+  }
+}
+
+void E2EWorkflowTests::primeTowerAutoFitOnCompactBed()
+{
+  // 1. Exact reproduction of Creality K1C (220x220 bed) multi-color slice with
+  // default wipe_tower_x=15 / wipe_tower_y=220, prime_tower_width=60, and
+  // prime_tower_brim_width=3: previously SliceConfigBuilder clamped y to 158
+  // (ignoring the 3 mm brim) so Print::validate failed at 158+60+3 = 221 > 220.
+  {
+    ProjectService project;
+    project.setBedSize(220, 220);
+    SliceService slice(&project);
+    QVERIFY(loadMixedCube(project));
+    MixedSliceSetup setup;
+    setup.process["printable_area"] = QVariantList{"0x0", "220x0", "220x220", "0x220"};
+    setup.process["enable_prime_tower"] = true;
+    setup.process["prime_tower_width"] = 60.0;
+    setup.process["prime_tower_brim_width"] = 3.0;
+    setup.process.remove("wipe_tower_x");
+    setup.process.remove("wipe_tower_y");
+    setup.apply(slice);
+    const auto run = crossVolumeRunSlice(slice);
+    QVERIFY2(run.ok, qPrintable(run.failReason));
+    QFile f(run.outputPath);
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    const QByteArray gcode = f.readAll();
+    QVERIFY2(gcode.contains(";TYPE:Prime tower"), "expected prime tower toolpaths in G-code");
+  }
+
+  // 2. Auto brim (-1) + Cone wall + 90-degree rotation on 220x220 bed.
+  {
+    ProjectService project;
+    project.setBedSize(220, 220);
+    SliceService slice(&project);
+    QVERIFY(loadMixedCube(project));
+    MixedSliceSetup setup;
+    setup.process["printable_area"] = QVariantList{"0x0", "220x0", "220x220", "0x220"};
+    setup.process["enable_prime_tower"] = true;
+    setup.process["wipe_tower_type"] = QStringLiteral("type2");
+    setup.process["wipe_tower_wall_type"] = QStringLiteral("cone");
+    setup.process["wipe_tower_cone_angle"] = 30.0;
+    setup.process["prime_tower_width"] = 50.0;
+    setup.process["prime_tower_brim_width"] = -1.0;
+    setup.process["wipe_tower_rotation_angle"] = 90.0;
+    setup.process.remove("wipe_tower_x");
+    setup.process.remove("wipe_tower_y");
+    setup.apply(slice);
+    const auto run = crossVolumeRunSlice(slice);
+    QVERIFY2(run.ok, qPrintable(run.failReason));
+  }
+
+  // 3. Valid explicit user position stays untouched by config clamping.
+  {
+    OWzx::SliceConfigInputs inputs;
+    inputs.mergedPresetConfig.insert(QStringLiteral("printable_area"),
+                                     QVariantList{"0x0", "220x0", "220x220", "0x220"});
+    inputs.mergedPresetConfig.insert(QStringLiteral("enable_prime_tower"), true);
+    inputs.mergedPresetConfig.insert(QStringLiteral("prime_tower_width"), 60.0);
+    inputs.mergedPresetConfig.insert(QStringLiteral("prime_tower_brim_width"), 3.0);
+    inputs.mergedPresetConfig.insert(QStringLiteral("wipe_tower_x"), QVariantList{25.0});
+    inputs.mergedPresetConfig.insert(QStringLiteral("wipe_tower_y"), QVariantList{25.0});
+    const auto cfg = OWzx::SliceConfigBuilder::buildSlicePrintConfig(inputs);
+    const auto *tx = cfg.option<Slic3r::ConfigOptionFloats>("wipe_tower_x");
+    const auto *ty = cfg.option<Slic3r::ConfigOptionFloats>("wipe_tower_y");
+    QVERIFY(tx && ty && !tx->values.empty() && !ty->values.empty());
+    QCOMPARE(tx->values.front(), 25.0);
+    QCOMPARE(ty->values.front(), 25.0);
+  }
+
+  // 4. Rib wall with default out-of-bed anchor has enough headroom for actual
+  // _make_wipe_tower() depth even when prime_tower_width is large.
+  {
+    ProjectService project;
+    project.setBedSize(220, 220);
+    SliceService slice(&project);
+    QVERIFY(loadMixedCube(project));
+    MixedSliceSetup setup;
+    setup.process["printable_area"] = QVariantList{"0x0", "220x0", "220x220", "0x220"};
+    setup.process["enable_prime_tower"] = true;
+    setup.process["wipe_tower_wall_type"] = QStringLiteral("rib");
+    setup.process["prime_tower_width"] = 250.0;
+    setup.process["prime_tower_brim_width"] = 3.0;
+    setup.process.remove("wipe_tower_x");
+    setup.process.remove("wipe_tower_y");
+    setup.apply(slice);
+    const auto run = crossVolumeRunSlice(slice);
+    QVERIFY2(run.ok, qPrintable(run.failReason));
+  }
+
+  // 5. Genuinely oversized rectangular prime tower (250 mm on 220x220 bed)
+  // still fails validation honestly.
+  {
+    ProjectService project;
+    project.setBedSize(220, 220);
+    SliceService slice(&project);
+    QVERIFY(loadMixedCube(project));
+    MixedSliceSetup setup;
+    setup.process["printable_area"] = QVariantList{"0x0", "220x0", "220x220", "0x220"};
+    setup.process["enable_prime_tower"] = true;
+    setup.process["wipe_tower_wall_type"] = QStringLiteral("rectangle");
+    setup.process["prime_tower_width"] = 250.0;
+    setup.process["prime_tower_brim_width"] = 3.0;
+    setup.process.remove("wipe_tower_x");
+    setup.process.remove("wipe_tower_y");
+    setup.apply(slice);
+    const auto run = crossVolumeRunSlice(slice);
+    QVERIFY2(!run.ok, "250 mm rectangular prime tower must fail validation on 220x220 bed");
+    QVERIFY2(run.failReason.contains(QStringLiteral("Prime tower is partially outside")),
+             qPrintable(run.failReason));
   }
 }
 

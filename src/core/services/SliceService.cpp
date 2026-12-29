@@ -430,6 +430,11 @@ OWzx::SlicePlateJobOutput executePlateSliceJob(
     };
     apply();
 
+    if (OWzx::SliceConfigBuilder::fitWipeTowerToPrintableArea(config, *engine)) {
+      job.persistentSlot->cacheConfigDigest = OWzx::SliceDataCache::configDigest(config);
+      apply();
+    }
+
     if (job.calibMode != 0) {
       // Overhang provini switch temperatures via discrete custom G-code.
       if (!(cp.mode == Slic3r::CalibMode::Calib_Temp_Tower && cp.test_model >= 1

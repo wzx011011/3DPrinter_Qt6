@@ -1202,20 +1202,21 @@ void appendArrangeWipeTowers(const OWzx::PartPlateList *plateList,
         double depth = extruders.size() <= 1 ? 0.0 : double(primeVolume);
         if (smoothTimelapse || depth > 1e-6)  // upstream EPSILON
           depth = std::max<double>(wipeTowerMinDepthForHeight(float(maxHeight)), depth);
-        const float margin = kWipeTowerMargin + towerBrim;
+        const float resolvedBrim = towerBrim >= 0.f ? towerBrim : 3.f;
+        const float margin = kWipeTowerMargin + resolvedBrim;
         // Upstream clamps with plate_width - w - margin - brim; a degenerate
         // (negative) range means the tower cannot fit -- keep the margin
         // edge like the upstream formula would.
         const float x = std::clamp(x0, margin,
-                                   std::max(margin, float(pl->width()) - towerWidth - margin - towerBrim));
+                                   std::max(margin, float(pl->width()) - towerWidth - margin - resolvedBrim));
         const float y = std::clamp(y0, margin,
-                                   std::max(margin, float(pl->depth()) - float(depth) - margin - towerBrim));
+                                   std::max(margin, float(pl->depth()) - float(depth) - margin - resolvedBrim));
         Slic3r::arrangement::ArrangePolygon ap;
         ap.poly.contour = Slic3r::Polygon({
-            {Slic3r::scaled(x - towerBrim), Slic3r::scaled(y - towerBrim)},
-            {Slic3r::scaled(x + towerWidth + towerBrim), Slic3r::scaled(y - towerBrim)},
-            {Slic3r::scaled(x + towerWidth + towerBrim), Slic3r::scaled(y + float(depth) + towerBrim)},
-            {Slic3r::scaled(x - towerBrim), Slic3r::scaled(y + float(depth) + towerBrim)}});
+            {Slic3r::scaled(x - resolvedBrim), Slic3r::scaled(y - resolvedBrim)},
+            {Slic3r::scaled(x + towerWidth + resolvedBrim), Slic3r::scaled(y - resolvedBrim)},
+            {Slic3r::scaled(x + towerWidth + resolvedBrim), Slic3r::scaled(y + float(depth) + resolvedBrim)},
+            {Slic3r::scaled(x - resolvedBrim), Slic3r::scaled(y + float(depth) + resolvedBrim)}});
         ap.bed_idx = bedidUnlock;
         ap.setter = nullptr;  // do not move the wipe tower
         ap.translation = Slic3r::Vec2crd(0, 0);

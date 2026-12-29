@@ -1,9 +1,14 @@
 // Include libslic3r headers BEFORE Qt to avoid Qt's `emit` macro colliding
 // with libslic3r headers.
-#include <libslic3r/Preset.hpp>
-#include <libslic3r/PrintConfig.hpp>
+#include <libslic3r/ClipperUtils.hpp>
 #include <libslic3r/FilamentMixer.hpp>
+#include <libslic3r/GCode/WipeTower.hpp>
+#include <libslic3r/GCode/WipeTowerEstimate.hpp>
+#include <libslic3r/Geometry/ConvexHull.hpp>
 #include <libslic3r/Model.hpp>
+#include <libslic3r/Preset.hpp>
+#include <libslic3r/Print.hpp>
+#include <libslic3r/PrintConfig.hpp>
 
 #include "SliceConfigBuilder.h"
 #include "FilamentFlushConfig.h"
@@ -29,6 +34,104 @@ constexpr char kPrintableArea[] = "printable_area";
 constexpr char kPrinterId[] = "printer_settings_id";
 constexpr char kPrintId[] = "print_settings_id";
 constexpr char kFilamentId[] = "filament_settings_id";
+
+Slic3r::Polygon buildLocalWipeTowerFootprint(const Slic3r::Polygon &baseOutline,
+                                             double widthMm, double depthMm,
+                                             double rotationDeg, double brimWidthMm)
+{
+  Slic3r::Points pts = baseOutline.points;
+  pts.emplace_back(Slic3r::scaled<coord_t>(0.0), Slic3r::scaled<coord_t>(0.0));
+  pts.emplace_back(Slic3r::scaled<coord_t>(widthMm), Slic3r::scaled<coord_t>(0.0));
+  pts.emplace_back(Slic3r::scaled<coord_t>(widthMm), Slic3r::scaled<coord_t>(depthMm));
+  pts.emplace_back(Slic3r::scaled<coord_t>(0.0), Slic3r::scaled<coord_t>(depthMm));
+  Slic3r::Polygon footprint = Slic3r::Geometry::convex_hull(std::move(pts));
+  if (std::abs(rotationDeg) > 1e-6)
+    footprint.rotate(Slic3r::Geometry::deg2rad(rotationDeg));
+  if (brimWidthMm > 1e-6)
+  {
+    const Slic3r::Polygons inflated =
+        Slic3r::offset(footprint, float(Slic3r::scaled<double>(brimWidthMm)));
+    if (!inflated.empty())
+      footprint = inflated.front();
+  }
+  return footprint;
+}
+
+bool clampWipeTowerFootprintIntoPolygons(double &x, double &y,
+                                         const Slic3r::Polygon &localFootprint,
+                                         const Slic3r::Polygons &printablePolys,
+                                         const Slic3r::Polygons &excludePolys)
+{
+  if (printablePolys.empty() || localFootprint.size() < 3)
+    return false;
+
+  const auto isValidAt = [&](double candX, double candY) {
+    Slic3r::Polygon placed = localFootprint;
+    placed.translate(Slic3r::Point::new_scale(candX, candY));
+    if (!Slic3r::diff(Slic3r::Polygons{placed}, printablePolys).empty())
+      return false;
+    if (!excludePolys.empty()
+        && !Slic3r::intersection(excludePolys, Slic3r::Polygons{placed}).empty())
+      return false;
+    return true;
+  };
+
+  // Preserve valid user/project placements untouched.
+  if (isValidAt(x, y))
+    return false;
+
+  Slic3r::Polygon placed = localFootprint;
+  placed.translate(Slic3r::Point::new_scale(x, y));
+  const Slic3r::BoundingBox placedBox = Slic3r::get_extents(placed);
+
+  // First try sliding along violated axes (and inward on non-rectangular beds)
+  // using upstream WipeTower::move_box_inside_polygon with descending margins
+  // starting at upstream WIPE_TOWER_AUTO_MARGIN (15 mm) so pre-slice estimates
+  // have headroom for actual rib/purge depth while tight plates still fit.
+  for (const double marginMm : {WIPE_TOWER_AUTO_MARGIN, 8.0, 2.0, 0.5, 0.0})
+  {
+    const Slic3r::Vec2f shift = Slic3r::WipeTower::move_box_inside_polygon(
+        placedBox, printablePolys, Slic3r::scaled<coord_t>(marginMm));
+    const double candX = x + double(shift.x());
+    const double candY = y + double(shift.y());
+    if (isValidAt(candX, candY))
+    {
+      x = candX;
+      y = candY;
+      return true;
+    }
+  }
+
+  // Fallback when an exclusion area (e.g. Bambu cutter corner) blocks the
+  // box-clamped corner: search the nearest clear anchor inside the bed bounds.
+  const Slic3r::BoundingBox bedBox = Slic3r::get_extents(printablePolys);
+  const Slic3r::BoundingBox fpBox = Slic3r::get_extents(localFootprint);
+  const Slic3r::Point target = Slic3r::Point::new_scale(x, y);
+  for (const double marginMm : {WIPE_TOWER_AUTO_MARGIN, 8.0, 2.0, 0.5, 0.0})
+  {
+    const coord_t m = Slic3r::scaled<coord_t>(marginMm);
+    const Slic3r::Point lo(bedBox.min.x() + m - fpBox.min.x(),
+                           bedBox.min.y() + m - fpBox.min.y());
+    const Slic3r::Point hi(bedBox.max.x() - m - fpBox.max.x(),
+                           bedBox.max.y() - m - fpBox.max.y());
+    if (lo.x() > hi.x() || lo.y() > hi.y())
+      continue;
+    if (const auto anchor = Slic3r::nearest_clear_wipe_tower_anchor(
+            Slic3r::BoundingBox(lo, hi), localFootprint, excludePolys, target);
+        anchor.has_value())
+    {
+      const double candX = Slic3r::unscaled<double>(anchor->x());
+      const double candY = Slic3r::unscaled<double>(anchor->y());
+      if (isValidAt(candX, candY))
+      {
+        x = candX;
+        y = candY;
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 void setPrintableArea(Slic3r::DynamicPrintConfig &config, const QList<QPointF> &pointsMm)
 {
@@ -765,52 +868,57 @@ Slic3r::DynamicPrintConfig SliceConfigBuilder::buildSlicePrintConfig(
     }
   }
 
-  // Clamp out-of-bed CP-dialect wipe-tower positions into the configured bed polygon.
-  if (const auto *towerX = config.option<Slic3r::ConfigOptionFloats>("wipe_tower_x", false);
+  restoreGenericEnumMaps(config);
+  config.normalize_fdm();
+
+  // Clamp out-of-bed wipe-tower positions into the configured printable area
+  // (accounting for brim width, rotation, non-rectangular beds, and exclusion
+  // areas). Model-dependent sizing (actual depth, auto brim, cone base) is
+  // further refined in fitWipeTowerToPrintableArea() after Print::apply().
+  if (auto *towerX = config.option<Slic3r::ConfigOptionFloats>("wipe_tower_x", false);
       towerX && !towerX->values.empty())
   {
-    if (const auto *towerY = config.option<Slic3r::ConfigOptionFloats>("wipe_tower_y", false);
+    if (auto *towerY = config.option<Slic3r::ConfigOptionFloats>("wipe_tower_y", false);
         towerY && towerY->values.size() == towerX->values.size())
     {
       if (const auto *bedPts = config.option<Slic3r::ConfigOptionPoints>(kPrintableArea, false);
           bedPts && bedPts->values.size() >= 3)
       {
-        double bedMinX = bedPts->values.front().x(), bedMaxX = bedMinX;
-        double bedMinY = bedPts->values.front().y(), bedMaxY = bedMinY;
+        Slic3r::Polygon bedPoly;
+        bedPoly.points.reserve(bedPts->values.size());
         for (const auto &p : bedPts->values)
-        {
-          bedMinX = std::min(bedMinX, p.x());
-          bedMaxX = std::max(bedMaxX, p.x());
-          bedMinY = std::min(bedMinY, p.y());
-          bedMaxY = std::max(bedMaxY, p.y());
-        }
-        double towerW = 60.0, towerD = 60.0;
+          bedPoly.points.emplace_back(Slic3r::scaled<coord_t>(p.x()), Slic3r::scaled<coord_t>(p.y()));
+        bedPoly.make_counter_clockwise();
+
+        double towerW = 60.0;
         if (const auto *ptw = config.option<Slic3r::ConfigOptionFloat>("prime_tower_width", false);
             ptw && ptw->value > 0.0)
-        {
           towerW = ptw->value;
-          towerD = ptw->value;
+        double brimW = 3.0;
+        if (const auto *pbw = config.option<Slic3r::ConfigOptionFloat>("prime_tower_brim_width", false))
+          brimW = pbw->value >= 0.0 ? pbw->value : 3.0;
+        double rotDeg = 0.0;
+        if (const auto *rot = config.option<Slic3r::ConfigOptionFloat>("wipe_tower_rotation_angle", false))
+          rotDeg = rot->value;
+
+        const Slic3r::Polygon localFootprint =
+            buildLocalWipeTowerFootprint({}, towerW, towerW, rotDeg, brimW);
+        Slic3r::Polygons excludePolys;
+        if (const auto *excl = config.option<Slic3r::ConfigOptionPoints>("bed_exclude_area", false);
+            excl && !excl->values.empty())
+        {
+          Slic3r::PrintConfig exclCfg;
+          exclCfg.apply_only(config, {"bed_exclude_area"}, true);
+          excludePolys = Slic3r::get_bed_excluded_area(exclCfg);
         }
-        constexpr double kMargin = 2.0;
-        const auto fitInto = [kMargin](double v, double bedMin, double bedMax, double size) {
-          if (v >= bedMin && v + size <= bedMax)
-            return v;
-          const double lo = bedMin + kMargin;
-          const double hi = std::max(lo, bedMax - size - kMargin);
-          return std::clamp(v, lo, hi);
-        };
-        auto *mutX = const_cast<Slic3r::ConfigOptionFloats *>(towerX);
-        auto *mutY = const_cast<Slic3r::ConfigOptionFloats *>(towerY);
-        for (auto &v : mutX->values)
-          v = fitInto(v, bedMinX, bedMaxX, towerW);
-        for (auto &v : mutY->values)
-          v = fitInto(v, bedMinY, bedMaxY, towerD);
+
+        const Slic3r::Polygons printablePolys{std::move(bedPoly)};
+        for (size_t i = 0; i < towerX->values.size(); ++i)
+          clampWipeTowerFootprintIntoPolygons(
+              towerX->values[i], towerY->values[i], localFootprint, printablePolys, excludePolys);
       }
     }
   }
-
-  restoreGenericEnumMaps(config);
-  config.normalize_fdm();
 
   // For Marlin with relative E distances, layer_change_gcode must reset E.
   {
@@ -998,6 +1106,54 @@ void SliceConfigBuilder::preparePlateMixes(Slic3r::DynamicPrintConfig &config,
             "SlicerEngine", "Assign an available nozzle to filament %1.").arg(id + 1).toStdString());
     }
   }
+}
+
+bool SliceConfigBuilder::fitWipeTowerToPrintableArea(Slic3r::DynamicPrintConfig &config,
+                                                     const Slic3r::Print &print)
+{
+  if (!print.has_wipe_tower())
+    return false;
+
+  const Slic3r::Polygons printablePolys = print.get_extruder_shared_printable_polygon();
+  if (printablePolys.empty())
+    return false;
+
+  const size_t filamentsCount = print.extruders(true).size();
+  const Slic3r::WipeTowerData &wt = print.wipe_tower_data(filamentsCount);
+  if (wt.width <= 0.0f || wt.depth <= 0.0f)
+    return false;
+
+  double maxHeight = 0.0;
+  for (const Slic3r::PrintObject *object : print.objects())
+    if (object)
+      maxHeight = std::max(maxHeight, Slic3r::unscaled<double>(double(object->size().z())));
+
+  const Slic3r::PrintConfig &printCfg = print.config();
+  const Slic3r::Polygon baseOutline = Slic3r::estimate_wipe_tower_first_layer_outline(
+      printCfg, print.wipe_tower_type(), wt.width, wt.depth, maxHeight);
+  const Slic3r::Polygon localFootprint = buildLocalWipeTowerFootprint(
+      baseOutline, wt.width, wt.depth, printCfg.wipe_tower_rotation_angle.value, wt.brim_width);
+  const Slic3r::Polygons excludePolys = Slic3r::get_bed_excluded_area(printCfg);
+
+  const int plateIndex = std::max(0, print.get_plate_index());
+  double x = printCfg.wipe_tower_x.get_at(size_t(plateIndex));
+  double y = printCfg.wipe_tower_y.get_at(size_t(plateIndex));
+  if (!clampWipeTowerFootprintIntoPolygons(x, y, localFootprint, printablePolys, excludePolys))
+    return false;
+
+  auto *towerX = config.option<Slic3r::ConfigOptionFloats>("wipe_tower_x", true);
+  auto *towerY = config.option<Slic3r::ConfigOptionFloats>("wipe_tower_y", true);
+  if (towerX->values.empty())
+    towerX->values.push_back(printCfg.wipe_tower_x.get_at(0));
+  if (towerY->values.empty())
+    towerY->values.push_back(printCfg.wipe_tower_y.get_at(0));
+  if (size_t(plateIndex) >= towerX->values.size())
+    towerX->values.resize(size_t(plateIndex) + 1, towerX->values.front());
+  if (size_t(plateIndex) >= towerY->values.size())
+    towerY->values.resize(size_t(plateIndex) + 1, towerY->values.front());
+  towerX->values[size_t(plateIndex)] = x;
+  towerY->values[size_t(plateIndex)] = y;
+  return true;
 }
 
 } // namespace OWzx
