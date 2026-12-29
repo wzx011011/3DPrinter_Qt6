@@ -15314,19 +15314,28 @@ void QmlInteractiveUiTests::sliceProgressDuringPlateBatch()
   QSignalSpy done(slice, &SliceService::sliceAllCompleted);
   QSignalSpy failed(slice, &SliceService::sliceFailed);
   QSignalSpy updates(slice, &SliceService::progressUpdated);
+  auto *track = find("sliceTotalTrack");
+  QVERIFY(track);
+  int total = 0;
   QElapsedTimer clock;
   clock.start();
   QVector<qint64> gaps;
   QTimer heartbeat;
+  // A plate can finish before cancellation. The remaining plate may then
+  // finish inside clickItemCenter's event loop, clearing the live rows.
+  connect(slice, &SliceService::progressUpdated, &heartbeat, [&] {
+    if (total || !panel->isVisible() || track->width() <= 0)
+      return;
+    const auto activity = slice->sliceActivity();
+    if (!activity.value("rows").toList().isEmpty())
+      total = activity.value("total").toInt();
+  });
   heartbeat.setTimerType(Qt::PreciseTimer);
   connect(&heartbeat, &QTimer::timeout, &heartbeat, [&] { gaps.append(clock.restart()); });
   heartbeat.start(16);
   QVERIFY(clickItemCenter(window, button));
-  QTRY_VERIFY_WITH_TIMEOUT(!slice->sliceActivity().value("rows").toList().isEmpty(), 5000);
-  const int total = slice->sliceActivity().value("total").toInt();
+  QTRY_VERIFY_WITH_TIMEOUT(total > 0, 5000);
   QVERIFY(total >= 2);
-  auto *track = find("sliceTotalTrack");
-  QVERIFY(panel->isVisible() && track && track->width() > 0);
   if (!replay.isEmpty()) {
     auto *view = window->findChild<RhiViewport *>();
     QVERIFY(view && view->isVisible());
@@ -20736,6 +20745,39 @@ void QmlInteractiveUiTests::topbarAccessibilityAndActionTriggering()
         3000);
     QVERIFY(QMetaObject::invokeMethod(exportDlg, "reject"));
     QTRY_VERIFY_WITH_TIMEOUT(!exportDlg->property("visible").toBool(), 3000);
+
+    // Observe the actual controls at publication, before an unrelated UI
+    // event can refresh a stale binding. Then open Export again immediately.
+    auto *slice = qobject_cast<SliceService *>(backend_->sliceService());
+    QVERIFY(slice);
+    QTemporaryDir output;
+    QVERIFY(output.isValid());
+    const QString target = output.filePath("topbar.gcode");
+    QSignalSpy finished(slice, &SliceService::exportFinished);
+    QSignalSpy failed(slice, &SliceService::exportFailed);
+    bool exportEnabled = false;
+    bool sliceEnabled = false;
+    QString exportHint;
+    QObject observer;
+    connect(slice, &SliceService::exportFinished, &observer, [&] {
+      exportEnabled = exportActionBtn->isEnabled() && !exportIface->state().disabled;
+      sliceEnabled = sliceActionBtn->isEnabled() && !sliceIface->state().disabled;
+      exportHint = exportIface->text(QAccessible::Description);
+    });
+    QVERIFY(editor->requestExportGCode(target));
+    QVERIFY(slice->exportBusy());
+    QVERIFY(exportIface->state().disabled && sliceIface->state().disabled);
+    QVERIFY(!editor->requestExportGCode(output.filePath("duplicate.gcode")));
+    QTRY_VERIFY_WITH_TIMEOUT(!finished.isEmpty() || !failed.isEmpty(), 30000);
+    QVERIFY2(failed.isEmpty(), qPrintable(slice->statusLabel()));
+    QCOMPARE(finished.size(), 1);
+    QVERIFY(!slice->exportBusy() && editor->canExportGCode() && editor->canRequestSlice());
+    QFile saved(target), source(slice->outputPath());
+    QVERIFY(saved.open(QIODevice::ReadOnly) && saved.size() > 0 && source.open(QIODevice::ReadOnly));
+    QCOMPARE(saved.readAll(), source.readAll());
+    QVERIFY2(exportEnabled, qPrintable(exportHint));
+    QVERIFY(sliceEnabled);
+    QCOMPARE(exportHint, editor->exportActionHint());
 
     exportIface->actionInterface()->doAction(QAccessibleActionInterface::pressAction());
     QTRY_VERIFY_WITH_TIMEOUT(exportDlg->property("visible").toBool(), 3000);

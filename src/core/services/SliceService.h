@@ -350,7 +350,7 @@ class SliceService final : public QObject
 {
   Q_OBJECT
   Q_PROPERTY(int progress READ progress NOTIFY progressChanged)
-  Q_PROPERTY(bool exporting READ exportBusy NOTIFY sliceStateChanged)
+  Q_PROPERTY(bool exporting READ exportBusy NOTIFY exportingChanged)
   Q_PROPERTY(bool exportCancelling READ exportCancelling NOTIFY sliceStateChanged)
   Q_PROPERTY(QVariantMap sliceActivity READ sliceActivity NOTIFY progressChanged)
   Q_PROPERTY(bool slicing READ slicing NOTIFY slicingChanged)
@@ -707,6 +707,8 @@ signals:
   /// Engine per-step slicing warning (empty layers, floating regions, ...);
   /// serious = upstream SeriousWarningNotificationLevel.
   void sliceStepWarning(const QString &message, bool serious);
+  /// Once per job boundary, including a batch that publishes multiple files.
+  void exportingChanged();
   void exportStarted(const QString &stage);
   void batchGcodeOverwriteRequested(const QString &directory, const QString &baseName, const QStringList &files);
   void exportFinished(const QString &filePath);

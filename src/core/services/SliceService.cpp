@@ -2241,7 +2241,6 @@ bool SliceService::exportAllPlateGCodeToDirectory(const QString &directoryPath, 
   pendingBatchReplacements_.clear();
 
   activeExportCancelFlag_ = std::make_shared<std::atomic_bool>(false);
-  exportActive_ = true;
   const quint64 generation = ++exportGeneration_;
   const QPointer<SliceService> receiver(this);
   const auto cancelFlag = activeExportCancelFlag_;
@@ -2265,9 +2264,6 @@ bool SliceService::exportAllPlateGCodeToDirectory(const QString &directoryPath, 
       if (!receiver || receiver->exportGeneration_ != generation)
         return;
 
-      receiver->exportActive_ = false;
-      receiver->activeExportCancelFlag_.reset();
-
       if (batch.cancelled || !batch.failureReason.isEmpty())
       {
         receiver->setExportStatus(batch.cancelled ? State::Cancelled : State::Completed,
@@ -2290,9 +2286,15 @@ bool SliceService::exportAllPlateGCodeToDirectory(const QString &directoryPath, 
 
 void SliceService::setExportStatus(State state, int progress, const QString &label)
 {
+  const bool wasExporting = exportActive_;
+  exportActive_ = state == State::Exporting;
+  if (!exportActive_)
+    activeExportCancelFlag_.reset();
   sliceState_ = state;
   progress_ = qBound(0, progress, 100);
   statusLabel_ = label;
+  if (wasExporting != exportActive_)
+    emit exportingChanged();
   emit progressChanged();
   emit stateChanged();
   emit sliceStateChanged();
@@ -2329,7 +2331,6 @@ bool SliceService::exportSourceToPath(int plateIndex, const QString &targetPath,
     return fail(error);
 
   activeExportCancelFlag_ = std::make_shared<std::atomic_bool>(false);
-  exportActive_ = true;
   const quint64 generation = ++exportGeneration_;
   const QPointer<SliceService> receiver(this);
   const auto cancelFlag = activeExportCancelFlag_;
@@ -2367,8 +2368,6 @@ bool SliceService::exportSourceToPath(int plateIndex, const QString &targetPath,
     QMetaObject::invokeMethod(receiver, [receiver, outcome, generation, plateIndex, checks, done]() {
       if (!receiver || receiver->exportGeneration_ != generation)
         return;
-      receiver->exportActive_ = false;
-      receiver->activeExportCancelFlag_.reset();
       if (!outcome.ok) {
         receiver->setExportStatus(outcome.cancelled ? State::Cancelled : State::Completed,
                                   receiver->progress_, outcome.error);

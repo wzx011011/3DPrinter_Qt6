@@ -1414,6 +1414,12 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
           this, &EditorViewModel::batchGcodeOverwriteRequested);
   connect(sliceService_, &SliceService::sliceAdopted,
           this, &EditorViewModel::sliceReadinessChanged);
+  connect(sliceService_, &SliceService::exportingChanged, this, [this] {
+    // Re-evaluate the current plate, which may have changed during the copy.
+    statusText_ = sliceService_->statusLabel();
+    emit sliceReadinessChanged();
+    emit statusTextChanged();
+  });
   connect(sliceService_, &SliceService::slicingChanged, this, [this]()
           {
     if (sliceService_->slicing())

@@ -266,6 +266,12 @@ private slots:
     const auto source = bytes(s.slice.outputPath());
     QSignalSpy finished(&s.slice, &SliceService::exportFinished);
     QSignalSpy failed(&s.slice, &SliceService::exportFailed);
+    // A bound client reads the predicate only on its declared notification.
+    bool ready = s.editor.canExportPlateGCode(0);
+    QVERIFY(ready);
+    QObject observer;
+    connect(&s.editor, &EditorViewModel::sliceReadinessChanged, &observer,
+            [&] { ready = s.editor.canExportPlateGCode(0); });
     QList<OWzx::AppToolResult> replies;
     const auto reply = [&](const OWzx::AppToolResult &r) { replies.append(r); };
     const auto race = [&](const QByteArray &content) {
@@ -278,6 +284,7 @@ private slots:
     race("concurrent creator");
     s.tools.executeAsync("export_gcode", {{"path", path}}, reply);
     QVERIFY(s.slice.exportBusy());
+    QVERIFY(!ready);
     QVERIFY(!s.exportTool(0, busyDir + "/another.gcode").ok);
     QVERIFY(!s.slice.exportAllPlateGCodeToDirectory(busyDir));
     QVERIFY(!QFileInfo::exists(busyDir));
@@ -286,20 +293,25 @@ private slots:
     QCOMPARE(failed.size(), 1);
     QCOMPARE(bytes(path), "concurrent creator");
     QVERIFY(!s.slice.exportBusy());
+    QVERIFY(ready);
     const auto stable = entries(s.dir.path());
 
     failed.clear();
     race("unrelated replacement");
     QVERIFY(s.slice.exportGCodeToPath(path));
+    QVERIFY(!ready);
     QTRY_COMPARE_WITH_TIMEOUT(failed.size(), 1, 30000);
+    QVERIFY(ready);
     QCOMPARE(bytes(path), "unrelated replacement");
     QCOMPARE(entries(s.dir.path()), stable);
 
     failed.clear();
     connect(&s.slice, &SliceService::exportStarted, &s.slice, &SliceService::cancelExport, Qt::SingleShotConnection);
     QVERIFY(s.slice.exportGCodeToPath(path));
+    QVERIFY(s.slice.exportCancelling() && !ready);
     QTRY_COMPARE_WITH_TIMEOUT(failed.size(), 1, 30000);
     QCOMPARE(s.slice.sliceState(), SliceService::State::Cancelled);
+    QVERIFY(ready);
     QCOMPARE(bytes(path), "unrelated replacement");
     QCOMPARE(entries(s.dir.path()), stable);
 
@@ -323,6 +335,7 @@ private slots:
     QCOMPARE(failed.size(), 1);
     QVERIFY(finished.isEmpty());
     QVERIFY(!s.slice.exportBusy() && !s.slice.hasPlateResult(0));
+    QVERIFY(!ready);
     QCOMPARE(entries(s.dir.path()), stable);
   }
 
@@ -529,6 +542,10 @@ private slots:
     QVERIFY(writeNew(a, "previous"));
     QSignalSpy request(&s.slice, &SliceService::batchGcodeOverwriteRequested);
     QSignalSpy finished(&s.slice, &SliceService::exportFinished);
+    QList<bool> busy;
+    QObject observer;
+    connect(&s.slice, &SliceService::exportingChanged, &observer,
+            [&] { busy.append(s.slice.exportBusy()); });
     QVERIFY(!s.slice.exportAllPlateGCodeToDirectory(s.dir.path(), "job"));
     QCOMPARE(request.size(), 1);
     const auto approved = request.first().last().toStringList();
@@ -539,6 +556,7 @@ private slots:
     QCOMPARE(request.size(), 2);
     QCOMPARE(bytes(a), "different file");
     QVERIFY(!QFileInfo::exists(b));
+    QVERIFY(busy.isEmpty());
     QVERIFY(s.slice.exportAllPlateGCodeToDirectory(s.dir.path(), "job", approved));
     const auto stage = s.slice.statusLabel();
     for (int plate : {0, 1}) {
@@ -547,7 +565,9 @@ private slots:
       QCOMPARE(s.slice.statusLabel(), stage);
       QCOMPARE(s.slice.progress(), 0);
     }
+    QCOMPARE(busy, QList<bool>{true});
     QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 2, 30000);
+    QCOMPARE(busy, (QList<bool>{true, false}));
     QCOMPARE(bytes(a), bytes(s.slice.plateOutputPath(0)));
     QCOMPARE(bytes(b), bytes(s.slice.plateOutputPath(1)));
     QVERIFY(!s.slice.exportBusy());

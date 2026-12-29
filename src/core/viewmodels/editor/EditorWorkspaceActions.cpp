@@ -815,10 +815,11 @@ bool EditorViewModel::requestExportGCode(const QString &targetPath)
     return false;
   }
   const QString localPath = OWzx::urlToLocalPath(targetPath);
-  const bool ok = sliceService_->exportGCodeToPath(localPath);
+  if (sliceService_->exportGCodeToPath(localPath))
+    return true;
   statusText_ = sliceService_->statusLabel();
-  emit stateChanged();
-  return ok;
+  emit statusTextChanged();
+  return false;
 }
 
 void EditorViewModel::requestExportPlateGCode(int plateIndex)
@@ -843,10 +844,11 @@ bool EditorViewModel::exportPlateGCodeToPath(int plateIndex, const QString &targ
     return false;
   }
   const QString localPath = OWzx::urlToLocalPath(targetPath);
-  const bool ok = sliceService_->exportPlateGCodeToPath(plateIndex, localPath);
+  if (sliceService_->exportPlateGCodeToPath(plateIndex, localPath))
+    return true;
   statusText_ = sliceService_->statusLabel();
-  emit stateChanged();
-  return ok;
+  emit statusTextChanged();
+  return false;
 }
 
 bool EditorViewModel::requestExportAllGCode(const QString &directoryPath, const QString &baseName,
@@ -862,10 +864,11 @@ bool EditorViewModel::requestExportAllGCode(const QString &directoryPath, const 
   }
 
   const QString localPath = OWzx::urlToLocalPath(directoryPath);
-  const bool ok = sliceService_->exportAllPlateGCodeToDirectory(localPath, baseName, approvedPaths);
+  if (sliceService_->exportAllPlateGCodeToDirectory(localPath, baseName, approvedPaths))
+    return true;
   statusText_ = sliceService_->statusLabel();
-  emit stateChanged();
-  return ok;
+  emit statusTextChanged();
+  return false;
 }
 
 // --- Arrange settings (对齐上游 ArrangeSettings) ---
