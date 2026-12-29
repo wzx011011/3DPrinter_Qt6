@@ -196,6 +196,60 @@ QVariant variantFromJsonValue(const QJsonValue &value)
   return value.toVariant();
 }
 
+// Parse a JSON string preset value without UB or leading-zero corruption:
+// - Schema string options (coString/coStrings) stay verbatim QString.
+// - Pure integers convert via exact base-10 toInt (no leading zeros except 0/-0).
+// - Out-of-range integer strings (e.g. 10-digit filament_id "3301010335") and
+//   leading-zero numeric codes (e.g. "00123") remain verbatim QString.
+// - Floating-point numbers require std::isfinite (rejects "inf"/"nan").
+QVariant parsePresetJsonStringValue(const QString &key, const QString &str)
+{
+  if (str.isEmpty())
+    return str;
+
+  const std::string keyStd = key.toStdString();
+  if (const auto *optDef = Slic3r::print_config_def.get(keyStd))
+  {
+    if (optDef->type == Slic3r::coString || optDef->type == Slic3r::coStrings)
+      return str;
+  }
+
+  const QString trimmed = str.trimmed();
+  const qsizetype signOffset =
+      (trimmed.startsWith(QLatin1Char('-')) || trimmed.startsWith(QLatin1Char('+'))) ? 1 : 0;
+  const bool hasLeadingZero =
+      trimmed.size() > signOffset + 1
+      && trimmed.at(signOffset) == QLatin1Char('0')
+      && trimmed.at(signOffset + 1).isDigit();
+
+  if (!hasLeadingZero && trimmed.indexOf(QLatin1Char('.')) < 0 && trimmed.indexOf(QLatin1Char('%')) < 0)
+  {
+    bool intOk = false;
+    const int ival = trimmed.toInt(&intOk, 10);
+    if (intOk)
+      return ival;
+  }
+
+  if (!hasLeadingZero && trimmed.indexOf(QLatin1Char('%')) < 0)
+  {
+    bool allIntDigits = trimmed.size() > signOffset;
+    for (qsizetype i = signOffset; allIntDigits && i < trimmed.size(); ++i)
+    {
+      if (!trimmed.at(i).isDigit())
+        allIntDigits = false;
+    }
+    if (!allIntDigits)
+    {
+      bool dblOk = false;
+      const double dval = trimmed.toDouble(&dblOk);
+      if (dblOk && std::isfinite(dval))
+        return dval;
+    }
+  }
+
+  return str;
+}
+
 // Upstream ExportPresetBundleDialog.cpp:228-242 — printer presets entering an
 // export bundle are fresh copies with the sensitive host credentials erased
 // ("make new and erase sensitive information"). Applied only on the export
@@ -1539,14 +1593,25 @@ int PresetService::loadSingleVendor(const QString &profilesDir, const QString &v
   QMap<QString, QHash<QString, QVariant>> resolvedConfigs;
   QMap<QString, QString> inheritMap;
 
-  std::function<QHash<QString, QVariant>(const QString &, const QString &)> resolveCached;
-  resolveCached = [&](const QString &presetName, const QString &filePath) -> QHash<QString, QVariant> {
+  constexpr int kMaxInheritanceDepth = 64;
+  QSet<QString> visiting;
+  std::function<QHash<QString, QVariant>(const QString &, const QString &, int)> resolveCached;
+  resolveCached = [&](const QString &presetName, const QString &filePath, int depth) -> QHash<QString, QVariant> {
     if (auto it = resolvedConfigs.constFind(presetName); it != resolvedConfigs.cend())
       return it.value();
 
+    if (depth >= kMaxInheritanceDepth || visiting.contains(presetName)) {
+      qWarning("[PresetService] Cyclic or excessively deep inherits chain at preset '%s' (depth=%d)",
+               qPrintable(presetName), depth);
+      return {};
+    }
+
     auto pit = parsedByPath.constFind(filePath);
     if (pit == parsedByPath.cend())
-      return resolveInheritance(presetName, filePath, resolvedConfigs, inheritMap);
+      return resolveInheritance(presetName, filePath, resolvedConfigs, inheritMap, &visiting, depth);
+
+    visiting.insert(presetName);
+    const auto leaveVisiting = qScopeGuard([&] { visiting.remove(presetName); });
 
     const QJsonObject &obj = pit.value();
     const QString inherits = obj.value(QStringLiteral("inherits")).toString();
@@ -1563,13 +1628,13 @@ int PresetService::loadSingleVendor(const QString &profilesDir, const QString &v
         const QString dirPath = filePath.left(filePath.lastIndexOf(QLatin1Char('/')));
         const QString candidate = dirPath + QLatin1Char('/') + inherits + QStringLiteral(".json");
         if (parsedByPath.contains(candidate)) {
-          result = resolveCached(inherits, candidate);
+          result = resolveCached(inherits, candidate, depth + 1);
         } else if (auto nit = nameToPath.constFind(inherits); nit != nameToPath.cend()) {
           const QString &targetPath = nit.value();
           const QString targetName = parsedByPath.value(targetPath).value(QStringLiteral("name")).toString(inherits);
-          result = resolveCached(targetName, targetPath);
+          result = resolveCached(targetName, targetPath, depth + 1);
         } else if (QFileInfo::exists(candidate)) {
-          result = resolveInheritance(inherits, candidate, resolvedConfigs, inheritMap);
+          result = resolveInheritance(inherits, candidate, resolvedConfigs, inheritMap, &visiting, depth + 1);
         }
       }
     }
@@ -1582,17 +1647,7 @@ int PresetService::loadSingleVendor(const QString &profilesDir, const QString &v
         continue;
       const QJsonValue val = it.value();
       if (val.isString()) {
-        const QString str = val.toString();
-        bool ok = false;
-        const double dval = str.toDouble(&ok);
-        if (ok && !str.isEmpty()) {
-          if (str.indexOf('.') < 0 && str.indexOf('%') < 0)
-            result[key] = static_cast<int>(qRound(dval));
-          else
-            result[key] = dval;
-        } else {
-          result[key] = str;
-        }
+        result[key] = parsePresetJsonStringValue(key, val.toString());
       } else if (val.isBool()) {
         result[key] = val.toBool();
       } else if (val.isDouble()) {
@@ -1622,7 +1677,7 @@ int PresetService::loadSingleVendor(const QString &profilesDir, const QString &v
     for (const auto &entry : entries)
     {
       const QString filePath = vendorDir + QStringLiteral("/") + entry.subPath;
-      const QHash<QString, QVariant> resolved = resolveCached(entry.name, filePath);
+      const QHash<QString, QVariant> resolved = resolveCached(entry.name, filePath, 0);
       if (resolved.isEmpty())
         continue;
 
@@ -2095,11 +2150,25 @@ void PresetService::loadUpstreamSchemaDefaults()
 QHash<QString, QVariant> PresetService::resolveInheritance(
     const QString &presetName, const QString &filePath,
     QMap<QString, QHash<QString, QVariant>> &resolvedConfigs,
-    QMap<QString, QString> &inheritMap)
+    QMap<QString, QString> &inheritMap,
+    QSet<QString> *visiting,
+    int depth)
 {
   // Check cache first
   if (resolvedConfigs.contains(presetName))
     return resolvedConfigs[presetName];
+
+  constexpr int kMaxInheritanceDepth = 64;
+  QSet<QString> localVisiting;
+  QSet<QString> &activeVisiting = visiting ? *visiting : localVisiting;
+  if (depth >= kMaxInheritanceDepth || activeVisiting.contains(presetName))
+  {
+    qWarning("[PresetService] Cyclic or excessively deep inherits chain at preset '%s' (depth=%d)",
+             qPrintable(presetName), depth);
+    return {};
+  }
+  activeVisiting.insert(presetName);
+  const auto leaveVisiting = qScopeGuard([&] { activeVisiting.remove(presetName); });
 
   QFile f(filePath);
   if (!f.open(QIODevice::ReadOnly))
@@ -2138,7 +2207,7 @@ QHash<QString, QVariant> PresetService::resolveInheritance(
       // Same directory as current file
       const QString candidate = fileDir.filePath(parentFileName);
       if (QFileInfo::exists(candidate))
-        result = resolveInheritance(inherits, candidate, resolvedConfigs, inheritMap);
+        result = resolveInheritance(inherits, candidate, resolvedConfigs, inheritMap, &activeVisiting, depth + 1);
       else
       {
         // AU-4: the parent preset may have been renamed (file renamed too);
@@ -2159,7 +2228,7 @@ QHash<QString, QVariant> PresetService::resolveInheritance(
           const QString siblingName = sroot.value(QStringLiteral("name")).toString();
           if (siblingName == inherits || parseRenamedFrom(sroot).contains(inherits))
           {
-            result = resolveInheritance(siblingName, siblingPath, resolvedConfigs, inheritMap);
+            result = resolveInheritance(siblingName, siblingPath, resolvedConfigs, inheritMap, &activeVisiting, depth + 1);
             break;
           }
         }
@@ -2180,22 +2249,7 @@ QHash<QString, QVariant> PresetService::resolveInheritance(
     const QJsonValue val = it.value();
     if (val.isString())
     {
-      const QString str = val.toString();
-      // Try to parse as number
-      bool ok = false;
-      const double dval = str.toDouble(&ok);
-      if (ok && !str.isEmpty())
-      {
-        // Check if it's actually an integer
-        if (str.indexOf('.') < 0 && str.indexOf('%') < 0)
-          result[key] = static_cast<int>(qRound(dval));
-        else
-          result[key] = dval;
-      }
-      else
-      {
-        result[key] = str;
-      }
+      result[key] = parsePresetJsonStringValue(key, val.toString());
     }
     else if (val.isBool())
     {
@@ -2530,24 +2584,22 @@ QVariantList PresetService::calculateFlushMatrix() const
   // read from the active printer preset when present; absent keys fall back
   // to the upstream default 0.
   int flushDataset = 0;
-  for (const QString &printerName : m_categoryPresets.value(PrinterCat)) {
-    const auto printerIt = m_presetStore.constFind(printerName);
-    if (printerIt == m_presetStore.constEnd())
-      continue;
-    const QVariant datasetValue =
-        printerIt.value().value(QStringLiteral("nozzle_flush_dataset"));
-    if (!datasetValue.isValid())
-      continue;
-    if (datasetValue.userType() == QMetaType::QVariantList
-        || datasetValue.userType() == QMetaType::QStringList) {
-      const QVariantList values = datasetValue.toList();
-      if (!values.isEmpty()) {
-        flushDataset = values.first().toInt();
-        break;
+  const QString activePrinter = resolvePresetName(selectedPresetForCategory(PrinterCat));
+  if (!activePrinter.isEmpty()) {
+    const auto printerIt = m_presetStore.constFind(activePrinter);
+    if (printerIt != m_presetStore.constEnd()) {
+      const QVariant datasetValue =
+          printerIt.value().value(QStringLiteral("nozzle_flush_dataset"));
+      if (datasetValue.isValid()) {
+        if (datasetValue.userType() == QMetaType::QVariantList
+            || datasetValue.userType() == QMetaType::QStringList) {
+          const QVariantList values = datasetValue.toList();
+          if (!values.isEmpty())
+            flushDataset = values.first().toInt();
+        } else {
+          flushDataset = datasetValue.toInt();
+        }
       }
-    } else {
-      flushDataset = datasetValue.toInt();
-      break;
     }
   }
   const OWzx::FlushVolCalculator calc(/*min*/ 0, /*max*/ OWzx::g_max_flush_volume,
@@ -3115,7 +3167,7 @@ int PresetService::applyPresetImport(OWzx::PresetImport &batch, const QSet<QStri
 
 bool PresetService::isBuiltinPreset(const QString &presetName) const
 {
-  return m_builtinPresetNames.contains(presetName);
+  return m_builtinPresetNames.contains(resolvePresetName(presetName));
 }
 
 bool PresetService::isFilamentCompatibleWithPrinter(const QString &filamentName, const QString &printerName) const
@@ -3153,37 +3205,39 @@ QString PresetService::presetCompatibilityMessage(int category, const QString &p
   if (!isValidCategory(category))
     return tr("Unknown preset category.");
 
-  const int actualCategory = presetCategory(presetName);
-  if (actualCategory < 0 || !m_presetStore.contains(presetName))
+  const QString resolvedPresetName = resolvePresetName(presetName);
+  const int actualCategory = presetCategory(resolvedPresetName);
+  if (actualCategory < 0 || !m_presetStore.contains(resolvedPresetName))
     return tr("Preset \"%1\" does not exist.").arg(presetName);
   if (actualCategory != category)
-    return tr("Preset \"%1\" belongs to another category.").arg(presetName);
+    return tr("Preset \"%1\" belongs to another category.").arg(resolvedPresetName);
 
-  const int printerCategory = presetCategory(printerName);
-  if (printerCategory < 0 || !m_presetStore.contains(printerName))
+  const QString resolvedPrinterName = resolvePresetName(printerName);
+  const int printerCategory = presetCategory(resolvedPrinterName);
+  if (printerCategory < 0 || !m_presetStore.contains(resolvedPrinterName))
     return tr("Printer preset \"%1\" does not exist.").arg(printerName);
   if (printerCategory != PrinterCat)
-    return tr("\"%1\" is not a printer preset.").arg(printerName);
+    return tr("\"%1\" is not a printer preset.").arg(resolvedPrinterName);
 
   if (category == PrinterCat)
-    return presetName == printerName ? QString() :
-        tr("Printer preset \"%1\" is not the active printer.").arg(presetName);
+    return resolvedPresetName == resolvedPrinterName ? QString() :
+        tr("Printer preset \"%1\" is not the active printer.").arg(resolvedPresetName);
 
-  const QHash<QString, QVariant> &values = m_presetStore[presetName];
-  const QHash<QString, QVariant> &printerValues = m_presetStore[printerName];
+  const QHash<QString, QVariant> &values = m_presetStore[resolvedPresetName];
+  const QHash<QString, QVariant> &printerValues = m_presetStore[resolvedPrinterName];
 
   const QString condition = values.value(QStringLiteral("compatible_printers_condition")).toString().trimmed();
   if (!condition.isEmpty())
-    return tr("Preset \"%1\" uses unsupported printer compatibility expression.").arg(presetName);
+    return tr("Preset \"%1\" uses unsupported printer compatibility expression.").arg(resolvedPresetName);
 
   const QStringList compatiblePrinters = variantStringList(values.value(QStringLiteral("compatible_printers")));
   if (!compatiblePrinters.isEmpty())
   {
-    const QString parentPrinter = m_presetInherits.value(printerName);
-    if (!compatiblePrinters.contains(printerName) &&
+    const QString parentPrinter = m_presetInherits.value(resolvedPrinterName);
+    if (!compatiblePrinters.contains(resolvedPrinterName) &&
         (parentPrinter.isEmpty() || !compatiblePrinters.contains(parentPrinter)))
     {
-      return tr("Preset \"%1\" is not compatible with printer \"%2\".").arg(presetName, printerName);
+      return tr("Preset \"%1\" is not compatible with printer \"%2\".").arg(resolvedPresetName, resolvedPrinterName);
     }
   }
 
@@ -3194,7 +3248,7 @@ QString PresetService::presetCompatibilityMessage(int category, const QString &p
     const double printerNozzle = scalarOrFirstDouble(printerValues.value(QStringLiteral("nozzle_diameter")), 0.4);
     if (printerNozzle < nozzleMin || printerNozzle > nozzleMax)
       return tr("Filament \"%1\" requires nozzle %2-%3 mm; active printer uses %4 mm.")
-          .arg(presetName)
+          .arg(resolvedPresetName)
           .arg(nozzleMin)
           .arg(nozzleMax)
           .arg(printerNozzle);
@@ -3203,7 +3257,7 @@ QString PresetService::presetCompatibilityMessage(int category, const QString &p
     const double printerMaxTemp = printerValues.value(QStringLiteral("max_nozzle_temp"), 300).toDouble();
     if (filamentMaxTemp > printerMaxTemp)
       return tr("Filament \"%1\" requires nozzle temperature up to %2 C; active printer max is %3 C.")
-          .arg(presetName)
+          .arg(resolvedPresetName)
           .arg(filamentMaxTemp)
           .arg(printerMaxTemp);
   }
@@ -3237,12 +3291,13 @@ QString PresetService::presetActionBlocker(int category, const QString &presetNa
 {
   if (!isValidCategory(category))
     return tr("Unknown preset category.");
-  if (!m_presetStore.contains(presetName))
+  const QString resolvedPresetName = resolvePresetName(presetName);
+  if (!m_presetStore.contains(resolvedPresetName))
     return tr("Preset \"%1\" does not exist.").arg(presetName);
-  if (presetCategory(presetName) != category)
-    return tr("Preset \"%1\" belongs to another category.").arg(presetName);
-  if (isDestructivePresetAction(action) && isReadOnlyPreset(presetName))
-    return tr("Preset \"%1\" is built-in or read-only. Use Save As to create an editable copy.").arg(presetName);
+  if (presetCategory(resolvedPresetName) != category)
+    return tr("Preset \"%1\" belongs to another category.").arg(resolvedPresetName);
+  if (isDestructivePresetAction(action) && isReadOnlyPreset(resolvedPresetName))
+    return tr("Preset \"%1\" is built-in or read-only. Use Save As to create an editable copy.").arg(resolvedPresetName);
   return {};
 }
 
@@ -4038,21 +4093,22 @@ QVariantMap PresetService::applyProjectPresetSelection(const QVariantMap &projec
 
 bool PresetService::mergePresetValues(const QString &presetName, const QHash<QString, QVariant> &values)
 {
-  // v5.16 (PSET2-03): Transfer primitive — selected keys land on the target
+  // v5.16 (PSET2-03): Transfer primitive -- selected keys land on the target
   // user preset (and disk) while every other key is kept; the source preset
   // is never written (upstream UnsavedChangesDialog Action::Transfer).
-  if (!m_presetStore.contains(presetName) || isReadOnlyPreset(presetName) || values.isEmpty())
+  const QString resolvedPresetName = resolvePresetName(presetName);
+  if (!m_presetStore.contains(resolvedPresetName) || isReadOnlyPreset(resolvedPresetName) || values.isEmpty())
     return false;
 
-  QHash<QString, QVariant> target = m_presetStore.value(presetName);
+  QHash<QString, QVariant> target = m_presetStore.value(resolvedPresetName);
   for (auto it = values.constBegin(); it != values.constEnd(); ++it)
     if (it.key() != QStringLiteral("version"))
       target.insert(it.key(), it.value());
-  if (!isProjectPreset(presetName)
-      && !writeUserPresetFiles({presetUpdate(presetName, target, m_presetInherits.value(presetName))}))
+  if (!isProjectPreset(resolvedPresetName)
+      && !writeUserPresetFiles({presetUpdate(resolvedPresetName, target, m_presetInherits.value(resolvedPresetName))}))
     return false;
-  m_presetStore[presetName] = target;
-  emit presetsChanged(presetCategory(presetName));
+  m_presetStore[resolvedPresetName] = target;
+  emit presetsChanged(presetCategory(resolvedPresetName));
   return true;
 }
 
@@ -4159,16 +4215,17 @@ bool PresetService::renamePreset(const QString &oldName, const QString &newName)
 
 QString PresetService::presetInherits(const QString &presetName) const
 {
-  return m_presetInherits.value(presetName);
+  return m_presetInherits.value(resolvePresetName(presetName));
 }
 
 QHash<QString, QVariant> PresetService::presetSystemValues(const QString &presetName) const
 {
-  const int category = presetCategory(presetName);
+  const QString resolvedPresetName = resolvePresetName(presetName);
+  const int category = presetCategory(resolvedPresetName);
   if (!isValidCategory(category))
     return {};
 
-  const QString parent = m_presetInherits.value(presetName);
+  const QString parent = resolvePresetName(m_presetInherits.value(resolvedPresetName));
   if (!parent.isEmpty() && presetCategory(parent) == category)
     return m_presetStore.value(parent);
   return m_presetStore.value(defaultPresetForCategory(category));

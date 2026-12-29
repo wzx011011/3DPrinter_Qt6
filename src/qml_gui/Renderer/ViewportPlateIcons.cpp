@@ -320,6 +320,68 @@ void rasterSvgCell(QImage &atlas, int col, int row, const QString &path)
   svg.render(&painter, target);
   painter.end();
 }
+  // Shared bed-model overhang anchors for a single plate so refreshPlateIconQuads
+  // and plateIconAt always agree on the rendered icon and pencil rectangles.
+  struct PlateModelAnchors
+  {
+    float minX = 0.0f;
+    float farZ = 0.0f;
+    float rightAnchor = 0.0f;
+    float farAnchor = 0.0f;
+    bool hasModel = false;
+  };
+
+  PlateModelAnchors computePlateModelAnchors(int plateIndex, int plateCount,
+                                             float bedWidth, float bedDepth,
+                                             float bedOriginX, float bedOriginY,
+                                             const RhiViewport::BedModelBounds &model)
+  {
+    PlateModelAnchors out;
+    float plateOffX = 0.0f;
+    float plateOffY = 0.0f;
+    PrepareSceneData::plateGridOffset(plateIndex, plateCount, bedWidth, bedDepth,
+                                      plateOffX, plateOffY);
+    out.minX = bedOriginX + plateOffX;
+    out.farZ = -(bedOriginY + bedDepth) + plateOffY;
+    out.hasModel = model.valid;
+    if (model.valid) {
+      out.rightAnchor = out.minX + bedWidth * 0.5f + model.halfX + 2.0f;
+      out.farAnchor = out.farZ + bedDepth * 0.5f - model.halfZ - 2.0f;
+    }
+    return out;
+  }
+
+  PrepareSceneData::PlateIconRect adjustedPlateIconRect(
+      int plateIndex, int plateCount, int iconId,
+      float bedWidth, float bedDepth, float bedOriginX, float bedOriginY,
+      const PlateModelAnchors &anchors)
+  {
+    PrepareSceneData::PlateIconRect rect = PrepareSceneData::plateIconRect(
+        plateIndex, plateCount, iconId, bedWidth, bedDepth,
+        bedOriginX, -(bedOriginY + bedDepth));
+    if (anchors.hasModel && anchors.rightAnchor > rect.x1) {
+      const float shift = anchors.rightAnchor - rect.x1;
+      rect.x0 += shift;
+      rect.x1 += shift;
+    }
+    return rect;
+  }
+
+  PrepareSceneData::PlateIconRect adjustedPlateNameEditRect(
+      int plateIndex, int plateCount, float nameWorldWidth,
+      float bedWidth, float bedDepth, float bedOriginX, float bedOriginY,
+      const PlateModelAnchors &anchors)
+  {
+    PrepareSceneData::PlateIconRect rect = PrepareSceneData::plateNameEditRect(
+        plateIndex, plateCount, nameWorldWidth, bedWidth, bedDepth,
+        bedOriginX, -(bedOriginY + bedDepth));
+    if (anchors.hasModel && anchors.farAnchor < rect.z1) {
+      const float shift = anchors.farAnchor - rect.z1;
+      rect.z0 += shift;
+      rect.z1 += shift;
+    }
+    return rect;
+  }
 }  // namespace
 
 void RhiViewport::setPlateControlsVisible(bool visible)
@@ -327,6 +389,15 @@ void RhiViewport::setPlateControlsVisible(bool visible)
   if (m_plateControlsVisible == visible)
     return;
   m_plateControlsVisible = visible;
+  if (!visible) {
+    m_hoverPlateIndex = -1;
+    m_hoverPlateIconId = -1;
+    if (!m_plateIconHover.isEmpty()) {
+      m_plateIconHover.clear();
+      unsetCursor();
+      emit plateIconHoverChanged();
+    }
+  }
   refreshPlateIconQuads();
 }
 
@@ -416,18 +487,12 @@ void RhiViewport::refreshPlateIconQuads()
     const bool changed = state.value(QStringLiteral("custom")).toBool();
 
     // Per-plate model anchors: the renderer centers the solid on each plate,
-    // so the drawn overhang is plateCenter ± halfSize (plus a 2mm standoff).
-    float plateOffX = 0.0f;
-    float plateOffY = 0.0f;
-    PrepareSceneData::plateGridOffset(p, plateCount, m_bedWidth, m_bedDepth,
-                                      plateOffX, plateOffY);
-    const float farZ = -(m_bedOriginY + m_bedDepth) + plateOffY;
-    const float minX = m_bedOriginX + plateOffX;
-    const bool hasModel = model.valid;
-    const float rightAnchor = hasModel ? minX + m_bedWidth * 0.5f + model.halfX + 2.0f
-                                       : std::numeric_limits<float>::quiet_NaN();
-    const float farAnchor = hasModel ? farZ + m_bedDepth * 0.5f - model.halfZ - 2.0f
-                                     : std::numeric_limits<float>::quiet_NaN();
+    // so the drawn overhang is plateCenter +/- halfSize (plus a 2mm standoff).
+    const PlateModelAnchors anchors = computePlateModelAnchors(
+        p, plateCount, m_bedWidth, m_bedDepth, m_bedOriginX, m_bedOriginY, model);
+    const float farZ = anchors.farZ;
+    const float minX = anchors.minX;
+    const float farAnchor = anchors.farAnchor;
 
     for (int icon = 0; icon <= int(PrepareSceneData::PlateIconId::MoveFront); ++icon) {
       IconCellRef cell;
@@ -442,17 +507,8 @@ void RhiViewport::refreshPlateIconQuads()
         cell = columnCell(icon, p == m_hoverPlateIndex && m_hoverPlateIconId == icon);
         break;
       }
-      PrepareSceneData::PlateIconRect rect =
-          PrepareSceneData::plateIconRect(p, plateCount, icon,
-                                          m_bedWidth, m_bedDepth,
-                                          m_bedOriginX,
-                                          -(m_bedOriginY + m_bedDepth));
-      if (model.valid && rightAnchor > rect.x1) {
-        // Clear the model's right-side frame overhang.
-        const float shift = rightAnchor - rect.x1;
-        rect.x0 += shift;
-        rect.x1 += shift;
-      }
+      const PrepareSceneData::PlateIconRect rect = adjustedPlateIconRect(
+          p, plateCount, icon, m_bedWidth, m_bedDepth, m_bedOriginX, m_bedOriginY, anchors);
       appendQuad(rect, cell);
     }
 
@@ -464,17 +520,9 @@ void RhiViewport::refreshPlateIconQuads()
 
     const bool pencilHover = p == m_hoverPlateIndex
                              && m_hoverPlateIconId == int(PrepareSceneData::PlateIconId::NameEdit);
-    PrepareSceneData::PlateIconRect pencilRect =
-        PrepareSceneData::plateNameEditRect(p, plateCount,
-                                            nameMetrics.worldWidth,
-                                            m_bedWidth, m_bedDepth,
-                                            m_bedOriginX, -(m_bedOriginY + m_bedDepth));
-    if (model.valid && farAnchor < pencilRect.z1) {
-      // Clear the model's far-side frame overhang (shared band with the name).
-      const float shift = farAnchor - pencilRect.z1;
-      pencilRect.z0 += shift;
-      pencilRect.z1 += shift;
-    }
+    const PrepareSceneData::PlateIconRect pencilRect = adjustedPlateNameEditRect(
+        p, plateCount, nameMetrics.worldWidth,
+        m_bedWidth, m_bedDepth, m_bedOriginX, m_bedOriginY, anchors);
     appendQuad(pencilRect, IconCellRef{pencilHover ? 5 : 4, 2});
 
     // Plate-name text quad at the far-left corner; the uv window maps the
@@ -515,8 +563,8 @@ void RhiViewport::refreshPlateIconQuads()
         PrepareSceneData::plateIndexBadgeRect(p, plateCount, m_bedWidth,
                                               m_bedDepth, m_bedOriginX,
                                               -(m_bedOriginY + m_bedDepth));
-    if (model.valid && rightAnchor > badgeRect.x1) {
-      const float shift = rightAnchor - badgeRect.x1;
+    if (anchors.hasModel && anchors.rightAnchor > badgeRect.x1) {
+      const float shift = anchors.rightAnchor - badgeRect.x1;
       badgeRect.x0 += shift;
       badgeRect.x1 += shift;
     }
@@ -629,18 +677,20 @@ bool RhiViewport::plateIconAt(const QPointF &position, int &plateIndex,
                                             QSizeF(width(), height()),
                                             position, &hit))
     return false;
+  const RhiViewport::BedModelBounds model = bedModelBounds();
   for (int p = 0; p < m_plateCount; ++p) {
+    const PlateModelAnchors anchors = computePlateModelAnchors(
+        p, m_plateCount, m_bedWidth, m_bedDepth, m_bedOriginX, m_bedOriginY, model);
     for (int icon = 0; icon <= int(PrepareSceneData::PlateIconId::NameEdit); ++icon) {
       if (icon == int(PrepareSceneData::PlateIconId::NameEdit)) {
         // The pencil rect depends on the rendered name width; resolve the
-        // same single-source metrics used when building the quads.
+        // same single-source metrics and bed-model offset used when building
+        // the quads.
         const QVariantMap state = m_plateIconStates.value(p).toMap();
         const PlateNameMetrics nameMetrics = plateNameMetrics(state, m_bedWidth);
-        const PrepareSceneData::PlateIconRect pencil =
-            PrepareSceneData::plateNameEditRect(p, m_plateCount,
-                                                nameMetrics.worldWidth,
-                                                m_bedWidth, m_bedDepth,
-                                                m_bedOriginX, -(m_bedOriginY + m_bedDepth));
+        const PrepareSceneData::PlateIconRect pencil = adjustedPlateNameEditRect(
+            p, m_plateCount, nameMetrics.worldWidth,
+            m_bedWidth, m_bedDepth, m_bedOriginX, m_bedOriginY, anchors);
         if (hit.x() >= pencil.x0 && hit.x() <= pencil.x1
             && hit.z() >= pencil.z0 && hit.z() <= pencil.z1) {
           plateIndex = p;
@@ -649,8 +699,8 @@ bool RhiViewport::plateIconAt(const QPointF &position, int &plateIndex,
         }
         continue;
       }
-      const PrepareSceneData::PlateIconRect rect = PrepareSceneData::plateIconRect(
-          p, m_plateCount, icon, m_bedWidth, m_bedDepth, m_bedOriginX, -(m_bedOriginY + m_bedDepth));
+      const PrepareSceneData::PlateIconRect rect = adjustedPlateIconRect(
+          p, m_plateCount, icon, m_bedWidth, m_bedDepth, m_bedOriginX, m_bedOriginY, anchors);
       if (hit.x() >= rect.x0 && hit.x() <= rect.x1
           && hit.z() >= rect.z0 && hit.z() <= rect.z1) {
         plateIndex = p;

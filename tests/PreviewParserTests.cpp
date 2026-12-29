@@ -35,6 +35,10 @@
 #include <QTemporaryFile>
 #include <QThreadPool>
 #include <QtTest>
+#ifdef Q_OS_MACOS
+#include <QScopeGuard>
+#include <sys/mman.h>
+#endif
 #include <cmath>
 #include <cstring>
 #include <future>
@@ -758,8 +762,10 @@ void PreviewParserTests::externalTimeFallbackIncludesDwellAndDoesNotLeakBetweenF
 
 void PreviewParserTests::densePreviewSourceRows()
 {
-  const auto file = writeTempGcode(QStringLiteral("  ;说明  \r\n \t\nM83\n;LAYER_CHANGE\nG1 X10 Z0.2 E1 F600\n")
-      + QStringLiteral("G1 X11 E1\nG1 X10 E1\n").repeated(10000) + QStringLiteral(" \t; 尾行 \t"));
+  const QString content = QStringLiteral("  ;说明  \r\n \t\nM83\n;LAYER_CHANGE\nG1 X10 Z0.2 E1 F600\n")
+      + QStringLiteral("G1 X11 E1\nG1 X10 E1\n").repeated(10000) + QStringLiteral(" \t; 尾行 \t");
+  const auto file = writeTempGcode(content);
+  const QByteArray originalBytes = content.toUtf8();
   const auto pkg = OWzx::PreviewGeometryBuilder::buildFromGCodeFile(file.path);
   QVERIFY(pkg && pkg->sourceIndex);
   QCOMPARE(pkg->segments.size(), size_t(20001));
@@ -770,15 +776,40 @@ void PreviewParserTests::densePreviewSourceRows()
   for (const auto &index : {pkg->sourceIndex, replay})
   {
     QCOMPARE(index->lineCount(), 20005);
+    QCOMPARE(index->textArena, originalBytes);
     QCOMPARE(index->lineTextAt(0), QStringLiteral(";说明"));
     QCOMPARE(index->lineNumberAt(1), 3);
     QCOMPARE(index->moveIndexAt(4), 1);
     QCOMPARE(index->lineTextAt(4), QStringLiteral("G1 X11 E1"));
     QCOMPARE(index->lineNumberAt(20004), 20006);
     QCOMPARE(index->lineTextAt(20004), QStringLiteral("; 尾行"));
-    QVERIFY(index->lineSpans.capacity() * sizeof(index->lineSpans.front()) < 20005 * 18);
+    const size_t rowBytes = index->estimatedMemoryBytes() - size_t(index->textArena.capacity());
+    QVERIFY(rowBytes >= size_t(index->lineCount()) * 12);
+    QVERIFY(rowBytes < size_t(index->lineCount()) * 13);
   }
   QCOMPARE(pkg->sourceIndex->moveIndexAt(20003), 20000);
+
+#ifdef Q_OS_MACOS
+  // Exercise equal low offsets on opposite sides of 4 GiB. Only two pages
+  // of the anonymous mapping are touched, with no large file or heap copy.
+  {
+    constexpr qsizetype boundary = qsizetype(1) << 32;
+    constexpr qsizetype bytes = boundary + 8;
+    auto *arena = static_cast<char *>(mmap(nullptr, bytes, PROT_READ | PROT_WRITE,
+                                           MAP_PRIVATE | MAP_ANON, -1, 0));
+    QVERIFY(arena != MAP_FAILED);
+    const auto unmap = qScopeGuard([&] { munmap(arena, bytes); });
+    std::memcpy(arena, "G1 X1\n", 6);
+    std::memcpy(arena + boundary, "G1 X2\n", 6);
+    OWzx::PreviewSourceIndex wide;
+    wide.textArena = QByteArray::fromRawData(arena, bytes);
+    wide.reserveRows(2);
+    wide.appendRow(1, 0, 0);
+    wide.appendRow(2, 1, boundary);
+    QCOMPARE(wide.lineTextAt(0), QStringLiteral("G1 X1"));
+    QCOMPARE(wide.lineTextAt(1), QStringLiteral("G1 X2"));
+  }
+#endif
 
   ProjectService project;
   SliceService slice(&project);
@@ -786,6 +817,7 @@ void PreviewParserTests::densePreviewSourceRows()
   QVERIFY(preview.loadGCodeForPreview(file.path));
   QCOMPARE(preview.gcodeLineCount(), 20006);
   QCOMPARE(preview.currentGcodeLine(), 20005);
+  QVERIFY(preview.gcodeLines().size() <= 53);
   preview.setCurrentMove(0);
   QCOMPARE(preview.currentGcodeLine(), 5);
   QCOMPARE(preview.currentMoveEnd(), 1);
@@ -2306,6 +2338,8 @@ void PreviewParserTests::processorRoleTotalsSurviveLedgerAndStealthChanges()
     move.layer_id = i == 2 ? 1 : 0;
     move.print_z = move.position.z();
     move.delta_extruder = 1.f + i;
+    move.width = .4f;
+    move.height = .2f;
     move.time = {1.f + i, 2.f * (1.f + i)};
     result.moves.push_back(move);
   }
@@ -2316,11 +2350,54 @@ void PreviewParserTests::processorRoleTotalsSurviveLedgerAndStealthChanges()
   QCOMPARE(pkg->roleTimeByIndex.value(11), 2.);
   QCOMPARE(pkg->roleTimeByIndexStealth.value(2), 8.);
   QCOMPARE(pkg->extruderUsedLength.value(0), 6.);
+  QCOMPARE(pkg->beadCount, 3u);
+  QCOMPARE(pkg->lineCount, 0u);
+  QCOMPARE(pkg->normalLayerTime(0), 3.f);
+  QCOMPARE(pkg->normalLayerTime(1), 3.f);
   QCOMPARE(pkg->moveAccumulatedTime, std::vector<float>({1, 3, 6}));
   QCOMPARE(pkg->moveAccumulatedTimeStealth, std::vector<float>({2, 6, 12}));
   QCOMPARE(pkg->directMoveLineIndex, QVector<quint32>({10, 11, 12}));
-  QCOMPARE(pkg->segments.back().layer_time_stealth, 6.f);
+  auto lineOptions = PreviewGeometryBuilder::defaultPrepackOptions();
+  lineOptions.viewMode = PreviewVT_LineType;
+  const auto lines = PreviewGeometryBuilder::packSegments(*pkg, lineOptions);
+  QCOMPARE(lines.gcv1Data.size(), qsizetype(8 + 3 * sizeof(PreviewPackedSegment)));
+  for (int i = 0; i < 3; ++i) {
+    PreviewPackedSegment line;
+    std::memcpy(&line, lines.gcv1Data.constData() + 8 + i * sizeof(line), sizeof(line));
+    const auto *rgb = PreviewStyle::kRoleColors[i == 1 ? 11 : 2];
+    QCOMPARE(line.r, rgb[0]);
+    QCOMPARE(line.g, rgb[1]);
+    QCOMPARE(line.b, rgb[2]);
+    QCOMPARE(line.layer_time, 3.f);
+  }
+  auto timeOptions = PreviewGeometryBuilder::defaultPrepackOptions();
+  timeOptions.viewMode = PreviewVT_LayerTime;
+  timeOptions.stealthTime = true;
+  QCOMPARE(PreviewGeometryBuilder::segmentLayerTime(pkg->segments.back(), *pkg, timeOptions), 6.f);
+  const auto packed = PreviewGeometryBuilder::packSegments(*pkg, timeOptions);
+  QCOMPARE(gcvSegmentCount(packed.gcv1Data), 3);
+  QCOMPARE(packed.minValue, 6.f);
+  QCOMPARE(packed.maxValue, 6.f);
+  QCOMPARE(packed.gcv1Data.size(), qsizetype(8 + 3 * sizeof(PreviewPackedSegment)));
+  PreviewPackedSegment last;
+  std::memcpy(&last, packed.gcv1Data.constData() + 8 + 2 * sizeof(last), sizeof(last));
+  QCOMPARE(last.layer_time, 6.f);
   QCOMPARE(pkg->defaultModeMinValues[PreviewVT_LayerTimeLog], std::log(3.f));
+
+  // Revisit a tool after switching. The zero-length move still contributes
+  // to time and filament totals, but has no drawable instance.
+  const auto middle = result.moves[1];
+  result.moves[1].extruder_id = 7;
+  result.moves[1].position = result.moves[0].position;
+  const auto switched = PreviewGeometryBuilder::buildFromProcessorResult(result, {});
+  QVERIFY(switched);
+  QCOMPARE(switched->beadCount, 2u);
+  QCOMPARE(switched->extruderUsedLength.value(0), 4.);
+  QCOMPARE(switched->extruderUsedLength.value(7), 2.);
+  QCOMPARE(switched->toolMotionSeconds.value(0), 4.);
+  QCOMPARE(switched->toolMotionSeconds.value(7), 2.);
+  QCOMPARE(switched->toolMotionSecondsStealth.value(7), 4.);
+  result.moves[1] = middle;
 
   result.print_statistics.modes[1].time = 0.f;
   result.print_statistics.total_volumes_per_extruder[1] = 10. * PreviewStyle::filamentCrossAreaMm2(1.75f);
@@ -2331,6 +2408,34 @@ void PreviewParserTests::processorRoleTotalsSurviveLedgerAndStealthChanges()
   QCOMPARE(ledger->roleFilamentLength.value(2), 4.);
   QVERIFY(ledger->roleTimeByIndexStealth.isEmpty());
   QVERIFY(ledger->moveAccumulatedTimeStealth.empty());
+  QCOMPARE(PreviewGeometryBuilder::segmentLayerTime(ledger->segments.back(), *ledger, timeOptions), 3.f);
+
+  // Speed samples are real processor records, but the viewer skips them.
+  // Two such samples per move must not force the plate out of a 2 MiB cache.
+  constexpr int count = 12000;
+  Slic3r::GCodeProcessorResult dense;
+  dense.moves.reserve(count * 3);
+  auto sample = middle;
+  sample.extruder_id = 0;
+  sample.extrusion_role = Slic3r::erExternalPerimeter;
+  for (int i = 0; i < count; ++i) {
+    sample.gcode_id = i + 1;
+    sample.position.x() = float(1 + i % 200);
+    sample.internal_only = true;
+    dense.moves.push_back(sample);
+    dense.moves.push_back(sample);
+    sample.internal_only = false;
+    dense.moves.push_back(sample);
+  }
+  const QString path = QStringLiteral("processor-speed-samples.gcode");
+  const auto visible = PreviewGeometryBuilder::buildFromProcessorResult(dense, path);
+  QVERIFY(visible);
+  QCOMPARE(visible->moveCount, count);
+  QCOMPARE(visible->moveAccumulatedTime.back(), 2.f * count);
+  QCOMPARE(visible->directMoveLineIndex.back(), quint32(count));
+  PlatePreviewCache cache(2 * 1024 * 1024);
+  QVERIFY(cache.insert(path, 1, visible));
+  QCOMPARE(cache.find(path, 1).package.get(), visible.get());
 }
 #endif
 
@@ -2354,8 +2459,8 @@ void PreviewParserTests::externalMotionClockHandlesPaddedVerbsAndUnterminatedLin
   QCOMPARE(single->moveAccumulatedTime, padded->moveAccumulatedTime);
   QVERIFY(single->moveAccumulatedTime[0] >= 2.f);
   QVERIFY(single->moveAccumulatedTime[2] > single->moveAccumulatedTime[1]);
-  QCOMPARE(single->sourceIndex->lineSpans.size(), size_t(6));
-  QCOMPARE(single->sourceIndex->lineSpans.back().moveIndex, 2);
+  QCOMPARE(single->sourceIndex->lineCount(), 6);
+  QCOMPARE(single->sourceIndex->moveIndexAt(5), 2);
   QCOMPARE(single->segments.back().gcodeLine, 6);
 }
 

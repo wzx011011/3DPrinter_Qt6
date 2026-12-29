@@ -35,6 +35,16 @@ public:
   // Loads a compiled Qt shader bundle (.qsb) from qrc or disk.
   QShader loadShader(const QString &path) const;
 
+  // For vertex/index data uploaded exactly once, before the first draw.
+  // Replace the buffer when geometry changes. Never use this for streaming.
+  static std::unique_ptr<QRhiBuffer> createImmutableGeometry(
+      QRhi *rhi, QRhiBuffer::UsageFlag binding, quint32 bytes);
+
+  // Only for a newly created immutable buffer, before any draw/update.
+  // Call on the render thread. The lease keeps just the native storage
+  // alive during an asynchronous fill, even if the QRhi is torn down.
+  static std::shared_ptr<char> initialWriteMapping(QRhiBuffer *buffer);
+
   // Ensures a GPU buffer exists with exact `sizeBytes` (0 resets the buffer).
   bool ensureBuffer(std::unique_ptr<QRhiBuffer> &buffer,
                     quint32 sizeBytes,

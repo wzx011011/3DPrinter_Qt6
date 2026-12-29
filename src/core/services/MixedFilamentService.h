@@ -107,7 +107,8 @@ int findFixedMixedSlot(const QStringList &isMixedOrFlags,
                        const QStringList &components,
                        const QStringList &ratios,
                        const QList<int> &components1Based,
-                       const QList<int> &weightsPercent);
+                       const QList<int> &weightsPercent,
+                       const QStringList &gradientFlags = {});
 
 /// Slic3r::expand_mixed_filaments over stored texts: expand every mixed slot
 /// id in `extruders0Based` into its 1-based physical components (sorted,

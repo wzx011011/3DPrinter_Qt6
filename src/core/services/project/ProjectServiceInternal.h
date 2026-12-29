@@ -183,4 +183,9 @@ void appendArrangeWipeTowers(const OWzx::PartPlateList *plateList,
                              const QVariantMap &towerContext,
                              Slic3r::arrangement::ArrangePolygons &unselected);
 
+/// Resolve the world-space placement center for a plate index, respecting
+/// non-zero-origin / Delta bed printable areas.
+Slic3r::Vec2d platePlacementCenter(const OWzx::PartPlateList *plates,
+                                   int index, double width, double depth);
+
 } // namespace OWzx::ProjectInternal

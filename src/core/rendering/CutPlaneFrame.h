@@ -115,19 +115,19 @@ inline CutPlaneSceneFrame cutPlaneSceneFrame(int modelAxis, float positionMm,
   return frame;
 }
 
-// The interactive plane tilt (world/libslcr Euler X, Y, Z degrees) as a scene
-// quaternion-free matrix. The world Euler maps to the scene frame as
-// X->X, Y->Z, Z->Y (the renderer's per-vertex swap comment on
-// uploadCutPlaneBuffers), so one matrix serves the plane quad tilt, the
-// grabber offsets and the placement normal -- the render and the placement
-// can no longer drift apart.
+// The interactive plane tilt (world/libslic3r Euler X, Y, Z degrees) as a scene
+// quaternion-free matrix. Under AXES-ROT (SceneTransforms::slic3rToGlAxes),
+// model axes map to scene axes as X->+X, Y->-Z, Z->+Y, matching
+// MeshEditService::buildCutPlaneFrame (Rx * Ry * Rz) conjugated by
+// slic3rToGlAxes(), so one matrix serves the plane quad tilt, the grabber
+// offsets, and the placement normal without drifting apart.
 inline QMatrix4x4 cutPlaneTiltMatrix(float rotationXDeg, float rotationYDeg,
                                      float rotationZDeg)
 {
   QMatrix4x4 tilt;
-  tilt.rotate(rotationXDeg, 1.f, 0.f, 0.f); // world X -> scene X
-  tilt.rotate(rotationYDeg, 0.f, 0.f, 1.f); // world Y -> scene Z
-  tilt.rotate(rotationZDeg, 0.f, 1.f, 0.f); // world Z -> scene Y
+  tilt.rotate(rotationXDeg, 1.f, 0.f, 0.f);  // world X -> scene +X
+  tilt.rotate(rotationYDeg, 0.f, 0.f, -1.f); // world Y -> scene -Z (AXES-ROT)
+  tilt.rotate(rotationZDeg, 0.f, 1.f, 0.f);  // world Z -> scene +Y
   return tilt;
 }
 

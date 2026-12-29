@@ -159,6 +159,7 @@ void ProjectService::clearObjectMetadataMirrors()
   objectRotations_.clear();
   objectScales_.clear();
   modelCount_ = 0;
+  m_grooveRaycastCache.clear();
 }
 
 void ProjectService::syncObjectMetadataMirrors()
@@ -261,6 +262,7 @@ bool ProjectService::deleteObject(int index)
     }
 
     model_->delete_object(size_t(index));
+    m_grooveRaycastCache.clear();
 
     // Shift the remaining object and volume overrides after deletion.
     {
@@ -431,50 +433,63 @@ bool ProjectService::moveObject(int fromIndex, int toIndex)
   if (fromIndex == toIndex)
     return true;
 
-  // P0.5.3: 对齐上游 GUI_ObjectList::OnDrop 迭代 std::swap 实现对象重排序
+  const int delta = fromIndex < toIndex ? 1 : -1;
+
+  // Cyclic-shift model_->objects (matching upstream GUI_ObjectList::OnDrop).
   if (model_ && size_t(fromIndex) < model_->objects.size() && size_t(toIndex) < model_->objects.size())
   {
-    const int delta = fromIndex < toIndex ? 1 : -1;
     for (int id = fromIndex; id != toIndex; id += delta)
       std::swap(model_->objects[size_t(id)], model_->objects[size_t(id + delta)]);
   }
 
-  // Swap all parallel arrays at fromIndex ↔ toIndex
-  std::swap(objectNames_[fromIndex], objectNames_[toIndex]);
-  std::swap(objectModuleNames_[fromIndex], objectModuleNames_[toIndex]);
-  std::swap(objectPrintableStates_[fromIndex], objectPrintableStates_[toIndex]);
-  std::swap(objectVisibleStates_[fromIndex], objectVisibleStates_[toIndex]);
-  if (fromIndex < objectPositions_.size() && toIndex < objectPositions_.size()) {
-    std::swap(objectPositions_[fromIndex], objectPositions_[toIndex]);
-    std::swap(objectRotations_[fromIndex], objectRotations_[toIndex]);
-    std::swap(objectScales_[fromIndex], objectScales_[toIndex]);
-  }
-
-  // Update per-plate instance membership: swap fromIndex ↔ toIndex in every plate.
-  if (m_plateList) {
-    for (int pi = 0; pi < m_plateList->plateCount(); ++pi) {
-      OWzx::PartPlate *p = m_plateList->plate(pi);
-      if (!p) continue;
-      // Snapshot then rebuild the swapped membership (cannot mutate set in place).
-      std::set<std::pair<int,int>> rebuilt;
-      for (const auto &pair : p->objToInstanceSet()) {
-        std::pair<int,int> swapped = pair;
-        if (pair.first == fromIndex) swapped.first = toIndex;
-        else if (pair.first == toIndex) swapped.first = fromIndex;
-        rebuilt.insert(swapped);
-      }
-      p->clearInstances();
-      for (const auto &pair : rebuilt)
-        p->addInstance(pair.first, pair.second);
+  // Apply the same cyclic shift to all parallel mirror arrays.
+  auto shiftList = [fromIndex, toIndex, delta](auto &list) {
+    if (fromIndex < list.size() && toIndex < list.size()) {
+      for (int id = fromIndex; id != toIndex; id += delta)
+        std::swap(list[id], list[id + delta]);
     }
+  };
+  shiftList(objectNames_);
+  shiftList(objectModuleNames_);
+  shiftList(objectPrintableStates_);
+  shiftList(objectVisibleStates_);
+  shiftList(objectPositions_);
+  shiftList(objectRotations_);
+  shiftList(objectScales_);
+
+  auto remapIndex = [fromIndex, toIndex](int idx) -> int {
+    if (idx == fromIndex)
+      return toIndex;
+    if (fromIndex < toIndex && idx > fromIndex && idx <= toIndex)
+      return idx - 1;
+    if (fromIndex > toIndex && idx >= toIndex && idx < fromIndex)
+      return idx + 1;
+    return idx;
+  };
+
+  // Remap per-plate instance membership across all shifted indices.
+  if (m_plateList) {
+    m_plateList->remapMembers([remapIndex](OWzx::PartPlateList::InstanceKey key) {
+      key.first = remapIndex(key.first);
+      return key;
+    });
   }
 
-  // Swap per-object scoped overrides
-  if (m_mockObjectOverrides.contains(fromIndex) || m_mockObjectOverrides.contains(toIndex)) {
-    auto fromOverrides = m_mockObjectOverrides.take(fromIndex);
-    auto toOverrides = m_mockObjectOverrides.take(toIndex);
-    if (!fromOverrides.isEmpty()) m_mockObjectOverrides[toIndex] = fromOverrides;
-    if (!toOverrides.isEmpty()) m_mockObjectOverrides[fromIndex] = toOverrides;
+  // Remap per-object and per-volume scoped overrides across all shifted indices.
+  if (!m_mockObjectOverrides.isEmpty()) {
+    QHash<int, QHash<QString, QVariant>> remapped;
+    for (auto it = m_mockObjectOverrides.constBegin(); it != m_mockObjectOverrides.constEnd(); ++it)
+      remapped.insert(remapIndex(it.key()), it.value());
+    m_mockObjectOverrides = std::move(remapped);
+  }
+  if (!m_mockVolumeOverrides.isEmpty()) {
+    QHash<int, QHash<QString, QVariant>> remappedVol;
+    for (auto it = m_mockVolumeOverrides.constBegin(); it != m_mockVolumeOverrides.constEnd(); ++it) {
+      const int objIdx = it.key() >> 16;
+      const int volIdx = it.key() & 0xFFFF;
+      remappedVol.insert((remapIndex(objIdx) << 16) | volIdx, it.value());
+    }
+    m_mockVolumeOverrides = std::move(remappedVol);
   }
 
   emit projectChanged();
@@ -503,11 +518,11 @@ bool ProjectService::setPlateBedType(int plateIndex, int bedType)
   if (bedType < 0 || bedType >= int(Slic3r::BedType::btCount))
     return false;
   p->setBedType(bedType);
-  // v5.16 (PLATE-01): sync the plate's DynamicPrintConfig so slicing consumes
-  // the bed type (SliceService merges plate config; upstream applies
-  // plate->config() in BackgroundSlicingProcess). Mirrors the 3MF write side
-  // (buildPlateDataList) — curr_bed_type is a coEnum so setInt is valid.
-  if (auto *opt = p->config().option("curr_bed_type", true))
+  // Sync plate DynamicPrintConfig: btDefault inherits the preset (erase key),
+  // while non-default values override curr_bed_type.
+  if (bedType == int(Slic3r::btDefault))
+    p->config().erase("curr_bed_type");
+  else if (auto *opt = p->config().option("curr_bed_type", true))
     opt->setInt(bedType);
   emit projectChanged();
   return true;
@@ -892,17 +907,8 @@ bool ProjectService::setPlatePickThumbnailFromBase64(int plateIndex, const QStri
   QImage img;
   if (!img.loadFromData(pngBytes, "PNG") || img.isNull()) return false;
 
-    p->setPickThumbnail(img);
-  // G-04: the no_light variant is the SAME image by construction -- the Qt6
-  // RHI pipeline is unlit end to end (rhi_viewport.frag passes vertex color
-  // straight through, no lighting term), so the regular capture already IS
-  // the "no scene lighting" rendering upstream generates as a separate pass
-  // (Plater.cpp:12051-12063). Persisting it here keeps the no_light family
-  // populated in the saved 3MF without a second render pass. The picking
-  // variant needs per-object flat colors and stays unimplemented (see
-  // 15.7) -- it is saved as an invalid placeholder the writer skips.
-  p->setNoLightThumbnail(img);
-  // NOTE: no projectChanged() here — this is a high-frequency capture-result
+  p->setPickThumbnail(img);
+  // NOTE: no projectChanged() here -- this is a high-frequency capture-result
   // write; the caller (PreparePage.qml capture handler) is responsible for
   // triggering any UI refresh (plate cards re-bind on the next paint).
   return true;
@@ -1927,6 +1933,7 @@ void ProjectService::clearProject()
 
   if (model_)
   {
+    m_grooveRaycastCache.clear();
     delete model_;
     model_ = new Slic3r::Model();
     m_plateList->setModel(model_);

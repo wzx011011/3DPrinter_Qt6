@@ -85,8 +85,21 @@ int GCodePostProcessor::runScript(const QString &script, const QString &gcodePat
     stdErr = QStringLiteral("Failed to start the shell for the post-processing script");
     return -1;
   }
-  while (!process.waitForFinished(cancel ? 100 : -1))
+  constexpr qsizetype kMaxStderrBytes = 1024 * 1024;
+  QByteArray stderrBytes;
+  auto drainPipes = [&]() {
+    (void)process.readAllStandardOutput();
+    const QByteArray errChunk = process.readAllStandardError();
+    if (!errChunk.isEmpty() && stderrBytes.size() < kMaxStderrBytes) {
+      const qsizetype remaining = kMaxStderrBytes - stderrBytes.size();
+      stderrBytes.append(errChunk.constData(), qMin(errChunk.size(), remaining));
+    }
+  };
+  // Poll with a short timeout even when cancel is null so stdout/stderr pipes
+  // are continuously drained and cannot fill up and deadlock the child.
+  while (!process.waitForFinished(50))
   {
+    drainPipes();
     if (cancel && cancel->load()) {
 #ifndef Q_OS_WIN
       const auto pid = static_cast<pid_t>(process.processId());
@@ -95,6 +108,7 @@ int GCodePostProcessor::runScript(const QString &script, const QString &gcodePat
 #endif
       process.kill();
       process.waitForFinished(5000);
+      drainPipes();
       return -1;
     }
     if (process.error() == QProcess::Timedout && process.state() == QProcess::Running)
@@ -102,9 +116,17 @@ int GCodePostProcessor::runScript(const QString &script, const QString &gcodePat
     stdErr = QStringLiteral("Post-processing script timed out or the shell crashed");
     process.kill();
     process.waitForFinished(5000);
+    drainPipes();
     return -1;
   }
-  stdErr = QString::fromLocal8Bit(process.readAllStandardError());
+  drainPipes();
+  stdErr = QString::fromLocal8Bit(stderrBytes);
+  if (process.exitStatus() != QProcess::NormalExit)
+  {
+    if (stdErr.isEmpty())
+      stdErr = QStringLiteral("Post-processing script crashed");
+    return -1;
+  }
   return process.exitCode();
 }
 

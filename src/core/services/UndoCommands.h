@@ -447,6 +447,7 @@ private:
   ProjectService *m_service;
   EditorViewModel *m_viewModel;
   QByteArray m_meshSnapshot;
+  bool m_firstRedoDone = false;
 };
 
 // ── SimplifyCommand ───────────────────────────────────────────────────────
@@ -514,6 +515,7 @@ private:
   SimplifyUndoState m_stateBefore;
   SimplifyUndoState m_stateAfter;
   bool m_hasExact = false;
+  bool m_firstRedoDone = false;
 };
 
 // ── AddVolumeCommand ──────────────────────────────────────────────────────

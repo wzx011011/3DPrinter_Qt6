@@ -139,11 +139,13 @@ QImage extractPlateThumbnailFrom3mf(const QString &archivePath, int plateIndex)
   const int index = mz_zip_reader_locate_file(&archive, entry.c_str(), nullptr, 0);
   if (index >= 0) {
     mz_zip_archive_file_stat stat;
-    if (mz_zip_reader_file_stat(&archive, static_cast<mz_uint>(index), &stat)) {
-      const size_t size = stat.m_uncomp_size;
+    if (mz_zip_reader_file_stat(&archive, static_cast<mz_uint>(index), &stat)
+        && stat.m_uncomp_size > 0
+        && stat.m_uncomp_size <= 16u * 1024u * 1024u) {
+      const size_t size = static_cast<size_t>(stat.m_uncomp_size);
       std::vector<unsigned char> buf(size);
       if (mz_zip_reader_extract_to_mem(&archive, static_cast<mz_uint>(index), buf.data(), size, 0))
-        thumb.loadFromData(buf.data(), size, "PNG");
+        thumb.loadFromData(buf.data(), static_cast<int>(size), "PNG");
     }
   }
   Slic3r::close_zip_reader(&archive);
@@ -721,7 +723,9 @@ Slic3r::PlateDataPtrs buildPlateDataList(const OWzx::PartPlateList *plateList)
       pd->config = p->config();
       // The copied config already carries the exact spiral_mode override,
       // including the absence of this key when the plate follows the preset.
-      if (auto *opt = pd->config.option("curr_bed_type", true))
+      if (p->bedType() == int(Slic3r::btDefault))
+        pd->config.erase("curr_bed_type");
+      else if (auto *opt = pd->config.option("curr_bed_type", true))
         opt->setInt(p->bedType());
       syncPlatePrintSequenceConfig(pd->config, p->printSequence());
       // v5.16 (PLATE-03): persist the per-plate filament sequences into the

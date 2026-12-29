@@ -1,6 +1,7 @@
 #include "RhiDeviceContext.h"
 
 #include <QFile>
+#include <cstring>
 
 namespace OWzx
 {
@@ -20,6 +21,52 @@ QShader RhiDeviceContext::loadShader(const QString &path) const
     return {};
   return QShader::fromSerialized(file.readAll());
 }
+
+std::unique_ptr<QRhiBuffer> RhiDeviceContext::createImmutableGeometry(
+    QRhi *rhi, QRhiBuffer::UsageFlag binding, quint32 bytes)
+{
+  Q_ASSERT(binding == QRhiBuffer::VertexBuffer || binding == QRhiBuffer::IndexBuffer);
+  if (!rhi || !bytes)
+    return {};
+
+  const auto create = [=](QRhiBuffer::UsageFlags flags) -> std::unique_ptr<QRhiBuffer> {
+    std::unique_ptr<QRhiBuffer> buffer(rhi->newBuffer(QRhiBuffer::Immutable, flags, bytes));
+    if (!buffer || !buffer->create())
+      return {};
+    if (rhi->backend() == QRhi::Metal) {
+      // Qt 6.12 can report success even when newBufferWithLength returned
+      // nil. Check the handles before queuing any host writes. Each QRhi
+      // native object points to the MTLBuffer pointer, not the buffer.
+      const auto native = buffer->nativeBuffer();
+      if (!native.slotCount)
+        return {};
+      for (int i = 0; i < native.slotCount; ++i) {
+        void *handle = nullptr;
+        if (native.objects[i])
+          std::memcpy(&handle, native.objects[i], sizeof(handle));
+        if (!handle)
+          return {};
+      }
+    }
+    return buffer;
+  };
+
+  // Qt 6.12 Metal allocates a copy per in-flight frame even for Immutable.
+  // Storage-capable geometry shares one allocation across frames. Concurrent
+  // reads are safe because the only host write precedes the first use.
+  if (rhi->backend() == QRhi::Metal && rhi->isFeatureSupported(QRhi::Compute)) {
+    if (auto shared = create(binding | QRhiBuffer::StorageBuffer))
+      return shared;
+  }
+  return create(binding);
+}
+
+#ifndef Q_OS_MACOS
+std::shared_ptr<char> RhiDeviceContext::initialWriteMapping(QRhiBuffer *)
+{
+  return {};
+}
+#endif
 
 bool RhiDeviceContext::ensureBuffer(std::unique_ptr<QRhiBuffer> &buffer,
                                     quint32 sizeBytes,

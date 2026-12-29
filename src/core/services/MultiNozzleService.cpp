@@ -65,6 +65,17 @@ std::vector<std::map<Slic3r::NozzleVolumeType, int>> parseNozzleStats(
 }
 
 constexpr double kDiameterEpsilon = 1e-3;  // nozzle-diameter match tolerance (mm)
+
+// Cumulative 0-based nozzle group offset for `extruderIndex0Based`, summing
+// max(1, cap.maxNozzleCount) across all preceding extruders.
+int extruderGroupBase(const MultiNozzleProfile &profile, int extruderIndex0Based)
+{
+  int base = 0;
+  const int limit = std::min(extruderIndex0Based, int(profile.extruders.size()));
+  for (int e = 0; e < limit; ++e)
+    base += std::max(1, profile.extruders[size_t(e)].maxNozzleCount);
+  return base;
+}
 }  // namespace
 
 MultiNozzleProfile MultiNozzleService::profileFromConfig(
@@ -306,36 +317,19 @@ std::vector<int> MultiNozzleService::autoAssignNozzleMap(
   std::vector<int> out(extruderMap.size(), 0);
   // The nozzle list is ordered (upstream build_nozzle_list / NozzleInfo
   // group_id ordering): extruder-major, then volume type. Group id = the
-  // index of the extruder's first nozzle satisfying the filament's volume.
-  // Group ids stay 0-based over the FULL nozzle list (upstream NozzleInfo
-  // group_id semantics, MultiNozzleUtils.hpp:35).
-  int runningGroups = 0;
-  std::vector<int> extruderBase(size_t(profile.extruders.size()), 0);
-  for (size_t e = 0; e < profile.extruders.size(); ++e)
-  {
-    extruderBase[e] = runningGroups;
-    runningGroups += std::max(1, profile.extruders[e].maxNozzleCount);
-  }
+  // cumulative 0-based nozzle offset of the assigned extruder across the full
+  // nozzle list (upstream NozzleInfo group_id semantics, MultiNozzleUtils.hpp:35).
   for (size_t f = 0; f < extruderMap.size(); ++f)
   {
     const int extruderId = extruderMap[f];
     if (extruderId < 1 || extruderId > int(profile.extruders.size()))
       continue;
-    const NozzleCapability &cap = profile.extruders[size_t(extruderId - 1)];
-    const int preferred =
-        f < volumeMap.size() ? volumeMap[f] : -1;
-    // Single-nozzle extruder: the group id is extruder-1 (upstream
-    // get_nozzle_group_id in the slice_info writer, bbs_3mf.cpp:8918-8923).
-    if (cap.maxNozzleCount <= 1)
-    {
-      out[f] = extruderId - 1;
-      continue;
-    }
-    // Cluster: base of the extruder's group block; a Hybrid/cluster extruder
-    // exposes one group per sub-nozzle — pick the base (the concrete
-    // sub-nozzle split is the engine grouping's job at slice time).
+    const int preferred = f < volumeMap.size() ? volumeMap[f] : -1;
+    // Single-nozzle extruders and clusters both start at the cumulative group
+    // offset of preceding extruders so a single-nozzle extruder after a cluster
+    // never collides with the cluster's group block.
     Q_UNUSED(preferred)
-    out[f] = extruderBase[size_t(extruderId - 1)];
+    out[f] = extruderGroupBase(profile, extruderId - 1);
   }
   return out;
 }
@@ -367,9 +361,12 @@ QStringList MultiNozzleService::validateAssignment(
     const std::vector<FilamentRequirement> &requirements)
 {
   QStringList warnings;
-  const int extruderCount = std::max(1, profile.extruders.size() > 0
-                                            ? int(profile.extruders.size())
-                                            : 1);
+  if (profile.extruders.empty())
+  {
+    warnings << QStringLiteral("printer profile has no extruders");
+    return warnings;
+  }
+  const int extruderCount = int(profile.extruders.size());
   if (extruderMap.empty())
   {
     warnings << QStringLiteral("filament map is empty");
@@ -424,13 +421,13 @@ QStringList MultiNozzleService::validateAssignment(
                       .arg(req.preferredVolumeType)
                       .arg(extruderId)
                       .arg(cap.volumeType);
-    // Nozzle-group validity: the 0-based group must exist on the assigned
-    // extruder (single-nozzle extruders keep group == extruder-1).
+    // Nozzle-group validity: the 0-based group must fall within the assigned
+    // extruder's cumulative group range.
     if (f < nozzleMap.size())
     {
       const int group = nozzleMap[size_t(f)];
-      const int minGroup = extruderId - 1;
-      const int maxGroup = extruderId - 2 + std::max(1, cap.maxNozzleCount);
+      const int minGroup = extruderGroupBase(profile, extruderId - 1);
+      const int maxGroup = minGroup + std::max(1, cap.maxNozzleCount) - 1;
       if (group < 0 || group < minGroup || group > maxGroup)
         warnings << QStringLiteral("filament %1 maps to nozzle group %2 which "
                                    "does not belong to extruder %3")

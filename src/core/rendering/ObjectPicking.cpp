@@ -81,8 +81,9 @@ ObjectPicking::Hit ObjectPicking::pick(
                         const quint32 ia = indices.at(t);
                         const quint32 ib = indices.at(t + 1);
                         const quint32 ic = indices.at(t + 2);
-                        if (int(ia) >= vertices.size() || int(ib) >= vertices.size()
-                            || int(ic) >= vertices.size())
+                        if (size_t(ia) >= size_t(vertices.size())
+                            || size_t(ib) >= size_t(vertices.size())
+                            || size_t(ic) >= size_t(vertices.size()))
                           continue;
                         emitTriangle(vertices.at(int(ia)), vertices.at(int(ib)),
                                      vertices.at(int(ic)));

@@ -260,6 +260,15 @@ void RhiViewportRenderer::initialize(QRhiCommandBuffer *cb)
   m_bedBoldFillBufferUploaded = false;
   m_sinkingContourBufferUploaded = false;
   m_bedAxesBuffersUploaded = false;
+  m_selectionCenterBufferUploaded = false;
+  m_brimEarsMarkerBufferUploaded = false;
+  m_variableLayerHeightOverlayUploaded = false;
+  m_cutContourOverlayBufferUploaded = false;
+  m_measureOverlayBufferUploaded = false;
+  m_flattenHoverBufferUploaded = false;
+  m_conflictPlaneBufferUploaded = false;
+  m_embossFrameBufferUploaded = false;
+  m_embossFrameDirty = true;
   // S2: the retired m_frameCount<=3 force window, expressed as registry
   // state. Seeding re-arms every channel this canvas routes (plus the full
   // payload, which re-runs the scene sub-buffer granularity once), so the
@@ -604,18 +613,12 @@ void RhiViewportRenderer::releaseRenderPassDependentResources()
   m_previewMarkerInstancedPipeline.reset();
   m_modelLitPipeline.reset();
   m_modelLitBlendPipeline.reset();
-  if (m_modelP3Pipeline) {
-    m_modelP3Pipeline->deleteLater();
-    m_modelP3Pipeline = nullptr;
-  }
-  if (m_modelP3BlendPipeline) {
-    m_modelP3BlendPipeline->deleteLater();
-    m_modelP3BlendPipeline = nullptr;
-  }
-  if (m_modelP3IndexedPipeline) {
-    m_modelP3IndexedPipeline->deleteLater();
-    m_modelP3IndexedPipeline = nullptr;
-  }
+  delete m_modelP3Pipeline;
+  m_modelP3Pipeline = nullptr;
+  delete m_modelP3BlendPipeline;
+  m_modelP3BlendPipeline = nullptr;
+  delete m_modelP3IndexedPipeline;
+  m_modelP3IndexedPipeline = nullptr;
   m_modelP3IndexedPipelineSrb = nullptr;
   // O1 (TINT): ghost tint pipeline rides the main render pass descriptor.
   m_modelGhostTintPipeline.reset();
@@ -701,18 +704,12 @@ void RhiViewportRenderer::releaseResources()
   m_bedTextureVertexCount = 0;
   m_modelLitPipeline.reset();
   m_modelLitBlendPipeline.reset();
-  if (m_modelP3Pipeline) {
-    m_modelP3Pipeline->deleteLater();
-    m_modelP3Pipeline = nullptr;
-  }
-  if (m_modelP3BlendPipeline) {
-    m_modelP3BlendPipeline->deleteLater();
-    m_modelP3BlendPipeline = nullptr;
-  }
-  if (m_modelP3IndexedPipeline) {
-    m_modelP3IndexedPipeline->deleteLater();
-    m_modelP3IndexedPipeline = nullptr;
-  }
+  delete m_modelP3Pipeline;
+  m_modelP3Pipeline = nullptr;
+  delete m_modelP3BlendPipeline;
+  m_modelP3BlendPipeline = nullptr;
+  delete m_modelP3IndexedPipeline;
+  m_modelP3IndexedPipeline = nullptr;
   m_modelNormalBuffer.reset();
   m_modelNormalBufferBytes = 0;
   releaseInstancedModelResources();
@@ -732,6 +729,10 @@ void RhiViewportRenderer::releaseResources()
   m_bedModelMeshBytes.clear();
   m_bedModelUploaded = false;
   m_bedModelTopY = 0.f;
+  m_bedModelBakeKey = 0;
+  m_syncedBedModelBakeKey = 0;
+  m_bedModelBaseGeneration = -1;
+  m_bedModelGeneration = 0;
   releaseBedTypeParts();
   // Phase 68: gizmo pipelines + vertex buffer.
   m_gizmoLinePipeline.reset();
@@ -769,6 +770,14 @@ void RhiViewportRenderer::releaseResources()
   m_paintDraws.clear();
   m_hollowMarkerBuffer.reset();   // Phase HOLLOW
   m_advancedCutMarkerBuffer.reset();  // v5.13
+  m_brimEarsMarkerBuffer.reset();
+  m_variableLayerHeightOverlayBuffer.reset();
+  m_cutContourOverlayBuffer.reset();
+  m_collisionVolumeFaceBuffer.reset();
+  m_collisionVolumeEdgeBuffer.reset();
+  m_sequentialClearanceOutlineBuffer.reset();
+  m_sequentialClearanceFillBuffer.reset();
+  m_sequentialHeightFillBuffer.reset();
   m_measureOverlayBuffer.reset();
   m_flattenHoverBuffer.reset();
   m_brushCursorBuffer.reset();    // Phase 121 (PAINT-03)
@@ -784,10 +793,8 @@ void RhiViewportRenderer::releaseResources()
   // resource -- the invisible-sphere lesson). ensureBatchMatrixSrb /
   // ensureBatchTintSrbs rebuild everything lazily on the next use. Every
   // member may be null here (a no-RHI harness never created them).
-  if (m_batchMatrixSrb) {
-    m_batchMatrixSrb->deleteLater();
-    m_batchMatrixSrb = nullptr;
-  }
+  delete m_batchMatrixSrb;
+  m_batchMatrixSrb = nullptr;
   m_batchMatrixCount = -1;
   m_batchMatrixUbo.reset();
   m_batchMatrixUboBytes = 0;
@@ -889,6 +896,9 @@ void RhiViewportRenderer::releaseResources()
   m_paintOverlayBufferUploaded = false;   // Phase 121 (PAINT-02)
   m_hollowMarkerBufferUploaded = false;   // Phase HOLLOW
   m_advancedCutMarkerBufferUploaded = false;   // v5.13
+  m_brimEarsMarkerBufferUploaded = false;
+  m_variableLayerHeightOverlayUploaded = false;
+  m_cutContourOverlayBufferUploaded = false;
   m_measureOverlayBufferUploaded = false;
   m_flattenHoverBufferUploaded = false;
   m_assemblyConnectorBufferUploaded = false;  // Phase 91
@@ -919,6 +929,7 @@ void RhiViewportRenderer::releaseResources()
   m_bedAxesBuffersUploaded = false;
   m_navigatorFillBufferBytes = 0;
   m_bedLimitBufferBytes = 0;
+  m_bedLimitVertexCount = 0;
   m_modelVertexBufferBytes = 0;
   m_highlightVertexBufferBytes = 0;
   m_cameraUniformBufferBytes = 0;
@@ -934,6 +945,22 @@ void RhiViewportRenderer::releaseResources()
   m_paintOverlayBufferBytes = 0;   // Phase 121 (PAINT-02)
   m_hollowMarkerBufferBytes = 0;   // Phase HOLLOW
   m_advancedCutMarkerBufferBytes = 0;   // v5.13
+  m_brimEarsMarkerBufferBytes = 0;
+  m_brimEarsMarkerVertexCount = 0;
+  m_variableLayerHeightOverlayBufferBytes = 0;
+  m_variableLayerHeightOverlayVertexCount = 0;
+  m_cutContourOverlayBufferBytes = 0;
+  m_cutContourOverlayVertexCount = 0;
+  m_collisionVolumeFaceBufferBytes = 0;
+  m_collisionVolumeFaceVertexCount = 0;
+  m_collisionVolumeEdgeBufferBytes = 0;
+  m_collisionVolumeEdgeVertexCount = 0;
+  m_sequentialClearanceOutlineBytes = 0;
+  m_sequentialClearanceOutlineVertexCount = 0;
+  m_sequentialClearanceFillBytes = 0;
+  m_sequentialClearanceFillVertexCount = 0;
+  m_sequentialHeightFillBytes = 0;
+  m_sequentialHeightFillVertexCount = 0;
   m_measureOverlayBufferBytes = 0;
   m_flattenHoverBufferBytes = 0;
   m_brushCursorBufferBytes = 0;    // Phase 121 (PAINT-03)

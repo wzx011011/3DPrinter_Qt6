@@ -102,6 +102,10 @@ void AppSettingsService::clearAll()
     settings_->clear();
     settings_->sync();
     loadSettings();
+    emit bedConfigChanged();
+    emit cloudSettingsChanged();
+    emit primitiveSizeSettingsChanged();
+    emit cloneAutoArrangeChanged();
 }
 
 void AppSettingsService::resetToDefaults()

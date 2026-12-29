@@ -45,6 +45,7 @@ public:
     quint32 builds = 0;
     quint32 uploads = 0;
     quint64 uploadBytes = 0;
+    quint64 directBytes = 0;
     qint64 buildUs = 0;
     qint64 stagingUs = 0;
     qint64 enqueueUs = 0;
@@ -74,6 +75,11 @@ public:
 private:
   struct Staging;
   std::shared_ptr<Staging> pending_;
+  // Pending QRhi resources never leave the render thread. The worker
+  // retains only the memory backing them until its release publication.
+  Entry pendingBuffers_;
+  void makeRoom(quint64 bytes);
+  void prepareDestinations(const PreviewRenderPackage &package);
   // While a superseded job drains, only the most recent request is kept.
   std::weak_ptr<Staging> building_;
   const quint64 maxBytes_;

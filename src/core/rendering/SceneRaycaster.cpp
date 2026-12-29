@@ -38,6 +38,10 @@ SceneRaycaster::raycasterFor(int objectIndex, int volumeIndex)
   try {
     rc = std::make_shared<MeshRaycaster>(std::move(its));
   } catch (const std::invalid_argument &) {
+    // Negative-cache invalid meshes so subsequent hover picks do not re-scan
+    // the mesh and throw on every mouse move; invalidate()/invalidateVolume()
+    // clears this entry on mesh reload.
+    m_cache.emplace(key, nullptr);
     return nullptr; // An invalid volume must not prevent picking other volumes.
   }
   m_cache.emplace(key, rc);
@@ -97,13 +101,11 @@ SceneRaycasterHit SceneRaycaster::hitTest(
 
     // Lift the mesh-local result back into world space for the consumer.
     const Slic3r::Vec3d worldPos = cand.worldTransform * localHit.position.cast<double>();
-    // Normal: the inverse-transpose of the linear part would be strictly
-    // correct under non-uniform scaling; upstream uses trafo.linear() *
-    // normal in closest_hit callers, so we match that. Phase 114/115 deal
-    // with uniform-scale + rotation only (model instance transforms), where
-    // linear() is exact.
+    // Transform normals with the inverse-transpose of the linear part so
+    // non-uniform scaling preserves surface orthogonality (and outward
+    // orientation under mirroring).
     const Slic3r::Vec3d worldNrm =
-        (cand.worldTransform.linear() * localHit.normal.cast<double>());
+        inv.linear().transpose() * localHit.normal.cast<double>();
 
     // Closest-hit reduction across candidate volumes (MR-04). Comparing
     // squared distance from the world ray origin keeps this metric-free.

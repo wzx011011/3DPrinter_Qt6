@@ -13,6 +13,7 @@
 #include <libslic3r/miniz_extension.hpp>
 
 #include "IsolatedTestProfile.h"
+#include "core/services/MixedFilamentService.h"
 #include "core/services/ProjectService.h"
 #include "core/services/SliceArtifactExtractor.h"
 #include "core/services/SliceService.h"
@@ -21,6 +22,7 @@
 #include <QXmlStreamReader>
 #include <QtTest>
 
+#include <clocale>
 #include <utility>
 
 namespace
@@ -928,6 +930,41 @@ private slots:
     QVERIFY2(scene.project.exportGcode3mf(0, path, scene.slice.plateOutputPath(0), scene.slice.plateSliceInfos()),
              qPrintable(scene.project.lastError()));
     checkArchive(path, {{1, plain}});
+  }
+
+  void effectiveGradientCurveIsLocaleIndependent()
+  {
+    const char *prevLocale = std::setlocale(LC_NUMERIC, nullptr);
+    const std::string savedLocale = prevLocale ? prevLocale : "C";
+    const auto restoreLocale = qScopeGuard([&] {
+      std::setlocale(LC_NUMERIC, savedLocale.c_str());
+    });
+    // Switch to a comma-decimal locale when installed on the host so any
+    // locale-sensitive sscanf regression is caught directly.
+    if (!std::setlocale(LC_NUMERIC, "de_DE.UTF-8"))
+      std::setlocale(LC_NUMERIC, "fr_FR.UTF-8");
+
+    const QVariantList anchors = OWzx::MixedFilamentService::effectiveGradientCurve(
+        QString(), QStringLiteral("0.9,0.1"));
+    QCOMPARE(anchors.size(), 2);
+    QVERIFY(std::abs(anchors.at(0).toMap().value(QStringLiteral("y")).toDouble() - 0.9) < 1e-4);
+    QVERIFY(std::abs(anchors.at(1).toMap().value(QStringLiteral("y")).toDouble() - 0.1) < 1e-4);
+  }
+
+  void findFixedMixedSlotRejectsGradientSlots()
+  {
+    const QStringList isMixed{QStringLiteral("1"), QStringLiteral("1")};
+    const QStringList components{QStringLiteral("1,2"), QStringLiteral("1,2")};
+    const QStringList ratios{QStringLiteral("0.5000,0.5000"), QStringLiteral("0.5000,0.5000")};
+    const QStringList onlyGradient{QStringLiteral("1"), QStringLiteral("1")};
+    const QStringList firstGradientSecondFixed{QStringLiteral("1"), QStringLiteral("0")};
+
+    QCOMPARE(OWzx::MixedFilamentService::findFixedMixedSlot(
+                 isMixed, components, ratios, {1, 2}, {50, 50}, onlyGradient),
+             -1);
+    QCOMPARE(OWzx::MixedFilamentService::findFixedMixedSlot(
+                 isMixed, components, ratios, {1, 2}, {50, 50}, firstGradientSecondFixed),
+             1);
   }
 };
 

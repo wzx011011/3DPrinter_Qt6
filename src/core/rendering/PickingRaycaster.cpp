@@ -1,3 +1,7 @@
+// Include TBB before Qt's emit macro.
+#include <tbb/parallel_for.h>
+#include <tbb/task_group.h>
+#include "core/util/ScratchVector.h"
 #include "PickingRaycaster.h"
 
 #include "PickingPrimitives.h"
@@ -12,9 +16,11 @@
 #include <cstring>
 #include <limits>
 #include <thread>
+#include <utility>
 
 namespace
 {
+constexpr unsigned int kMaxWorkers = 8;
 constexpr int kMaxLeafSize = 8;
 constexpr int kMaxDepth = 64;
 constexpr int kBinCount = 8;
@@ -26,7 +32,17 @@ constexpr int kFrontierMaxDepth = 6;
 unsigned int workerThreadCount()
 {
   const unsigned int hw = std::thread::hardware_concurrency();
-  return std::min(8u, std::max(1u, hw));
+  return std::min(kMaxWorkers, std::max(1u, hw));
+}
+
+// Keep logical partitions and the order of reductions independent of
+// scheduler order. Use the engine pool instead of starting OS threads for
+// each tree node and each partition pass.
+template<class Fn>
+void runPartitions(unsigned int count, const Fn &fn)
+{
+  tbb::task_group_context context(tbb::task_group_context::isolated);
+  tbb::parallel_for(0u, count, fn, context);
 }
 
 template <typename Fn>
@@ -41,22 +57,11 @@ void parallelForChunks(size_t count, unsigned int maxThreads, Fn &&fn)
     return;
   }
 
-  std::vector<std::thread> workers;
-  workers.reserve(threads - 1);
   const size_t chunk = (count + threads - 1) / threads;
-  for (unsigned int t = 1; t < threads; ++t) {
+  runPartitions(threads, [&](unsigned int t) {
     const size_t begin = size_t(t) * chunk;
-    if (begin >= count)
-      break;
-    const size_t end = std::min(count, begin + chunk);
-    workers.emplace_back([t, threads, begin, end, &fn]() {
-      fn(t, threads, begin, end);
-    });
-  }
-  const size_t mainEnd = std::min(count, chunk);
-  fn(0u, threads, size_t(0), mainEnd);
-  for (std::thread &w : workers)
-    w.join();
+    fn(t, threads, begin, std::min(count, begin + chunk));
+  });
 }
 
 // PERF (pick_ray): finite-check-free twins of the PickingPrimitives math for
@@ -381,84 +386,35 @@ int chooseAndPartitionSplit(const TriInfo *tris,
     const float plane = centroidMin[bestAxis]
         + float(bestSplit + 1) * extents[bestAxis] / float(kBinCount);
     if (parallelTmp != nullptr && threads > 1 && count >= kParallelPartitionThreshold) {
-      std::vector<int> localLeftCounts(threads, 0);
-      std::vector<size_t> chunkStarts(threads, 0);
-      std::vector<size_t> chunkEnds(threads, 0);
-      unsigned int actualThreads = 0;
-      {
-        const unsigned int used = std::min<unsigned int>(
-            threads, static_cast<unsigned int>(std::max(1, count / 4096)));
-        actualThreads = used;
-        const size_t step = (size_t(count) + used - 1) / used;
-        std::vector<std::thread> workers;
-        workers.reserve(used - 1);
-        for (unsigned int t = 0; t < used; ++t) {
-          const size_t b = size_t(t) * step;
-          if (b >= size_t(count)) {
-            actualThreads = t;
-            break;
-          }
-          const size_t e = std::min(size_t(count), b + step);
-          chunkStarts[t] = b;
-          chunkEnds[t] = e;
-          if (t > 0) {
-            workers.emplace_back([&, t, b, e]() {
-              int c = 0;
-              for (size_t i = b; i < e; ++i) {
-                if (tris[orderData[size_t(first) + i]].centroid[bestAxis] < plane)
-                  ++c;
-              }
-              localLeftCounts[t] = c;
-            });
-          }
-        }
-        int c0 = 0;
-        for (size_t i = chunkStarts[0]; i < chunkEnds[0]; ++i) {
-          if (tris[orderData[size_t(first) + i]].centroid[bestAxis] < plane)
-            ++c0;
-        }
-        localLeftCounts[0] = c0;
-        for (std::thread &w : workers)
-          w.join();
+      // Both passes use the same logical chunks. Prefix offsets preserve
+      // the input order on both sides, even for coincident centroids.
+      struct Partition { int left = 0; size_t lo = 0; };
+      std::array<Partition, kMaxWorkers> parts{};
+      const auto goesLeft = [&](int ordinal) {
+        return tris[ordinal].centroid[bestAxis] < plane;
+      };
+      const int *order = orderData + first;
+      parallelForChunks(size_t(count), threads,
+                        [&](unsigned int t, unsigned int, size_t begin, size_t end) {
+        int left = 0;
+        for (size_t i = begin; i < end; ++i)
+          left += goesLeft(order[i]);
+        parts[t].left = left;
+      });
+      for (unsigned int t = 0; t < threads; ++t) {
+        parts[t].lo = size_t(leftCount);
+        leftCount += parts[t].left;
       }
-
-      int totalLeft = 0;
-      for (unsigned int t = 0; t < actualThreads; ++t)
-        totalLeft += localLeftCounts[t];
-      leftCount = totalLeft;
-
-      if (totalLeft > 0 && totalLeft < count) {
-        std::vector<size_t> leftOff(actualThreads, 0);
-        std::vector<size_t> rightOff(actualThreads, 0);
-        size_t curL = 0;
-        size_t curR = size_t(totalLeft);
-        for (unsigned int t = 0; t < actualThreads; ++t) {
-          const size_t n = chunkEnds[t] - chunkStarts[t];
-          leftOff[t] = curL;
-          rightOff[t] = curR;
-          curL += size_t(localLeftCounts[t]);
-          curR += (n - size_t(localLeftCounts[t]));
-        }
-
-        std::vector<std::thread> workers;
-        workers.reserve(actualThreads > 0 ? actualThreads - 1 : 0);
-        auto scatterRange = [&](unsigned int t) {
-          size_t lo = leftOff[t];
-          size_t ro = rightOff[t];
-          for (size_t i = chunkStarts[t]; i < chunkEnds[t]; ++i) {
-            const int ord = orderData[size_t(first) + i];
-            if (tris[ord].centroid[bestAxis] < plane)
-              parallelTmp[lo++] = ord;
-            else
-              parallelTmp[ro++] = ord;
+      if (leftCount > 0 && leftCount < count) {
+        parallelForChunks(size_t(count), threads,
+                          [&](unsigned int t, unsigned int, size_t begin, size_t end) {
+          size_t lo = parts[t].lo;
+          size_t hi = size_t(leftCount) + begin - lo;
+          for (size_t i = begin; i < end; ++i) {
+            const int ordinal = order[i];
+            parallelTmp[goesLeft(ordinal) ? lo++ : hi++] = ordinal;
           }
-        };
-        for (unsigned int t = 1; t < actualThreads; ++t)
-          workers.emplace_back(scatterRange, t);
-        scatterRange(0);
-        for (std::thread &w : workers)
-          w.join();
-
+        });
         std::memcpy(orderData + first, parallelTmp, size_t(count) * sizeof(int));
       }
     } else {
@@ -490,8 +446,8 @@ int chooseAndPartitionSplit(const TriInfo *tris,
 
 struct PickingRaycaster::BuildScratch
 {
-  std::vector<TriInfo> tris;
-  std::vector<int> parallelTmp;
+  OWzx::ScratchVector<TriInfo> tris;
+  OWzx::ScratchVector<int> parallelTmp;
 };
 
 struct PickingRaycaster::FrontierTask
@@ -554,25 +510,44 @@ int PickingRaycaster::buildRangeLocal(const BuildScratch &scratch,
 
 void PickingRaycaster::buildFromScratch(BuildScratch &scratch, bool buildBatchLookup)
 {
+  auto finishLeafLookups = [&](unsigned int threads) {
+    if (buildBatchLookup) {
+      m_leafTriangleCornerStart.resize(size_t(m_triangleCount));
+      m_leafTriangleBatch.resize(size_t(m_triangleCount));
+      parallelForChunks(size_t(m_triangleCount), threads,
+                        [&](unsigned int, unsigned int, size_t begin, size_t end) {
+                          for (size_t k = begin; k < end; ++k) {
+                            const int ordinal = m_triangleOrder[k];
+                            m_leafTriangleBatch[k] = m_triangleBatch[size_t(ordinal)];
+                            m_leafTriangleCornerStart[k] = m_triangleCornerStart[size_t(ordinal)];
+                          }
+                        });
+      return;
+    }
+
+    // The chunk BVH needs only corner starts in leaf order. The partition
+    // permutation has reached that order already, so convert it in place.
+    int *const order = m_triangleOrder.data();
+    const int *const cornerStarts = m_triangleCornerStart.empty()
+        ? nullptr : m_triangleCornerStart.data();
+    parallelForChunks(size_t(m_triangleCount), threads,
+                      [&](unsigned int, unsigned int, size_t begin, size_t end) {
+                        if (cornerStarts) {
+                          for (size_t k = begin; k < end; ++k)
+                            order[k] = cornerStarts[size_t(order[k])];
+                        } else {
+                          for (size_t k = begin; k < end; ++k)
+                            order[k] = int(size_t(order[k]) * 3);
+                        }
+                      });
+    m_leafTriangleCornerStart = std::move(m_triangleOrder);
+  };
+
   const unsigned int threads = workerThreadCount();
   if (m_triangleCount < kParallelBuildThreshold || threads <= 1) {
     m_nodes.reserve(size_t(m_triangleCount / 3 + 64));
     buildRangeLocal(scratch, m_triangleOrder.data(), m_nodes, 0, m_triangleCount, 0);
-
-    m_leafTriangleCornerStart.resize(size_t(m_triangleCount));
-    if (buildBatchLookup) {
-      m_leafTriangleBatch.resize(size_t(m_triangleCount));
-      for (int k = 0; k < m_triangleCount; ++k) {
-        const int ordinal = m_triangleOrder[size_t(k)];
-        m_leafTriangleBatch[size_t(k)] = m_triangleBatch[size_t(ordinal)];
-        m_leafTriangleCornerStart[size_t(k)] = m_triangleCornerStart[size_t(ordinal)];
-      }
-    } else {
-      for (int k = 0; k < m_triangleCount; ++k) {
-        const int ordinal = m_triangleOrder[size_t(k)];
-        m_leafTriangleCornerStart[size_t(k)] = m_triangleCornerStart[size_t(ordinal)];
-      }
-    }
+    finishLeafLookups(1);
     return;
   }
 
@@ -650,7 +625,7 @@ void PickingRaycaster::buildFromScratch(BuildScratch &scratch, bool buildBatchLo
 
   expandTop(expandTop, 0, m_triangleCount, 0);
   // Release partition scratch before parallel subtree allocation to keep RSS flat.
-  std::vector<int>().swap(scratch.parallelTmp);
+  OWzx::ScratchVector<int>().swap(scratch.parallelTmp);
 
   // Phase 2: Sort tasks largest-first (LPT) and build subtrees into thread-local buffers.
   if (!tasks.empty()) {
@@ -684,13 +659,7 @@ void PickingRaycaster::buildFromScratch(BuildScratch &scratch, bool buildBatchLo
       }
     };
 
-    std::vector<std::thread> workers;
-    workers.reserve(activeWorkers > 0 ? activeWorkers - 1 : 0);
-    for (unsigned int w = 1; w < activeWorkers; ++w)
-      workers.emplace_back(runWorker, w);
-    runWorker(0);
-    for (std::thread &w : workers)
-      w.join();
+    runPartitions(activeWorkers, runWorker);
 
     // Phase 3: Merge thread-local node vectors into m_nodes and patch parent links.
     std::vector<int> workerOffsets(activeWorkers, 0);
@@ -725,27 +694,8 @@ void PickingRaycaster::buildFromScratch(BuildScratch &scratch, bool buildBatchLo
     }
   }
 
-  // Phase 4: Parallel scatter of leaf lookup arrays.
-  m_leafTriangleCornerStart.resize(size_t(m_triangleCount));
-  if (buildBatchLookup) {
-    m_leafTriangleBatch.resize(size_t(m_triangleCount));
-    parallelForChunks(size_t(m_triangleCount), threads,
-                      [&](unsigned int, unsigned int, size_t b, size_t e) {
-                        for (size_t k = b; k < e; ++k) {
-                          const int ordinal = m_triangleOrder[k];
-                          m_leafTriangleBatch[k] = m_triangleBatch[size_t(ordinal)];
-                          m_leafTriangleCornerStart[k] = m_triangleCornerStart[size_t(ordinal)];
-                        }
-                      });
-  } else {
-    parallelForChunks(size_t(m_triangleCount), threads,
-                      [&](unsigned int, unsigned int, size_t b, size_t e) {
-                        for (size_t k = b; k < e; ++k) {
-                          const int ordinal = m_triangleOrder[k];
-                          m_leafTriangleCornerStart[k] = m_triangleCornerStart[size_t(ordinal)];
-                        }
-                      });
-  }
+  // Phase 4: Materialize leaf lookup arrays.
+  finishLeafLookups(threads);
 }
 
 void PickingRaycaster::build(const QList<PrepareSceneData::ModelVertex> &vertices,
@@ -810,7 +760,6 @@ void PickingRaycaster::build(const QList<PrepareSceneData::ModelVertex> &vertice
         m_triangleBatch.resize(baseTri + batchTris);
         m_triangleCornerStart.resize(baseTri + batchTris);
         m_triangleOrder.resize(baseTri + batchTris);
-        std::vector<uint8_t> validMask(batchTris, 1);
         std::atomic<bool> anyInvalid{false};
 
         parallelForChunks(
@@ -821,9 +770,10 @@ void PickingRaycaster::build(const QList<PrepareSceneData::ModelVertex> &vertice
                 const quint32 ia = indexBase[t];
                 const quint32 ib = indexBase[t + 1];
                 const quint32 ic = indexBase[t + 2];
-                if (int(ia) >= vertexCount || int(ib) >= vertexCount
-                    || int(ic) >= vertexCount) {
-                  validMask[tri] = 0;
+                if (size_t(ia) >= size_t(vertexCount)
+                    || size_t(ib) >= size_t(vertexCount)
+                    || size_t(ic) >= size_t(vertexCount)) {
+                  m_triangleOrder[baseTri + tri] = -1;
                   anyInvalid.store(true, std::memory_order_relaxed);
                   continue;
                 }
@@ -833,7 +783,7 @@ void PickingRaycaster::build(const QList<PrepareSceneData::ModelVertex> &vertice
                 if (!std::isfinite(a.x) || !std::isfinite(a.y) || !std::isfinite(a.z)
                     || !std::isfinite(bV.x) || !std::isfinite(bV.y) || !std::isfinite(bV.z)
                     || !std::isfinite(c.x) || !std::isfinite(c.y) || !std::isfinite(c.z)) {
-                  validMask[tri] = 0;
+                  m_triangleOrder[baseTri + tri] = -1;
                   anyInvalid.store(true, std::memory_order_relaxed);
                   continue;
                 }
@@ -855,7 +805,7 @@ void PickingRaycaster::build(const QList<PrepareSceneData::ModelVertex> &vertice
         if (anyInvalid.load(std::memory_order_acquire)) {
           size_t writeIdx = baseTri;
           for (size_t tri = 0; tri < batchTris; ++tri) {
-            if (!validMask[tri])
+            if (m_triangleOrder[baseTri + tri] < 0)
               continue;
             const size_t srcIdx = baseTri + tri;
             if (writeIdx != srcIdx) {
@@ -878,8 +828,9 @@ void PickingRaycaster::build(const QList<PrepareSceneData::ModelVertex> &vertice
         const quint32 ia = indexBase[t];
         const quint32 ib = indexBase[t + 1];
         const quint32 ic = indexBase[t + 2];
-        if (int(ia) >= vertexCount || int(ib) >= vertexCount
-            || int(ic) >= vertexCount)
+        if (size_t(ia) >= size_t(vertexCount)
+            || size_t(ib) >= size_t(vertexCount)
+            || size_t(ic) >= size_t(vertexCount))
           continue;
         const PrepareSceneData::ModelVertex &a = vertBase[int(ia)];
         const PrepareSceneData::ModelVertex &b = vertBase[int(ib)];
@@ -1110,9 +1061,7 @@ void PickingRaycaster::buildPositions(const std::vector<float> &positions,
 
   if (triEstimate >= kParallelBuildThreshold) {
     scratch.tris.resize(triEstimate);
-    m_triangleCornerStart.resize(triEstimate);
     m_triangleOrder.resize(triEstimate);
-    std::vector<uint8_t> validMask(triEstimate, 1);
     std::atomic<bool> anyInvalid{false};
 
     parallelForChunks(triEstimate, workerThreadCount(),
@@ -1124,7 +1073,7 @@ void PickingRaycaster::buildPositions(const std::vector<float> &positions,
                           const quint32 ic = indexData[t + 2];
                           if (size_t(ia) >= vertexCount || size_t(ib) >= vertexCount
                               || size_t(ic) >= vertexCount) {
-                            validMask[tri] = 0;
+                            m_triangleOrder[tri] = -1;
                             anyInvalid.store(true, std::memory_order_relaxed);
                             continue;
                           }
@@ -1137,7 +1086,7 @@ void PickingRaycaster::buildPositions(const std::vector<float> &positions,
                           if (!std::isfinite(ax) || !std::isfinite(ay) || !std::isfinite(az)
                               || !std::isfinite(bx) || !std::isfinite(by) || !std::isfinite(bz)
                               || !std::isfinite(cx) || !std::isfinite(cy) || !std::isfinite(cz)) {
-                            validMask[tri] = 0;
+                            m_triangleOrder[tri] = -1;
                             anyInvalid.store(true, std::memory_order_relaxed);
                             continue;
                           }
@@ -1150,25 +1099,25 @@ void PickingRaycaster::buildPositions(const std::vector<float> &positions,
                                            (ay + by + cy) * (1.0f / 3.0f),
                                            (az + bz + cz) * (1.0f / 3.0f)};
                           scratch.tris[tri] = info;
-                          m_triangleCornerStart[tri] = int(t);
                           m_triangleOrder[tri] = int(tri);
                         }
                       });
 
     if (anyInvalid.load(std::memory_order_acquire)) {
+      // Valid input has cornerStart == 3 * ordinal. Keep an explicit lookup
+      // only when filtering breaks that identity.
+      m_triangleCornerStart.reserve(triEstimate);
       size_t writeIdx = 0;
       for (size_t tri = 0; tri < triEstimate; ++tri) {
-        if (!validMask[tri])
+        if (m_triangleOrder[tri] < 0)
           continue;
-        if (writeIdx != tri) {
+        if (writeIdx != tri)
           scratch.tris[writeIdx] = scratch.tris[tri];
-          m_triangleCornerStart[writeIdx] = m_triangleCornerStart[tri];
-        }
+        m_triangleCornerStart.push_back(int(tri * 3));
         m_triangleOrder[writeIdx] = int(writeIdx);
         ++writeIdx;
       }
       scratch.tris.resize(writeIdx);
-      m_triangleCornerStart.resize(writeIdx);
       m_triangleOrder.resize(writeIdx);
     }
   } else {
@@ -1215,8 +1164,7 @@ void PickingRaycaster::buildPositions(const std::vector<float> &positions,
 
   buildFromScratch(scratch, /*buildBatchLookup=*/false);
 
-  // Free intermediate build-order arrays; traversal reads only leaf arrays.
-  std::vector<int>().swap(m_triangleOrder);
+  // The permutation now lives in the leaf array.
   std::vector<int>().swap(m_triangleCornerStart);
 }
 

@@ -540,8 +540,12 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
     // Batch 3A: the ghost-shell raft offset rides the package (upstream
     // SlicingParameters::object_print_z_min; shells raise by it when raft
     // layers are active, GCodeViewer.cpp:3146-3155).
-    m_shellZOffsetMm = previewSnap && previewSnap->package
+    const float nextShellZOffsetMm = previewSnap && previewSnap->package
         ? previewSnap->package->shellZOffsetMm : 0.f;
+    if (nextShellZOffsetMm != m_shellZOffsetMm) {
+      m_shellZOffsetMm = nextShellZOffsetMm;
+      m_instancedModelFrameDirty = true;
+    }
     if (previewSnap && previewSnap->package) {
       if (prevGeometryChanged) {
         m_syncedPreviewGeometryRevision = incomingPreviewGeomRev;
@@ -711,6 +715,19 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
     m_cutPlaneDirty = true;
     m_cutPlaneFillBufferUploaded = false;
     m_cutPlaneOutlineBufferUploaded = false;
+  }
+  const bool embossModeChanged =
+      (m_gizmoMode == RhiViewport::GizmoEmboss)
+      != (prevGizmoMode == RhiViewport::GizmoEmboss);
+  const bool embossTargetChanged =
+      modelGenerationChanged || m_instancedModelFrameDirty
+      || prevSelectedSourceObjectIndex != m_prepareScene.selectedSourceObjectIndex()
+      || prevSelectedSourceObjectIndices != m_prepareScene.selectedSourceObjectIndices()
+      || m_gizmoCenter != prevGizmoCenter;
+  if (embossModeChanged
+      || (m_gizmoMode == RhiViewport::GizmoEmboss && embossTargetChanged)) {
+    m_embossFrameDirty = true;
+    m_prepareScene.markDirty(PrepareSceneData::DirtyGizmoBuffer);
   }
 
   const bool prevShowWipeTower = m_showWipeTower;

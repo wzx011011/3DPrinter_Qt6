@@ -1065,17 +1065,6 @@ bool PrepareSceneData::parseIndexedMeshV3(const QByteArray &meshData,
       batch.bounds = ModelBounds{bMinX, bMinY, bMinZ, bMaxX, bMaxY, bMaxZ};
       boundsStarted = true;
       batch.vertexCount = vertexCount;
-      if (!m_hasModelBounds) {
-        m_modelBounds = batch.bounds;
-        m_hasModelBounds = true;
-      } else {
-        m_modelBounds.minX = std::min(m_modelBounds.minX, bMinX);
-        m_modelBounds.minY = std::min(m_modelBounds.minY, bMinY);
-        m_modelBounds.minZ = std::min(m_modelBounds.minZ, bMinZ);
-        m_modelBounds.maxX = std::max(m_modelBounds.maxX, bMaxX);
-        m_modelBounds.maxY = std::max(m_modelBounds.maxY, bMaxY);
-        m_modelBounds.maxZ = std::max(m_modelBounds.maxZ, bMaxZ);
-      }
     } else {
       batch.vertexCount = 0;
     }
@@ -1107,6 +1096,20 @@ bool PrepareSceneData::parseIndexedMeshV3(const QByteArray &meshData,
           batch.bounds.maxY = std::max(batch.bounds.maxY, worldPoint.y());
           batch.bounds.maxZ = std::max(batch.bounds.maxZ, worldPoint.z());
         }
+      }
+    }
+
+    if (boundsStarted) {
+      if (!m_hasModelBounds) {
+        m_modelBounds = batch.bounds;
+        m_hasModelBounds = true;
+      } else {
+        m_modelBounds.minX = std::min(m_modelBounds.minX, batch.bounds.minX);
+        m_modelBounds.minY = std::min(m_modelBounds.minY, batch.bounds.minY);
+        m_modelBounds.minZ = std::min(m_modelBounds.minZ, batch.bounds.minZ);
+        m_modelBounds.maxX = std::max(m_modelBounds.maxX, batch.bounds.maxX);
+        m_modelBounds.maxY = std::max(m_modelBounds.maxY, batch.bounds.maxY);
+        m_modelBounds.maxZ = std::max(m_modelBounds.maxZ, batch.bounds.maxZ);
       }
     }
 
@@ -1429,7 +1432,7 @@ void PrepareSceneData::expandIndexedToSoupImpl()
   const int vertexTotal = int(m_modelVertices.size());
   for (int i = 0; i < indexTotal; ++i) {
     const quint32 corner = idx[i];
-    if (int(corner) >= vertexTotal) {
+    if (size_t(corner) >= size_t(vertexTotal)) {
       // parseIndexedMeshV3 already validates corners; this guard keeps the
       // expansion total against any future producer regression.
       clearModelGeometry();
@@ -2377,7 +2380,7 @@ void PrepareSceneData::setInstanceTransforms(
     return;
 
   const int batchCount = m_modelBatches.size();
-  const bool fullRecompose = batchWorldTransforms.size() != batchCount;
+  const bool fullRecompose = batchWorldTransforms.size() != m_batchWorldTransforms.size();
   bool anyChanged = false;
   // FIX5M-B3: volume-local mode keeps the vertices untouched -- the per-
   // batch channel matrix IS the transform (upstream GLVolume semantics).
@@ -2388,13 +2391,13 @@ void PrepareSceneData::setInstanceTransforms(
   if (m_meshVolumeLocal) {
     for (int batchIndex = 0; batchIndex < batchCount; ++batchIndex) {
       ModelBatch &batch = m_modelBatches[batchIndex];
-      const int blobIdx = batch.blobIndex;
-      const QMatrix4x4 &next = fullRecompose
-          ? batchWorldTransforms.value(blobIdx)
-          : batchWorldTransforms.at(blobIdx);
-      if (!fullRecompose && next == m_batchWorldTransforms.at(blobIdx))
+      const int xformIdx = (batch.blobIndex >= 0) ? batch.blobIndex : batchIndex;
+      const bool inNext = (xformIdx >= 0 && xformIdx < batchWorldTransforms.size());
+      const bool inPrev = (xformIdx >= 0 && xformIdx < m_batchWorldTransforms.size());
+      const QMatrix4x4 next = inNext ? batchWorldTransforms.at(xformIdx) : QMatrix4x4();
+      const QMatrix4x4 previous = inPrev ? m_batchWorldTransforms.at(xformIdx) : QMatrix4x4();
+      if (!fullRecompose && inNext && inPrev && next == previous)
         continue;
-      const QMatrix4x4 previous = m_batchWorldTransforms.value(blobIdx);
       // Handedness flip: the winding lives in the index triples (the
       // vertices are volume-local), so flip them in place.
       if (!m_metadataOnlySnapshot && batch.indexCount >= 3
@@ -2455,7 +2458,8 @@ void PrepareSceneData::setInstanceTransforms(
           }
         }
       }
-      m_batchWorldTransforms[blobIdx] = next;
+      if (inPrev)
+        m_batchWorldTransforms[xformIdx] = next;
       anyChanged = true;
     }
   } else {
@@ -2463,12 +2467,14 @@ void PrepareSceneData::setInstanceTransforms(
     // the previous channel composition; apply only the delta
     // (next * previous^-1) to the resident world-space vertices.
   for (int batchIndex = 0; batchIndex < batchCount; ++batchIndex) {
-    const QMatrix4x4 &next = fullRecompose
-        ? batchWorldTransforms.value(batchIndex)
-        : batchWorldTransforms.at(batchIndex);
-    if (!fullRecompose && next == m_batchWorldTransforms.at(batchIndex))
-      continue; // untouched batch: no vertex recompose, no bounds rebuild
     ModelBatch &batch = m_modelBatches[batchIndex];
+    const int xformIdx = (batch.blobIndex >= 0) ? batch.blobIndex : batchIndex;
+    const bool inNext = (xformIdx >= 0 && xformIdx < batchWorldTransforms.size());
+    const bool inPrev = (xformIdx >= 0 && xformIdx < m_batchWorldTransforms.size());
+    const QMatrix4x4 next = inNext ? batchWorldTransforms.at(xformIdx) : QMatrix4x4();
+    const QMatrix4x4 previous = inPrev ? m_batchWorldTransforms.at(xformIdx) : QMatrix4x4();
+    if (!fullRecompose && inNext && inPrev && next == previous)
+      continue; // untouched batch: no vertex recompose, no bounds rebuild
     // m_modelVertices already hold the batch composed through the PREVIOUS
     // channel matrix, so the in-place recompose must apply only the change
     // from previous to next (next * previous^-1). Applying `next` itself
@@ -2482,11 +2488,11 @@ void PrepareSceneData::setInstanceTransforms(
         m_batchVertexRevisions[batchIndex] = ++m_batchDataRevisionCounter;
       ++m_batchDataGeneration;
       anyChanged = true;
-      m_batchWorldTransforms[batchIndex] = next;
+      if (inPrev)
+        m_batchWorldTransforms[xformIdx] = next;
       continue;
     }
 
-    const QMatrix4x4 previous = m_batchWorldTransforms.value(batchIndex);
     bool previousInvertible = false;
     const QMatrix4x4 previousInverse = previous.inverted(&previousInvertible);
     const QMatrix4x4 delta = previousInvertible ? next * previousInverse : next;
@@ -2500,7 +2506,8 @@ void PrepareSceneData::setInstanceTransforms(
       m_batchVertexRevisions[batchIndex] = ++m_batchDataRevisionCounter;
     ++m_batchDataGeneration;
     anyChanged = true;
-    m_batchWorldTransforms[batchIndex] = next;
+    if (inPrev)
+      m_batchWorldTransforms[xformIdx] = next;
   }
   }
 

@@ -1,7 +1,9 @@
 #include "../RhiViewportRenderer.h"
+#include "../RhiDeviceContext.h"
 #include "../RhiViewport.h"
 #include "core/rendering/SceneRenderStore.h"
 
+#include <QByteArray>
 #include <QMatrix4x4>
 #include <QSet>
 #include <QVector3D>
@@ -11,6 +13,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <utility>
 
 namespace
@@ -223,7 +226,11 @@ void brightenColorHsl(float &r, float &g, float &b, float multiplier)
     h /= 6.0f;
   }
   l = std::min(l + 0.25f, 1.0f);
-  const float q = l * (1.0f + s) - l * s;
+  if (s == 0.0f) {
+    r = g = b = l;
+    return;
+  }
+  const float q = (l < 0.5f) ? l * (1.0f + s) : (l + s - l * s);
   const float p = 2.0f * l - q;
   const auto hueToRgb = [p, q](float t) {
     if (t < 0.0f) t += 1.0f;
@@ -236,6 +243,18 @@ void brightenColorHsl(float &r, float &g, float &b, float multiplier)
   r = hueToRgb(h + 1.0f / 3.0f);
   g = hueToRgb(h);
   b = hueToRgb(h - 1.0f / 3.0f);
+}
+
+// A fresh shared Metal index buffer can consume the existing CPU indices
+// directly. Other backends keep QRhi's owning snapshot for deferred upload.
+void uploadIndices(QRhiResourceUpdateBatch *updates, QRhiBuffer *buffer,
+                   const std::vector<quint32> &indices)
+{
+  const quint32 bytes = quint32(indices.size() * sizeof(quint32));
+  if (auto mapping = OWzx::RhiDeviceContext::initialWriteMapping(buffer))
+    std::memcpy(mapping.get(), indices.data(), bytes);
+  else
+    updates->uploadStaticBuffer(buffer, 0, bytes, indices.data());
 }
 
 void syncChunkGpuCache(
@@ -274,35 +293,44 @@ void syncChunkGpuCache(
       // The chunk carries a parallel normal stream when the crease-aware
       // generator produced one; a legacy/empty stream uploads zero normals so
       // the fragment stage falls back to the derivative face normals.
-      const quint32 vertexCount = quint32(chunk.vertexCount());
-      const bool haveNormals = chunk.normals.size() >= size_t(vertexCount) * 3;
-      std::vector<float> interleaved(size_t(vertexCount) * 6);
-      for (quint32 v = 0; v < vertexCount; ++v) {
-        interleaved[size_t(v) * 6 + 0] = chunk.positions[size_t(v) * 3 + 0];
-        interleaved[size_t(v) * 6 + 1] = chunk.positions[size_t(v) * 3 + 1];
-        interleaved[size_t(v) * 6 + 2] = chunk.positions[size_t(v) * 3 + 2];
-        if (haveNormals) {
-          interleaved[size_t(v) * 6 + 3] = chunk.normals[size_t(v) * 3 + 0];
-          interleaved[size_t(v) * 6 + 4] = chunk.normals[size_t(v) * 3 + 1];
-          interleaved[size_t(v) * 6 + 5] = chunk.normals[size_t(v) * 3 + 2];
-        }
-      }
-      const quint32 posBytes = quint32(interleaved.size() * sizeof(float));
-      const quint32 posAlloc = align4(posBytes);
-      entry.posVb.reset(rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::VertexBuffer, posAlloc));
-      if (!entry.posVb || !entry.posVb->create())
+      const size_t vertexCount = size_t(chunk.vertexCount());
+      constexpr size_t xyzBytes = 3 * sizeof(float);
+      constexpr size_t vertexStride = 2 * xyzBytes;
+      if (vertexCount > std::numeric_limits<quint32>::max() / vertexStride
+          || chunk.indices.size() > std::numeric_limits<quint32>::max() / sizeof(quint32))
         continue;
-      entry.posVbBytes = posAlloc;
-      updates->uploadStaticBuffer(entry.posVb.get(), 0, posBytes, interleaved.data());
+      const quint32 vertexBytes = quint32(vertexCount * vertexStride);
+      entry.posVb = OWzx::RhiDeviceContext::createImmutableGeometry(
+          rhi, QRhiBuffer::VertexBuffer, vertexBytes);
+      if (!entry.posVb)
+        continue;
+      entry.posVbBytes = vertexBytes;
 
       const quint32 idxBytes = quint32(chunk.indices.size() * sizeof(quint32));
       const quint32 idxAlloc = align4(idxBytes);
-      entry.lod0Ib.reset(rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::IndexBuffer, idxAlloc));
-      if (!entry.lod0Ib || !entry.lod0Ib->create())
+      entry.lod0Ib = OWzx::RhiDeviceContext::createImmutableGeometry(
+          rhi, QRhiBuffer::IndexBuffer, idxAlloc);
+      if (!entry.lod0Ib)
         continue;
       entry.lod0IbBytes = idxAlloc;
       entry.lod0IndexCount = quint32(chunk.indices.size());
-      updates->uploadStaticBuffer(entry.lod0Ib.get(), 0, idxBytes, chunk.indices.data());
+
+      // Interleave once into the final destination when it is CPU visible.
+      auto mapping = OWzx::RhiDeviceContext::initialWriteMapping(entry.posVb.get());
+      QByteArray interleaved;
+      if (!mapping)
+        interleaved.resizeForOverwrite(vertexBytes);
+      char *dst = mapping ? mapping.get() : interleaved.data();
+      const bool haveNormals = chunk.normals.size() >= vertexCount * 3;
+      constexpr float zeroNormal[3] = {};
+      for (size_t v = 0; v < vertexCount; ++v, dst += vertexStride) {
+        std::memcpy(dst, chunk.positions.data() + v * 3, xyzBytes);
+        std::memcpy(dst + xyzBytes, haveNormals ? chunk.normals.data() + v * 3 : zeroNormal,
+                    xyzBytes);
+      }
+      if (!mapping)
+        updates->uploadStaticBuffer(entry.posVb.get(), 0, std::move(interleaved));
+      uploadIndices(updates, entry.lod0Ib.get(), chunk.indices);
 
       it = cache.emplace(chunk.chunkId, std::move(entry)).first;
     }
@@ -310,16 +338,16 @@ void syncChunkGpuCache(
     RhiViewportRenderer::ChunkGpuEntry &entry = it->second;
     if (!entry.lod1Ib && chunk.hasLod1()) {
       const std::vector<quint32> *lod1 = chunk.lod1Indices();
-      if (lod1 && lod1->size() >= 3) {
+      if (lod1 && lod1->size() >= 3
+          && lod1->size() <= std::numeric_limits<quint32>::max() / sizeof(quint32)) {
         const quint32 lod1Bytes = quint32(lod1->size() * sizeof(quint32));
         const quint32 lod1Alloc = align4(lod1Bytes);
-        entry.lod1Ib.reset(rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::IndexBuffer, lod1Alloc));
-        if (entry.lod1Ib && entry.lod1Ib->create()) {
+        entry.lod1Ib = OWzx::RhiDeviceContext::createImmutableGeometry(
+            rhi, QRhiBuffer::IndexBuffer, lod1Alloc);
+        if (entry.lod1Ib) {
           entry.lod1IbBytes = lod1Alloc;
           entry.lod1IndexCount = quint32(lod1->size());
-          updates->uploadStaticBuffer(entry.lod1Ib.get(), 0, lod1Bytes, lod1->data());
-        } else {
-          entry.lod1Ib.reset();
+          uploadIndices(updates, entry.lod1Ib.get(), *lod1);
         }
       }
     }

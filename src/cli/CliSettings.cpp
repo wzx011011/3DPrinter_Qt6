@@ -103,16 +103,31 @@ bool CliRunner::extractConfigOverrides(const QStringList &rawArgs,
             filteredArgs.append(rawArgs.mid(i));
             break;
         }
-        const QString name = arg.mid(2);
-        if (i + 1 >= rawArgs.size()
-            || (rawArgs.at(i + 1).startsWith(QLatin1Char('-'))
-                && rawArgs.at(i + 1).length() > 1
-                && !rawArgs.at(i + 1).at(1).isDigit())) {
-            QTextStream err(stderr);
-            err << "Error: option --" << name << " requires a value\n";
-            return false;
+        const QString body = arg.mid(2);
+        const qsizetype eqPos = body.indexOf(QLatin1Char('='));
+        QString name;
+        QString value;
+        bool hasInlineValue = false;
+        if (eqPos >= 0) {
+            name = body.left(eqPos);
+            value = body.mid(eqPos + 1);
+            hasInlineValue = true;
+            if (name.isEmpty()) {
+                QTextStream(stderr) << "Error: unknown option: " << arg << "\n";
+                return false;
+            }
+        } else {
+            name = body;
+            if (i + 1 >= rawArgs.size()
+                || (rawArgs.at(i + 1).startsWith(QLatin1Char('-'))
+                    && rawArgs.at(i + 1).length() > 1
+                    && !rawArgs.at(i + 1).at(1).isDigit())) {
+                QTextStream err(stderr);
+                err << "Error: option --" << name << " requires a value\n";
+                return false;
+            }
+            value = rawArgs.at(i + 1);
         }
-        const QString value = rawArgs.at(i + 1);
         const auto *def = optionDefinition(name);
         if (!def) {
             QTextStream(stderr) << "Error: unknown option: --" << name << "\n";
@@ -123,7 +138,8 @@ bool CliRunner::extractConfigOverrides(const QStringList &rawArgs,
             return false;
         }
         configOverrides_.insert(QString::fromStdString(def->opt_key), value);
-        ++i;
+        if (!hasInlineValue)
+            ++i;
     }
     return true;
 }

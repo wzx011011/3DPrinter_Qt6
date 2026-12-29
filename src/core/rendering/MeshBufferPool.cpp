@@ -102,45 +102,38 @@ std::shared_ptr<const MeshChunk> MeshChunk::create(
   chunk->volMatrix = volMatrix;
   chunk->localLeftHanded = localLeftHanded;
   chunk->watertight = watertight;
-  chunk->positions = std::move(positions);
   chunk->localBounds = localBounds;
 
-  const size_t vcount = chunk->positions.size() / 3;
-  bool validIndices = vcount > 0 && indices.size() >= 3 && (indices.size() % 3) == 0;
-  if (validIndices) {
-    for (quint32 idx : indices) {
-      if (size_t(idx) >= vcount) {
-        validIndices = false;
-        break;
-      }
-    }
+  const size_t vcount = positions.size() / 3;
+  if (vcount == 0 || indices.size() < 3 || (indices.size() % 3) != 0)
+    return chunk;
+  for (quint32 idx : indices) {
+    if (size_t(idx) >= vcount)
+      return chunk;
   }
-  if (validIndices) {
-    chunk->indices.resize(indices.size());
-    meshopt_optimizeVertexCache(chunk->indices.data(),
-                                indices.data(),
-                                indices.size(),
-                                vcount);
-    std::vector<float> compactPositions(vcount * 3);
-    const size_t uniqueVerts = meshopt_optimizeVertexFetch(
-        compactPositions.data(),
-        chunk->indices.data(),
-        chunk->indices.size(),
-        chunk->positions.data(),
-        vcount,
-        3 * sizeof(float));
-    compactPositions.resize(uniqueVerts * 3);
-    chunk->positions = std::move(compactPositions);
-    // Batch 4B: crease-aware smooth vertex normals, computed on the FINAL
-    // (vertex-fetch compacted) vertex order so the GPU upload consumes the
-    // exact arrays without a second remap. The generator may append split
-    // vertices for sharp-crease corners; the pick BVH and LOD1 builders run
-    // lazily afterwards on these same arrays, so pick == draw still holds.
-    OWzx::SmoothNormals::computeCreaseAwareNormals(
-        chunk->positions, chunk->indices, chunk->normals);
-  } else {
-    chunk->indices = std::move(indices);
-  }
+
+  chunk->indices.resize(indices.size());
+  meshopt_optimizeVertexCache(chunk->indices.data(),
+                              indices.data(),
+                              indices.size(),
+                              vcount);
+  std::vector<quint32>().swap(indices);
+
+  chunk->positions.resize(vcount * 3);
+  const size_t uniqueVerts = meshopt_optimizeVertexFetch(
+      chunk->positions.data(),
+      chunk->indices.data(),
+      chunk->indices.size(),
+      positions.data(),
+      vcount,
+      3 * sizeof(float));
+  std::vector<float>().swap(positions);
+  chunk->positions.resize(uniqueVerts * 3);
+
+  // Normals run on the final fetch order. Sharp creases may append split
+  // vertices, and the pick BVH and LOD1 builders use those same arrays.
+  OWzx::SmoothNormals::computeCreaseAwareNormals(
+      chunk->positions, chunk->indices, chunk->normals);
   return chunk;
 }
 

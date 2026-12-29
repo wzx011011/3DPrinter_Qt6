@@ -4,6 +4,7 @@
 #include "IsolatedTestProfile.h"
 #include "core/ai/AppToolRegistry.h"
 #include "core/services/ExportDestination.h"
+#include "core/services/GCodePostProcessor.h"
 #include "core/services/PreviewRenderPackage.h"
 #include "core/services/ProjectService.h"
 #include "core/services/SliceArtifactExtractor.h"
@@ -852,6 +853,53 @@ private slots:
     run(0);
   }
 #endif
+
+  void postProcessorDrainsLargeOutputAndDetectsCrash()
+  {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString gcode = dir.filePath(QStringLiteral("sample.gcode"));
+    QVERIFY(writeNew(gcode, QByteArrayLiteral("G1 X0 Y0\n")));
+
+#ifdef Q_OS_WIN
+    const QString noisyScript = dir.filePath(QStringLiteral("noisy.cmd"));
+    QVERIFY(writeNew(noisyScript,
+                     QByteArrayLiteral("@echo off\r\n"
+                                       "powershell -NoProfile -Command \""
+                                       "$s = 'A' * 1024; "
+                                       "for ($i = 0; $i -lt 160; $i++) { "
+                                       "[Console]::Out.WriteLine($s); "
+                                       "[Console]::Error.WriteLine($s) }\"\r\n")));
+    const QString noisyCmd = QStringLiteral("\"%1\"").arg(QDir::toNativeSeparators(noisyScript));
+    const QString crashCmd = QStringLiteral(
+        "powershell -NoProfile -Command \"[Environment]::FailFast('test crash')\"");
+#else
+    const QString noisyScript = dir.filePath(QStringLiteral("noisy.sh"));
+    QVERIFY(writeNew(noisyScript,
+                     QByteArrayLiteral("head -c 163840 /dev/zero | tr '\\0' 'A'\n"
+                                       "head -c 163840 /dev/zero | tr '\\0' 'B' >&2\n"
+                                       "exit 0\n")));
+    const QString noisyCmd = QStringLiteral("/bin/sh '%1'").arg(
+        QString(noisyScript).replace(QLatin1Char('\''), QStringLiteral("'\\''")));
+    const QString crashCmd = QStringLiteral("kill -9 $$ #");
+#endif
+
+    // Verify large stdout/stderr (>128 KiB each) drains without pipe deadlock
+    // even when cancel is null.
+    const OWzx::GCodePostProcessOutcome noisyOutcome =
+        OWzx::GCodePostProcessor::runScripts({noisyCmd}, gcode, {}, QStringLiteral("File"),
+                                             gcode, nullptr);
+    QVERIFY2(noisyOutcome.ok, qPrintable(noisyOutcome.error));
+    QVERIFY(noisyOutcome.ranScripts);
+
+    // Verify a crashing script (CrashExit) is never treated as success.
+    const OWzx::GCodePostProcessOutcome crashOutcome =
+        OWzx::GCodePostProcessor::runScripts({crashCmd}, gcode, {}, QStringLiteral("File"),
+                                             gcode, nullptr);
+    QVERIFY(!crashOutcome.ok);
+    QVERIFY(crashOutcome.ranScripts);
+    QVERIFY(!crashOutcome.error.isEmpty());
+  }
 };
 
 QTEST_MAIN(SliceExportSafetyTests)

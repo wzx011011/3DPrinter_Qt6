@@ -7,6 +7,7 @@
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <vector>
 
 #include "core/rendering/SceneRenderStore.h"
@@ -176,17 +177,29 @@ struct PreviewLayerRange
   int moveBase = -1;
 };
 
-// Byte arrays own the exact QRhi upload payload. The worker also builds
-// the layer runs in one pass, without a second per-instance layer vector.
+// Optional exclusive, write-once destinations. The owner keeps memory alive
+// through cancellation. No device object is accessed by the CPU packer.
+struct PreviewUploadTarget {
+  std::shared_ptr<char> data;
+  quint32 capacity = 0;
+};
+struct PreviewUploadTargets {
+  PreviewUploadTarget extrusions, lines, markers;
+};
+
+// Without a matching destination the byte array owns the entire payload.
+// Layer runs are built in the same pass in both cases.
 struct PreviewUploadStream {
   QByteArray bytes;
+  bool writtenDirectly = false;
   std::vector<PreviewLayerRange> layers;
   quint32 count = 0;
 };
 struct PreviewUpload {
   PreviewUploadStream extrusions, lines, markers;
 };
-PreviewUpload buildPreviewUpload(const PreviewRenderPackage &pkg, const std::atomic_bool &cancelled);
+PreviewUpload buildPreviewUpload(const PreviewRenderPackage &pkg, const std::atomic_bool &cancelled,
+                                 const PreviewUploadTargets &targets = {});
 
 // Contiguous instanced draw range for one [layerLow, layerHigh] query.
 struct PreviewInstanceDrawRange

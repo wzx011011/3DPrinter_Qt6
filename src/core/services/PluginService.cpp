@@ -180,9 +180,10 @@ void PluginService::discoverPlugins()
       cap.typeKey = capObj.value(QStringLiteral("typeKey")).toString();
       cap.canRun = capObj.value(QStringLiteral("canRun")).toBool(false);
       cap.hasConfig = capObj.value(QStringLiteral("hasConfig")).toBool(false);
-      cap.defaultConfig = capObj.value(QStringLiteral("config")).toString();
-      if (cap.hasConfig && cap.defaultConfig.isEmpty())
-        cap.defaultConfig = builtinCapabilityConfig(cap.name);
+      cap.manifestDefaultConfig = capObj.value(QStringLiteral("config")).toString();
+      if (cap.hasConfig && cap.manifestDefaultConfig.isEmpty())
+        cap.manifestDefaultConfig = builtinCapabilityConfig(cap.name);
+      cap.defaultConfig = cap.manifestDefaultConfig;
       entry.capabilities.append(cap);
     }
 
@@ -505,9 +506,8 @@ bool PluginService::uninstallPlugin(int idx)
   // 然后重扫注册表。目录已不存在的遗留状态行只清理持久化状态。
   QDir pluginDir(pluginPath);
   if (pluginDir.exists()) {
-    const QDir root(m_pluginsRoot);
-    const QString cleanRoot = QDir::cleanPath(m_pluginsRoot);
-    const QString cleanPath = QDir::cleanPath(pluginPath);
+    const QString cleanRoot = QDir::cleanPath(QDir(m_pluginsRoot).absolutePath());
+    const QString cleanPath = QDir::cleanPath(pluginDir.absolutePath());
     if (cleanRoot.isEmpty() || cleanPath == cleanRoot ||
         !cleanPath.startsWith(cleanRoot + QLatin1Char('/'))) {
       emit statusMessage(tr("无法确定插件目录"), QStringLiteral("warn"));
@@ -520,6 +520,7 @@ bool PluginService::uninstallPlugin(int idx)
     }
     discoverPlugins();
     loadFromSettings();
+    saveToSettings();
     emit stateChanged();
     emit statusMessage(tr("已卸载 %1").arg(pluginName), QStringLiteral("success"));
     return true;
@@ -661,10 +662,11 @@ QVariantMap PluginService::restoreCapabilityConfig(int idx, const QString &name)
   for (auto &cap : m_plugins[idx].capabilities) {
     if (cap.name != name || !cap.hasConfig)
       continue;
-    // Q10-2: restores the capability's own built-in defaults from the SAME
-    // shared table manifest defaults fall back to -- the literals previously
-    // lived in multiple places and could drift.
-    cap.defaultConfig = builtinCapabilityConfig(cap.name);
+    // Restore the immutable manifest default config, falling back to the
+    // built-in table only when the manifest did not declare one.
+    cap.defaultConfig = cap.manifestDefaultConfig.isEmpty()
+        ? builtinCapabilityConfig(cap.name)
+        : cap.manifestDefaultConfig;
     saveToSettings();
     emit stateChanged();
     emit statusMessage(tr("已恢复能力 %1 的默认配置").arg(name),
@@ -691,21 +693,25 @@ QVariantMap PluginService::runPluginAction(int idx, const QString &action)
   if (idx < 0 || idx >= m_plugins.size())
     return report(tr("插件不存在"), QStringLiteral("error"));
 
-  // Copy the display name up front: uninstallPlugin() below mutates the
-  // registry row this report describes.
+  // Copy display metadata up front: uninstallPlugin() mutates m_plugins.
   const QString pluginName = m_plugins[idx].name;
+  const QString pluginPath = m_plugins[idx].localPath;
   if (action == QLatin1String("delete_plugin")) {
     // The QML layer shows the wxMessageBox-equivalent YES/NO confirm
     // before dispatching (upstream delete_local_plugin,
     // PluginsDialog.cpp:1109-1118); uninstallPlugin() carries the
     // statusMessage.
-    uninstallPlugin(idx);
+    if (!uninstallPlugin(idx))
+      return report(tr("卸载失败：无法删除插件目录 %1").arg(pluginPath),
+                    QStringLiteral("error"));
     return report(tr("已删除插件包 %1").arg(pluginName), QStringLiteral("success"));
   }
   if (action == QLatin1String("unsubscribe_plugin")) {
     // Same confirm gating on the QML side (upstream
     // unsubscribe_cloud_plugin, PluginsDialog.cpp:1146-1152).
-    uninstallPlugin(idx);
+    if (!uninstallPlugin(idx))
+      return report(tr("卸载失败：无法删除插件目录 %1").arg(pluginPath),
+                    QStringLiteral("error"));
     return report(tr("已取消订阅 %1").arg(pluginName), QStringLiteral("success"));
   }
   if (action == QLatin1String("open_folder")) {

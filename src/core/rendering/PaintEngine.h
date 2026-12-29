@@ -263,17 +263,14 @@ public:
   // Drop every cached selector. Call on model change (load / cut / boolean /
   // simplify / drill / orient / arrange / delete-object). The next paintAt()
   // lazily rebuilds only the volumes it touches.
-  void invalidate() { m_cache.clear(); }
+  void invalidate();
 
   // Drop every cached selector for one object (all its volumes). Used on
   // gizmo-exit cleanup (clearPaintOnObject) so a re-enter rebuilds fresh.
   void clearObject(int objectIndex);
 
   // Drop the cache entry for a single volume (granular invalidation).
-  void invalidateVolume(int objectIndex, int volumeIndex)
-  {
-    m_cache.erase(volumeKey(objectIndex, volumeIndex));
-  }
+  void invalidateVolume(int objectIndex, int volumeIndex);
 
   // Serialize the per-volume paint state (TriangleSelector.hpp:357). Returns
   // nullopt if no selector exists for the pair. The wiring to 3MF save/load
@@ -300,22 +297,32 @@ public:
       int objectIndex, int volumeIndex) const;
 
 private:
+  class PaintSelector;
   using Key = std::pair<int, int>;
+
+  static bool facetStartInSelectorRange(const Slic3r::TriangleSelector &selector,
+                                        int facetStart);
 
   static Key volumeKey(int objectIndex, int volumeIndex)
   {
     return std::make_pair(objectIndex, volumeIndex);
   }
 
-  // One cache entry bundles the TriangleSelector with the shared_ptr that
+  // One cache entry bundles the PaintSelector with the shared_ptr that
   // keeps its TriangleMesh reference alive. The shared_ptr MUST be held for
   // the selector's whole lifetime (TriangleSelector.hpp:477 stores a const
   // TriangleMesh& -- if the TriangleMesh is destroyed first, the reference
-  // dangles).
+  // dangles). Storing unique_ptr<PaintSelector> avoids deleting the derived
+  // type through Slic3r::TriangleSelector's non-virtual destructor.
   struct CacheEntry
   {
+    CacheEntry();
+    ~CacheEntry();
+    CacheEntry(CacheEntry &&) noexcept;
+    CacheEntry &operator=(CacheEntry &&) noexcept;
+
     std::shared_ptr<const Slic3r::TriangleMesh> mesh;  // keeps mesh alive
-    std::unique_ptr<Slic3r::TriangleSelector>   selector;
+    std::unique_ptr<PaintSelector>              selector;
   };
 
   VolumeMeshFn m_meshSource;

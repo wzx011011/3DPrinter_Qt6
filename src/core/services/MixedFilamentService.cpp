@@ -9,7 +9,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <exception>
 #include <limits>
 #include <string>
@@ -219,16 +218,23 @@ QVariantList effectiveGradientCurve(const QString &curveText, const QString &ran
 
   // Linear fallback over the stored range (upstream mixed_gradient_curve
   // tail): "start,end" in (0,1), default 0.1 -> 0.9.
+  // Parse with Qt's locale-independent QString::toDouble (always C locale)
+  // rather than std::sscanf, which fails under comma-decimal locales.
   double start = Slic3r::kGradientMinRatio, end = Slic3r::kGradientMaxRatio;
-  const std::string rangeStd = toStd(rangeText);
-  if (!rangeStd.empty())
+  if (!rangeText.isEmpty())
   {
-    float v0 = 0.f, v1 = 0.f;
-    if (std::sscanf(rangeStd.c_str(), "%f,%f", &v0, &v1) == 2 && v0 > 0.f && v0 < 1.f
-        && v1 > 0.f && v1 < 1.f)
+    const QStringList parts = rangeText.split(QLatin1Char(','));
+    if (parts.size() == 2)
     {
-      start = v0;
-      end = v1;
+      bool ok0 = false, ok1 = false;
+      const double v0 = parts.at(0).trimmed().toDouble(&ok0);
+      const double v1 = parts.at(1).trimmed().toDouble(&ok1);
+      if (ok0 && ok1 && std::isfinite(v0) && std::isfinite(v1)
+          && v0 > 0.0 && v0 < 1.0 && v1 > 0.0 && v1 < 1.0)
+      {
+        start = v0;
+        end = v1;
+      }
     }
   }
   return QVariantList{gradientAnchor(0.0, start), gradientAnchor(1.0, end)};
@@ -382,19 +388,22 @@ QVariantMap validateMixedFilamentParams(const QVariantList &isMixed,
 
 int findFixedMixedSlot(const QStringList &isMixedFlags, const QStringList &components,
                        const QStringList &ratios, const QList<int> &components1Based,
-                       const QList<int> &weightsPercent)
+                       const QList<int> &weightsPercent,
+                       const QStringList &gradientFlags)
 {
-  const std::string compStr = toStd(MixedFilamentService::formatComponents(components1Based));
-  const std::string ratioStr = toStd(MixedFilamentService::formatRatios(weightsPercent));
+  const QString compStr = MixedFilamentService::formatComponents(components1Based);
+  const QString ratioStr = MixedFilamentService::formatRatios(weightsPercent);
   for (int i = 0; i < isMixedFlags.size(); ++i)
   {
     if (!flagAt(isMixedFlags, i))
       continue;
     // A gradient slot never matches (its ratio drifts layer to layer).
+    if (flagAt(gradientFlags, i))
+      continue;
     if (i < components.size()
         && !components.at(i).isEmpty()
-        && components.at(i) == fromStd(compStr)
-        && ratios.value(i) == fromStd(ratioStr))
+        && components.at(i) == compStr
+        && ratios.value(i) == ratioStr)
       return i;
   }
   return -1;

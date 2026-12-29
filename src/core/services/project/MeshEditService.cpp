@@ -207,6 +207,8 @@ Slic3r::ModelObjectCutAttributes planeCutAttributes(int keepMode,
 // offset instead of passing through the middle.
 Slic3r::Vec3d cutCenterRel(const Slic3r::ModelObject *obj)
 {
+  if (!obj || obj->volumes.empty() || obj->instances.empty() || !obj->instances.front())
+    return Slic3r::Vec3d::Zero();
   return obj->instance_bounding_box(0).center() - obj->instances.front()->get_offset();
 }
 // Shared cut-plane frame for every cut path (plain, rotated, groove,
@@ -356,7 +358,7 @@ int ProjectService::cutObjectWithGroove(int objectIndex, int axis, double positi
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
     return -1;
   auto *obj = model_->objects[size_t(objectIndex)];
-  if (!obj || obj->volumes.empty())
+  if (!obj || obj->volumes.empty() || obj->instances.empty() || !obj->instances.front())
     return -1;
 
   try
@@ -471,7 +473,7 @@ bool ProjectService::hasValidGroove(int objectIndex, int axis, double position,
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
     return false;
   const Slic3r::ModelObject *obj = model_->objects[size_t(objectIndex)];
-  if (!obj || obj->volumes.empty() || obj->instances.empty())
+  if (!obj || obj->volumes.empty() || obj->instances.empty() || !obj->instances.front())
     return false;
 
   OWzx::CutGroove::Params params;
@@ -883,6 +885,7 @@ int ProjectService::booleanCombineObjectVolumes(int objectIndex)
     newObj->layer_config_ranges.swap(obj->layer_config_ranges);
 
     model_->delete_object(size_t(objectIndex));
+    m_grooveRaycastCache.clear();
 
     {
       QHash<int, QHash<QString, QVariant>> shiftedOverrides;
@@ -914,28 +917,69 @@ int ProjectService::booleanCombineObjectVolumes(int objectIndex)
     // Plate instance membership follows the moved object index.
     if (m_plateList)
     {
+      int targetPlate = -1;
+      for (int pi = 0; pi < m_plateList->plateCount(); ++pi)
+      {
+        const OWzx::PartPlate *p = m_plateList->plate(pi);
+        if (!p) continue;
+        if (p->containsInstance(objectIndex, 0))
+        {
+          targetPlate = pi;
+          break;
+        }
+        if (targetPlate < 0 && p->hasObject(objectIndex))
+          targetPlate = pi;
+      }
       for (int pi = 0; pi < m_plateList->plateCount(); ++pi)
       {
         OWzx::PartPlate *p = m_plateList->plate(pi);
         if (!p) continue;
         std::set<std::pair<int, int>> rebuilt;
+        std::set<std::pair<int, int>> rebuiltOutside;
         bool touched = false;
+        bool hadCombined = false;
         for (const auto &pair : p->objToInstanceSet())
         {
+          const bool wasOutside = p->instanceOutsideSet().count(pair) > 0;
           if (pair.first == objectIndex)
           {
-            rebuilt.insert({newIndex, pair.second});
             touched = true;
+            hadCombined = true;
+            if (pi == targetPlate)
+            {
+              rebuilt.insert({newIndex, 0});
+              if (wasOutside)
+                rebuiltOutside.insert({newIndex, 0});
+            }
             continue;
           }
+          if (pair.first > objectIndex)
+            touched = true;
           const int adj = pair.first > objectIndex ? pair.first - 1 : pair.first;
           rebuilt.insert({adj, pair.second});
+          if (wasOutside)
+            rebuiltOutside.insert({adj, pair.second});
         }
         if (touched)
         {
+          const auto main = p->thumbnail(), top = p->topThumbnail();
+          const auto pick = p->pickThumbnail(), unlit = p->noLightThumbnail();
           p->clearInstances();
           for (const auto &pair : rebuilt)
             p->addInstance(pair.first, pair.second);
+          for (const auto &pair : rebuiltOutside)
+            p->setInstanceOutside(pair.first, pair.second, true);
+          if (hadCombined)
+          {
+            p->setSliceResultValid(false);
+          }
+          else
+          {
+            p->setThumbnail(main);
+            p->setTopThumbnail(top);
+            p->setPickThumbnail(pick);
+            p->setNoLightThumbnail(unlit);
+          }
         }
       }
       emit plateDataLoaded(m_plateList->plateCount());
@@ -1488,6 +1532,10 @@ int ProjectService::cutObjectWithConnectors(int objectIndex, int axis, double po
     return -1;
   }
   Slic3r::ModelObject *obj = model_->objects[size_t(objectIndex)];
+  if (!obj || obj->volumes.empty() || obj->instances.empty() || !obj->instances.front()) {
+    lastError_ = tr("Invalid cut target");
+    return -1;
+  }
   try {
     // Shared cut-plane frame (identical to the plane/rotated/groove paths).
     Slic3r::Transform3d rotation_m;
@@ -1589,6 +1637,10 @@ int ProjectService::cutObjectWithRotationPerHalf(int objectIndex, int axis,
     return -1;
   }
   Slic3r::ModelObject *obj = model_->objects[size_t(objectIndex)];
+  if (!obj || obj->volumes.empty() || obj->instances.empty() || !obj->instances.front()) {
+    lastError_ = tr("Invalid cut target");
+    return -1;
+  }
   try {
     // Base axis alignment + centerRel plane position (shared frame builder,
     // same as the groove/connector paths).
@@ -1657,7 +1709,7 @@ bool ProjectService::buildCutContourSelection(
       || !model_->objects[size_t(objectIndex)])
     return false;
   const Slic3r::ModelObject *obj = model_->objects[size_t(objectIndex)];
-  if (!obj || obj->volumes.empty() || obj->instances.empty())
+  if (!obj || obj->volumes.empty() || obj->instances.empty() || !obj->instances.front())
     return false;
   try
   {
@@ -1709,7 +1761,8 @@ int ProjectService::cutObjectByContour(
     return -1;
   }
   Slic3r::ModelObject *obj = model_->objects[size_t(objectIndex)];
-  if (!selection.valid() || !selection.modelObject() || obj->instances.empty()) {
+  if (!selection.valid() || !selection.modelObject() || obj->volumes.empty()
+      || obj->instances.empty() || !obj->instances.front()) {
     lastError_ = tr("Invalid contour selection");
     return -1;
   }

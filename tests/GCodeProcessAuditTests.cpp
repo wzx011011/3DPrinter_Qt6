@@ -383,6 +383,9 @@ private slots:
   void perLayerStatisticsTrackZAndToolSplit();
   void wipeTowerRegionTracksToolchangesAndExtrusion();
   void exclusionLabelsMustBalance();
+  void singleExtruderWithoutT0TracksExtrusionAndCooldownViolation();
+  void bambuDialectChangeLayerAndFeaturePrimeTower();
+  void relativeToAbsoluteExtrusionWithoutG92PreservesTotal();
 };
 
 // ── real samples ──────────────────────────────────────────────────────────
@@ -1203,6 +1206,77 @@ void GCodeProcessAuditTests::exclusionLabelsMustBalance()
   QCOMPARE(marlin.findings.first().line, 3);
   QCOMPARE(marlin.zones.exclusionStarts, 1);
   QCOMPARE(marlin.zones.exclusionEnds, 2);
+}
+
+void GCodeProcessAuditTests::singleExtruderWithoutT0TracksExtrusionAndCooldownViolation()
+{
+  AuditOptions options;
+  options.machine.toolCount = 1;
+  const QString gcode = QStringLiteral(
+      "G28\nM83\n;LAYER_CHANGE\n;Z:0.2\n"
+      "M109 S210\nG1 X10 Y10 E1.5 F1200\n"
+      "M104 S0\nG1 X20 Y10 E1.0 F1200\n");
+  const GCodeProcessAuditReport report =
+      GCodeProcessAudit::auditGcodeText(gcode, options);
+  QCOMPARE(report.layerCount, 1);
+  QVERIFY(qAbs(report.totalExtrusionMm - 2.5) < 1e-9);
+  QVERIFY(qAbs(report.layers.at(0).extrusionMm - 2.5) < 1e-9);
+  const ToolAuditSummary *tool0 = tool(report, 0);
+  QVERIFY(tool0);
+  QVERIFY(tool0->extruded);
+  QCOMPARE(tool0->extrusionMoves, 2);
+  QVERIFY(qAbs(tool0->extrusionMm - 2.5) < 1e-9);
+  const bool hasCooldown = std::any_of(
+      report.findings.cbegin(), report.findings.cend(),
+      [](const AuditFinding &f) {
+        return f.code == QLatin1String("temp.extrusion-after-cooldown")
+               && f.severity == AuditSeverity::Violation
+               && f.tool == 0 && f.line == 8;
+      });
+  QVERIFY2(hasCooldown, "Cooldown extrusion without explicit T0 must be flagged");
+}
+
+void GCodeProcessAuditTests::bambuDialectChangeLayerAndFeaturePrimeTower()
+{
+  AuditOptions options;
+  options.machine.toolCount = 2;
+  const QString gcode = QStringLiteral(
+      "G28\nT0\nM109 S210\nM83\n"
+      "; CHANGE_LAYER\n; Z_HEIGHT: 0.2\n"
+      "; FEATURE: Prime tower\n"
+      "G1 X50 Y50 E2.0 F1200\n"
+      "; FEATURE: Outer wall\n"
+      "G1 X60 Y50 E1.0 F1200\n"
+      "; CHANGE_LAYER\n; Z_HEIGHT: 0.4\n"
+      "G1 X70 Y50 E1.5 F1200\n");
+  const GCodeProcessAuditReport report =
+      GCodeProcessAudit::auditGcodeText(gcode, options);
+  QCOMPARE(report.findings.size(), 0);
+  QCOMPARE(report.layerCount, 2);
+  QVERIFY(qAbs(report.layers.at(0).z - 0.2) < 1e-9);
+  QVERIFY(qAbs(report.layers.at(1).z - 0.4) < 1e-9);
+  QCOMPARE(report.zones.wipeTowerTypeLines, 1);
+  QCOMPARE(report.zones.wipeTowerExtrusionMoves, 1);
+  QVERIFY(qAbs(report.zones.wipeTowerExtrusionMm - 2.0) < 1e-9);
+  QVERIFY(qAbs(report.totalExtrusionMm - 4.5) < 1e-9);
+}
+
+void GCodeProcessAuditTests::relativeToAbsoluteExtrusionWithoutG92PreservesTotal()
+{
+  AuditOptions options;
+  options.machine.toolCount = 1;
+  const QString gcode = QStringLiteral(
+      "G28\nT0\nM109 S210\n"
+      "M83\nG1 X10 Y0 E1.5 F1200\nG1 X20 Y0 E2.5 F1200\n"
+      "M82\nG1 X30 Y0 E5.5 F1200\n");
+  const GCodeProcessAuditReport report =
+      GCodeProcessAudit::auditGcodeText(gcode, options);
+  QCOMPARE(report.findings.size(), 0);
+  QVERIFY(qAbs(report.totalExtrusionMm - 5.5) < 1e-9);
+  const ToolAuditSummary *tool0 = tool(report, 0);
+  QVERIFY(tool0);
+  QCOMPARE(tool0->extrusionMoves, 3);
+  QVERIFY(qAbs(tool0->extrusionMm - 5.5) < 1e-9);
 }
 
 QTEST_MAIN(GCodeProcessAuditTests)

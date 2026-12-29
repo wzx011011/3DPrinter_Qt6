@@ -28,6 +28,16 @@ namespace
     std::memcpy(&bits, &value, sizeof(bits));
     fnvMix(h, bits);
   }
+
+  inline void fnvMixString(quint64 &h, const std::string &value)
+  {
+    fnvMix(h, quint64(value.size()));
+    if (!value.empty())
+    {
+      const auto *first = reinterpret_cast<const unsigned char *>(value.data());
+      fnvMix(h, boost::hash_range(first, first + value.size()));
+    }
+  }
 } // namespace
 
 quint64 ProjectService::currentPlateGeometrySignature() const
@@ -93,6 +103,10 @@ quint64 ProjectService::plateGeometrySignature(int plateIndex) const
       continue;
     const bool plateTracksObject = plate && plate->hasObject(objectIndex);
     fnvMix(h, quint64(obj->id().id));
+    fnvMixString(h, obj->name);
+    fnvMixDouble(h, obj->origin_translation.x());
+    fnvMixDouble(h, obj->origin_translation.y());
+    fnvMixDouble(h, obj->origin_translation.z());
     fnvMix(h, quint64(obj->volumes.size()));
     fnvMix(h, quint64(obj->instances.size()));
     // AU-3: painted brim ears change slicing (Brim.cpp ear loops) without
@@ -138,14 +152,30 @@ quint64 ProjectService::plateGeometrySignature(int plateIndex) const
       hashBuffer(its.vertices);
       hashBuffer(its.indices);
       fnvMix(h, quint64(int(vol->type())));
+      fnvMixString(h, vol->material_id());
       fnvMix(h, quint64(vol->extruder_id()));
       fnvMix(h, quint64(vol->config.ModelConfig::timestamp()));
       fnvMix(h, quint64(vol->supported_facets.timestamp()));
       fnvMix(h, quint64(vol->seam_facets.timestamp()));
       fnvMix(h, quint64(vol->mmu_segmentation_facets.timestamp()));
       fnvMix(h, quint64(vol->fuzzy_skin_facets.timestamp()));
-      for (int slot = 0; slot < 8; ++slot)
+      for (int slot = 0; slot < int(Slic3r::TEXTURE_DISPLACEMENT_MAX_LAYERS); ++slot)
         fnvMix(h, quint64(vol->texture_displacement_facet(slot).timestamp()));
+      const auto &layers = vol->texture_displacement_layers;
+      fnvMixString(h, Slic3r::texture_displacement_layers_to_json(
+                          layers, vol->texture_displacement_options));
+      fnvMix(h, quint64(layers.size()));
+      for (const auto &layer : layers)
+      {
+        fnvMix(h, quint64(layer.image_data ? 1 : 0));
+        if (layer.image_data)
+        {
+          fnvMix(h, quint64(layer.image_data->size()));
+          hashBuffer(*layer.image_data);
+        }
+      }
+      fnvMix(h, quint64(vol->texture_uv.size()));
+      hashBuffer(vol->texture_uv);
       const Slic3r::Transform3d m = vol->get_transformation().get_matrix();
       for (int r = 0; r < 4; ++r)
         for (int c = 0; c < 4; ++c)

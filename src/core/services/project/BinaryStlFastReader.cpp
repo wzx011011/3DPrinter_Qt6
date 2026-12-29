@@ -3,6 +3,7 @@
 #include <tbb/parallel_for.h>
 
 #include "core/services/project/BinaryStlFastReader.h"
+#include "core/util/ScratchVector.h"
 
 #include <libslic3r/TriangleMesh.hpp>
 
@@ -160,7 +161,7 @@ bool tryReadBinaryStlFast(const QString &localPath,
     uint32_t bz;
     uint32_t cornerIdx;
   };
-  std::vector<ScatterVertex> scattered(size_t(triCount) * 3);
+  ScratchVector<ScatterVertex> scattered(size_t(triCount) * 3);
 
   // Pass 2: scatter corners into 64 hash buckets.
   tbb::parallel_for(
@@ -198,6 +199,8 @@ bool tryReadBinaryStlFast(const QString &localPath,
       tbb::blocked_range<unsigned int>(0u, kBuckets, 1u),
       [&](const tbb::blocked_range<unsigned int> &r) {
         for (unsigned int b = r.begin(); b != r.end(); ++b) {
+          if (cancelFlag && cancelFlag->load(std::memory_order_relaxed))
+            return;
           const size_t start = bucketStarts[b];
           const size_t end = bucketStarts[b + 1];
           const size_t count = end - start;
@@ -243,6 +246,9 @@ bool tryReadBinaryStlFast(const QString &localPath,
         }
       });
 
+  if (cancelFlag && cancelFlag->load(std::memory_order_acquire))
+    return false;
+
   std::array<size_t, kBuckets> vertBases{};
   size_t totalVerts = 0;
   for (unsigned int b = 0; b < kBuckets; ++b) {
@@ -267,6 +273,8 @@ bool tryReadBinaryStlFast(const QString &localPath,
                         bucketVerts[b].data(),
                         bucketVerts[b].size() * sizeof(stl_vertex));
           }
+          if (cancelFlag && cancelFlag->load(std::memory_order_relaxed))
+            return;
           const size_t start = bucketStarts[b];
           const size_t end = bucketStarts[b + 1];
           for (size_t idx = start; idx < end; ++idx) {
@@ -277,9 +285,12 @@ bool tryReadBinaryStlFast(const QString &localPath,
         }
       });
 
-  std::vector<ScatterVertex>().swap(scattered);
+  ScratchVector<ScatterVertex>().swap(scattered);
   for (auto &bv : bucketVerts)
     std::vector<stl_vertex>().swap(bv);
+
+  if (cancelFlag && cancelFlag->load(std::memory_order_acquire))
+    return false;
 
   const auto tWelded = std::chrono::steady_clock::now();
 

@@ -48,6 +48,8 @@
 #include <QPointer>
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QFutureWatcher>
+#include <QPromise>
 #include <QtConcurrent/QtConcurrentRun>
 #include <limits>
 #include <cstdint>
@@ -426,15 +428,67 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
   const QString localPath = fi.absoluteFilePath();
   const QPointer<ProjectService> receiver(this);
 
-  // Qt 6.12 (G2): QtConcurrent::run is [[nodiscard]] -- the discarded QFuture
-  // is deliberate. QtConcurrent captures worker exceptions into that future,
-  // while QThreadPool::start(Callable&&) (Qt's suggested replacement) would
-  // std::terminate on any throw escaping these lambdas -- their try/catch
-  // coverage is partial by design (failures are delivered via signals below).
   const std::shared_ptr<StepMeshPrompt> stepPrompt = stepMeshPrompt_;
   const std::shared_ptr<MultipartPrompt> multipartPrompt = multipartPrompt_;
-  (void)QtConcurrent::run([receiver, localPath, cancelFlag, stepPrompt, multipartPrompt, prepareScene, calibration, editGuard]()
-                    {
+
+  struct FileLoadResult {
+    std::unique_ptr<Slic3r::Model> loadedModel;
+    std::shared_ptr<const OWzx::ObjColor::Import> objColors;
+    std::vector<std::shared_ptr<const OWzx::MeshChunk>> prepared;
+    int removedZeroVolume = 0;
+    bool ok = false;
+    QString errorText;
+    QString loadedProjectName;
+    int loadedPlateCount = 0;
+    QStringList loadedPlateNames;
+    QList<QList<int>> loadedPlateObjectIndices;
+    QList<QList<std::pair<int, int>>> loadedPlateInstancePairs;
+    bool loadedRealPlateData = false;
+    int loadedBedWidthMm = 0;
+    int loadedBedDepthMm = 0;
+    QVariantList embeddedPayload;
+    QVariantMap selectionPayload;
+    OwzxPlateFilamentStates persistedFilamentStates;
+    QList<bool> pendingLocked;
+    QList<int> pendingBedType;
+    QList<int> pendingPrintSeq;
+    QList<int> pendingSpiral;
+    QList<QList<int>> pendingFirstLayerSeq;
+    QList<QList<int>> pendingOtherLayersSeq;
+    QList<int> pendingOtherLayersSeqNums;
+    QList<QImage> pendingThumbnails;
+    QList<QList<int>> pendingFilamentMaps;
+    QList<int> pendingFilamentMapMode;
+    QList<QList<int>> pendingFilamentNozzleMaps;
+    QList<QList<int>> pendingFilamentVolumeMaps;
+    QList<QString> pendingImexModes;
+    QList<QString> pendingImexHeadMaps;
+  };
+
+  auto *watcher = new QFutureWatcher<FileLoadResult>(this);
+  connect(this, &QObject::destroyed, watcher, [cancelFlag] {
+    if (cancelFlag)
+      cancelFlag->store(true);
+  });
+  connect(watcher, &QFutureWatcherBase::progressValueChanged, this,
+          [receiver, watcher, cancelFlag](int percent) {
+            const auto current = [&] {
+              return receiver && receiver->loading_ && receiver->activeCancelFlag_ == cancelFlag && !cancelFlag->load();
+            };
+            if (!current())
+              return;
+            const int value = qBound(receiver->loadProgress_, percent, 99);
+            const QString stage = watcher->progressText();
+            if (receiver->loadProgress_ != value) {
+              receiver->loadProgress_ = value;
+              emit receiver->loadProgressChanged();
+            }
+            if (current())
+              emit receiver->loadProgressUpdated(value, stage);
+          }, Qt::QueuedConnection);
+
+  auto readWork = [localPath, cancelFlag, stepPrompt, multipartPrompt, prepareScene, calibration](QPromise<FileLoadResult> &promise) {
+    promise.setProgressRange(0, 100);
     auto loadedModel = std::make_unique<Slic3r::Model>();
     OWzx::ObjColor::Sources objSources;
     std::shared_ptr<const OWzx::ObjColor::Import> objColors;
@@ -486,25 +540,12 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
     QVariantList embeddedPayload;  // G-13: filled in the plate-data block below
     QVariantMap selectionPayload;  // C6: project preset selection + slot colours
 
-    // A reset can retire this worker while its progress events are queued.
-    // Publish only for the current request, including after a reentrant reset.
-    const auto report = [receiver, cancelFlag](int percent, const QString &stage) {
-      if (!receiver || cancelFlag->load())
+    // Report progress via QPromise so QFutureWatcher delivers updates on the
+    // GUI thread without dereferencing receiver from this worker thread.
+    const auto report = [&promise, cancelFlag](int percent, const QString &stage) {
+      if (cancelFlag->load())
         return;
-      QMetaObject::invokeMethod(receiver, [receiver, cancelFlag, percent, stage] {
-        const auto current = [&] {
-          return receiver && receiver->loading_ && receiver->activeCancelFlag_ == cancelFlag && !cancelFlag->load();
-        };
-        if (!current())
-          return;
-        const int value = qBound(receiver->loadProgress_, percent, 99);
-        if (receiver->loadProgress_ != value) {
-          receiver->loadProgress_ = value;
-          emit receiver->loadProgressChanged();
-        }
-        if (current())
-          emit receiver->loadProgressUpdated(value, stage);
-      }, Qt::QueuedConnection);
+      promise.setProgressValueAndText(qBound(0, percent, 99), stage);
     };
     Slic3r::Import3mfProgressFn progressFn = [report, cancelFlag](int import_stage, int current, int total, bool &cancel) {
       cancel = cancelFlag->load();
@@ -877,16 +918,83 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
       qWarning() << "[ProjectService] load failed:" << localPath << errorText;
     }
 
-    if (!receiver)
-      return;
+    FileLoadResult result;
+    result.loadedModel = std::move(loadedModel);
+    result.objColors = std::move(objColors);
+    result.prepared = std::move(prepared);
+    result.removedZeroVolume = removedZeroVolume;
+    result.ok = ok;
+    result.errorText = std::move(errorText);
+    result.loadedProjectName = std::move(loadedProjectName);
+    result.loadedPlateCount = loadedPlateCount;
+    result.loadedPlateNames = std::move(loadedPlateNames);
+    result.loadedPlateObjectIndices = std::move(loadedPlateObjectIndices);
+    result.loadedPlateInstancePairs = std::move(loadedPlateInstancePairs);
+    result.loadedRealPlateData = loadedRealPlateData;
+    result.loadedBedWidthMm = loadedBedWidthMm;
+    result.loadedBedDepthMm = loadedBedDepthMm;
+    result.embeddedPayload = std::move(embeddedPayload);
+    result.selectionPayload = std::move(selectionPayload);
+    result.persistedFilamentStates = std::move(persistedFilamentStates);
+    result.pendingLocked = std::move(pendingLocked);
+    result.pendingBedType = std::move(pendingBedType);
+    result.pendingPrintSeq = std::move(pendingPrintSeq);
+    result.pendingSpiral = std::move(pendingSpiral);
+    result.pendingFirstLayerSeq = std::move(pendingFirstLayerSeq);
+    result.pendingOtherLayersSeq = std::move(pendingOtherLayersSeq);
+    result.pendingOtherLayersSeqNums = std::move(pendingOtherLayersSeqNums);
+    result.pendingThumbnails = std::move(pendingThumbnails);
+    result.pendingFilamentMaps = std::move(pendingFilamentMaps);
+    result.pendingFilamentMapMode = std::move(pendingFilamentMapMode);
+    result.pendingFilamentNozzleMaps = std::move(pendingFilamentNozzleMaps);
+    result.pendingFilamentVolumeMaps = std::move(pendingFilamentVolumeMaps);
+    result.pendingImexModes = std::move(pendingImexModes);
+    result.pendingImexHeadMaps = std::move(pendingImexHeadMaps);
+    promise.addResult(std::move(result));
+  };
 
-    QMetaObject::invokeMethod(receiver, [receiver, loadedModel = std::move(loadedModel),
-        objColors = std::move(objColors), prepared = std::move(prepared), prepareScene, removedZeroVolume, ok, cancelFlag, errorText, calibration, editGuard,
-        loadedProjectName, loadedPlateCount, localPath, loadedPlateNames, loadedPlateObjectIndices, loadedPlateInstancePairs, loadedRealPlateData, loadedBedWidthMm, loadedBedDepthMm, embeddedPayload, selectionPayload, persistedFilamentStates, pendingLocked, pendingBedType, pendingPrintSeq, pendingSpiral, pendingFirstLayerSeq, pendingOtherLayersSeq, pendingOtherLayersSeqNums, pendingThumbnails, pendingFilamentMaps, pendingFilamentMapMode, pendingFilamentNozzleMaps, pendingFilamentVolumeMaps, pendingImexModes, pendingImexHeadMaps]() mutable {
+  connect(watcher, &QFutureWatcherBase::finished, this,
+          [receiver, watcher, localPath, cancelFlag, prepareScene, calibration, editGuard]() mutable {
+      watcher->deleteLater();
       if (!receiver || receiver->activeCancelFlag_ != cancelFlag) {
         QObject::disconnect(editGuard);
         return;
       }
+      auto future = watcher->future();
+      FileLoadResult res = (!future.isCanceled() && future.resultCount() > 0)
+          ? future.takeResult()
+          : FileLoadResult{};
+      auto loadedModel = std::move(res.loadedModel);
+      auto objColors = std::move(res.objColors);
+      auto prepared = std::move(res.prepared);
+      const int removedZeroVolume = res.removedZeroVolume;
+      const bool ok = res.ok;
+      QString errorText = std::move(res.errorText);
+      const QString loadedProjectName = std::move(res.loadedProjectName);
+      const int loadedPlateCount = res.loadedPlateCount;
+      const QStringList loadedPlateNames = std::move(res.loadedPlateNames);
+      const QList<QList<int>> loadedPlateObjectIndices = std::move(res.loadedPlateObjectIndices);
+      const QList<QList<std::pair<int, int>>> loadedPlateInstancePairs = std::move(res.loadedPlateInstancePairs);
+      const bool loadedRealPlateData = res.loadedRealPlateData;
+      const int loadedBedWidthMm = res.loadedBedWidthMm;
+      const int loadedBedDepthMm = res.loadedBedDepthMm;
+      const QVariantList embeddedPayload = std::move(res.embeddedPayload);
+      const QVariantMap selectionPayload = std::move(res.selectionPayload);
+      const OwzxPlateFilamentStates persistedFilamentStates = std::move(res.persistedFilamentStates);
+      const QList<bool> pendingLocked = std::move(res.pendingLocked);
+      const QList<int> pendingBedType = std::move(res.pendingBedType);
+      const QList<int> pendingPrintSeq = std::move(res.pendingPrintSeq);
+      const QList<int> pendingSpiral = std::move(res.pendingSpiral);
+      const QList<QList<int>> pendingFirstLayerSeq = std::move(res.pendingFirstLayerSeq);
+      const QList<QList<int>> pendingOtherLayersSeq = std::move(res.pendingOtherLayersSeq);
+      const QList<int> pendingOtherLayersSeqNums = std::move(res.pendingOtherLayersSeqNums);
+      const QList<QImage> pendingThumbnails = std::move(res.pendingThumbnails);
+      const QList<QList<int>> pendingFilamentMaps = std::move(res.pendingFilamentMaps);
+      const QList<int> pendingFilamentMapMode = std::move(res.pendingFilamentMapMode);
+      const QList<QList<int>> pendingFilamentNozzleMaps = std::move(res.pendingFilamentNozzleMaps);
+      const QList<QList<int>> pendingFilamentVolumeMaps = std::move(res.pendingFilamentVolumeMaps);
+      const QList<QString> pendingImexModes = std::move(res.pendingImexModes);
+      const QList<QString> pendingImexHeadMaps = std::move(res.pendingImexHeadMaps);
       const bool canceled = cancelFlag->load();
       if (canceled)
         errorText = QObject::tr("已取消加载");
@@ -1004,7 +1112,10 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
           if (receiver->m_parametricCadDeserializer)
             receiver->m_parametricCadDeserializer({});
         if (receiver->model_)
+        {
+          receiver->m_grooveRaycastCache.clear();
           delete receiver->model_;
+        }
         receiver->model_ = loadedModel.release();
         receiver->projectName_ = calibration ? QString{} : loadedProjectName;
         receiver->sourceFilePath_ = calibration ? QString{} : localPath;
@@ -1210,7 +1321,9 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
           receiver->activeCancelFlag_.reset();
         emit receiver->loadFinished(false, errorText);
       }
-    }, Qt::QueuedConnection); });
+    }, Qt::QueuedConnection);
+
+  watcher->setFuture(QtConcurrent::run(std::move(readWork)));
 
   return true;
 
@@ -1431,23 +1544,6 @@ bool ProjectService::importFilesToPlate(int plateIndex, const QStringList &fileP
   return appendImportedModels(plateIndex, importedModels,
                               updateSource && !loadedPaths.isEmpty() ? loadedPaths.first() : QString(),
                               false, false);
-}
-
-// Mirror bedPrintableAreaString: an explicit resize supersedes stale
-// preset coordinates. Grid offsets are relative to the physical bed origin.
-static Slic3r::Vec2d platePlacementCenter(const OWzx::PartPlateList *plates,
-                                         int index, double width, double depth)
-{
-  double x = 0, y = 0;
-  OWzx::PartPlateGridLayout::gridOffset(index, plates ? std::max(1, plates->plateCount()) : 1,
-                                        width, depth, &x, &y);
-  if (plates && owzx::isValidPrintableArea(plates->printableAreaPoints())) {
-    const auto bounds = Slic3r::get_extents(plates->printableAreaPoints());
-    if (std::lround(bounds.size().x()) == std::lround(width)
-        && std::lround(bounds.size().y()) == std::lround(depth))
-      return bounds.center() + Slic3r::Vec2d(x, y);
-  }
-  return {x + width * 0.5, y + depth * 0.5};
 }
 
 // FB-R7-01 (P0, 2026-10-22): a plain-model import into a NON-EMPTY project

@@ -92,6 +92,7 @@ private slots:
   void testCutPlaneAxisColors();
   void testCutPlaneFrameCenterRelativeOnArbitraryBounds();
   void cutPlaneSceneFrameMatchesPlacementPlaneMath();
+  void cutPlaneTiltMatrixMatchesSlic3rEulerConjugation();
   void cutPlaneDragMovesRealCutPlane();
   void testWipeTowerGeometry();
   void testWipeTowerRejectsInvalidDimensions();
@@ -445,13 +446,35 @@ void GizmoGeometryTests::testRotateDialTicksAndSweepSector()
   const auto &last = sector[64 * 3 - 1];
   QVERIFY2(std::abs(last.x) < 1e-3f && std::abs(last.y - 0.7f) < 1e-3f,
            "sector must sweep to the requested end angle");
-  // A zero delta wraps to a full sweep (2pi) instead of collapsing.
-  const auto full = GizmoGeometry::buildRotateSweepSectorVertices(3, 1.0f, 1.0f, 0.7f, 8);
-  QCOMPARE(full.size(), 8 * 3);
+  // A zero delta returns an empty sector (no 360-degree flash on drag start).
+  const auto zeroSector = GizmoGeometry::buildRotateSweepSectorVertices(3, 1.0f, 1.0f, 0.7f, 8);
+  QCOMPARE(zeroSector.size(), 0);
 
-  // Radius spoke: center->ring pair + the 16-segment trailing arc.
+  // A negative drag draws the minor negative arc instead of wrapping to +345 deg.
+  const auto negSector = GizmoGeometry::buildRotateSweepSectorVertices(
+      3, 0.0f, -float(M_PI) / 4.0f, 0.7f, 16);
+  QCOMPARE(negSector.size(), 16 * 3);
+  for (int i = 0; i < negSector.size(); ++i)
+    QVERIFY2(negSector[i].y <= 1e-5f,
+             "negative sweep from 0 to -pi/4 must stay in the negative-Y half-plane");
+  const auto &negLast = negSector[16 * 3 - 1];
+  const float expectedCoord = 0.7f * std::sqrt(0.5f);
+  QVERIFY2(approx(negLast.x, expectedCoord, 1e-3f)
+               && approx(negLast.y, -expectedCoord, 1e-3f),
+           "negative sweep must terminate at -pi/4");
+
+  // Radius spoke: center->ring pair + the 16-segment trailing arc when swept,
+  // or center->ring pair only when delta is zero.
   const auto spoke = GizmoGeometry::buildRotateSpokeVertices(3, 0.5f, 0.0f, 0.7f);
   QCOMPARE(spoke.size(), 2 * (1 + 16));
+  const auto zeroSpoke = GizmoGeometry::buildRotateSpokeVertices(3, 1.0f, 1.0f, 0.7f);
+  QCOMPARE(zeroSpoke.size(), 2);
+  const auto negSpoke = GizmoGeometry::buildRotateSpokeVertices(
+      3, -float(M_PI) / 4.0f, 0.0f, 0.7f);
+  QCOMPARE(negSpoke.size(), 2 * (1 + 16));
+  for (int i = 2; i < negSpoke.size(); ++i)
+    QVERIFY2(negSpoke[i].y <= 1e-5f,
+             "negative spoke trailing arc must stay in the negative-Y half-plane");
 }
 
 void GizmoGeometryTests::testEmbossFrameVertices()
@@ -785,6 +808,37 @@ void GizmoGeometryTests::cutPlaneSceneFrameMatchesPlacementPlaneMath()
                    && approx(tilted.z(), frameTilted.z(), 1e-4f),
                "tilted frame normal must equal the legacy placement normal");
     }
+  }
+}
+
+void GizmoGeometryTests::cutPlaneTiltMatrixMatchesSlic3rEulerConjugation()
+{
+  // AXES-ROT maps slic3r (x, y, z) -> scene (x, z, -y).
+  auto slic3rToGl = [](const QVector3D &v) {
+    return QVector3D(v.x(), v.z(), -v.y());
+  };
+
+  const float cases[][3] = {
+      {0.f, 30.f, 0.f},
+      {20.f, -35.f, 50.f},
+      {-45.f, 60.f, -15.f},
+  };
+  const QVector3D probeSlic3r(1.f, 2.f, 3.f);
+  const QVector3D probeGl = slic3rToGl(probeSlic3r);
+
+  for (const auto &c : cases)
+  {
+    QMatrix4x4 slic3rTilt;
+    slic3rTilt.rotate(c[0], 1.f, 0.f, 0.f);
+    slic3rTilt.rotate(c[1], 0.f, 1.f, 0.f);
+    slic3rTilt.rotate(c[2], 0.f, 0.f, 1.f);
+    const QVector3D expectedGl = slic3rToGl(slic3rTilt.mapVector(probeSlic3r));
+    const QVector3D actualGl =
+        OWzx::cutPlaneTiltMatrix(c[0], c[1], c[2]).mapVector(probeGl);
+    QVERIFY2(approx(actualGl.x(), expectedGl.x(), 1e-4f)
+                 && approx(actualGl.y(), expectedGl.y(), 1e-4f)
+                 && approx(actualGl.z(), expectedGl.z(), 1e-4f),
+             "cutPlaneTiltMatrix must equal slic3rToGl(Rx * Ry * Rz * v)");
   }
 }
 

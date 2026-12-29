@@ -27,6 +27,9 @@ set(VCPKG_STATIC_MD_INSTALLED_DIR "E:/vcpkg/installed/x64-windows-static-md" CAC
 set(PAHO_MQTT_PREFIX "" CACHE PATH "Paho MQTT C dependency prefix")
 
 project(OWzxSlicer LANGUAGES C CXX)
+if(APPLE)
+    enable_language(OBJCXX)
+endif()
 # The authoritative app version. mac-release.yml injects the release tag
 # here (-DOWZX_VERSION=<numeric tag>); everything version-bearing derives
 # from this one value: buildinfo.h (OWZX_VERSION), libslic3r_version.h
@@ -552,6 +555,13 @@ endif()
         src/core/rendering/ViewportContextHit.h
         src/core/theme/ThemeTokens.h
     )
+    if(APPLE)
+        target_sources(owzx_app_core PRIVATE src/qml_gui/Renderer/MetalGeometry.mm)
+        set_source_files_properties(src/qml_gui/Renderer/MetalGeometry.mm PROPERTIES
+            COMPILE_OPTIONS "-fobjc-arc" SKIP_PRECOMPILE_HEADERS ON)
+        set_target_properties(owzx_app_core PROPERTIES OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
+        target_link_libraries(owzx_app_core PUBLIC "-framework Metal" "-framework Foundation")
+    endif()
     qt_add_resources(owzx_app_core "slice_recommendations"
         PREFIX "/" BASE "${CMAKE_CURRENT_SOURCE_DIR}/resources"
         FILES resources/ai/slice_recommendations.json resources/ai/pixal-mv-transforms.json)
@@ -1829,7 +1839,7 @@ if(BUILD_TESTING)
     # O3: PrepareSceneData.cpp calls meshopt_optimizeVertexCache.
     target_include_directories(PrepareSceneDataTests PRIVATE
         "${CMAKE_SOURCE_DIR}/vendor/meshoptimizer")
-    target_link_libraries(PrepareSceneDataTests PRIVATE Qt6::Test Qt6::Core Qt6::Gui owzx_meshopt)
+    target_link_libraries(PrepareSceneDataTests PRIVATE Qt6::Test Qt6::Core Qt6::Gui owzx_meshopt TBB::tbb)
     add_test(NAME PrepareSceneDataTests COMMAND PrepareSceneDataTests)
     set_tests_properties(PrepareSceneDataTests PROPERTIES
         ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
@@ -1977,7 +1987,7 @@ if(BUILD_TESTING)
     )
     target_include_directories(ObjectPickingTests PRIVATE src
         "${CMAKE_SOURCE_DIR}/vendor/meshoptimizer")
-    target_link_libraries(ObjectPickingTests PRIVATE Qt6::Test Qt6::Core Qt6::Gui owzx_meshopt)
+    target_link_libraries(ObjectPickingTests PRIVATE Qt6::Test Qt6::Core Qt6::Gui owzx_meshopt TBB::tbb)
 
     add_test(NAME ObjectPickingTests COMMAND ObjectPickingTests)
     set_tests_properties(ObjectPickingTests PROPERTIES
@@ -2143,7 +2153,7 @@ if(BUILD_TESTING)
     )
     target_include_directories(GizmoStateWiringTests PRIVATE src
         "${CMAKE_SOURCE_DIR}/vendor/meshoptimizer")
-    target_link_libraries(GizmoStateWiringTests PRIVATE Qt6::Test Qt6::Core Qt6::Gui owzx_meshopt)
+    target_link_libraries(GizmoStateWiringTests PRIVATE Qt6::Test Qt6::Core Qt6::Gui owzx_meshopt TBB::tbb)
     add_test(NAME GizmoStateWiringTests COMMAND GizmoStateWiringTests)
     set_tests_properties(GizmoStateWiringTests PROPERTIES
         ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"

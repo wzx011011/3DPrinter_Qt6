@@ -44,7 +44,7 @@ public:
   Q_INVOKABLE void endMacro();
 
   /// Check if currently inside a macro
-  bool isInMacro() const { return m_inMacro; }
+  bool isInMacro() const { return m_macroDepth > 0; }
 
   QUndoStack *stack() { return &m_stack; }
 
@@ -54,5 +54,5 @@ signals:
 
 private:
   QUndoStack m_stack;
-  bool m_inMacro = false;
+  int m_macroDepth = 0;
 };

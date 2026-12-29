@@ -234,8 +234,7 @@ bool ProjectService::objectBrimTypeIsPainted(int objectIndex) const
   if (!obj)
     return false;
   const Slic3r::ConfigOption *opt = obj->config.option("brim_type");
-  return opt && static_cast<const Slic3r::ConfigOptionEnum<Slic3r::BrimType> *>(opt)->value
-      == Slic3r::btPainted;
+  return opt && opt->getInt() == int(Slic3r::btPainted);
 }
 
 bool ProjectService::setObjectBrimTypePainted(int objectIndex)

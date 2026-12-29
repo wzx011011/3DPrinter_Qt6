@@ -1428,8 +1428,7 @@ void PreviewViewModel::updateToolPositionData()
     // Layer time follows the ACTIVE time mode (upstream
     // v.layer_duration refresh on set_time_mode).
     const QVector<float> times = activeLayerTimes();
-    const int tIdx = qBound(0, seg.layer, times.size() - 1);
-    toolLayerTime_ = times.isEmpty() ? seg.layer_time : (tIdx >= 0 ? times[tIdx] : 0.f);
+    toolLayerTime_ = times.isEmpty() ? 0.f : times.at(qBound(0, seg.layer, int(times.size()) - 1));
   }
 
   toolKind_ = seg.kind;
@@ -3642,7 +3641,8 @@ bool PreviewViewModel::exportToolpathsToObj(const QString &objPath)
           const float h = s.height > 0 ? s.height : 0.2f;
           const bool firstSeg = !havePrev;
           const bool last = i + 1 == segs.size() || !connected(&s, segs[i + 1]);
-          os << "\nusemtl material_" << (colorId(s.baseR, s.baseG, s.baseB) + 1) << "\n";
+          const float *base = PreviewStyle::segmentBaseColor(s);
+          os << "\nusemtl material_" << (colorId(base[0], base[1], base[2]) + 1) << "\n";
           std::array<size_t, 4> startRing;
           if (firstSeg)
           {

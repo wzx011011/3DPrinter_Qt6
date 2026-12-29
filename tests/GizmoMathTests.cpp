@@ -123,6 +123,7 @@ private slots:
 
   // ---- computeRotateAngle ----
   void testComputeRotateAngleReferenceIsZero();
+  void testComputeRotateAngleMultiRadiusMillimeters();
   void testComputeRotateAngleParallelPlaneFallback();
 
   // ---- oriented gizmo picking ----
@@ -472,6 +473,47 @@ void GizmoMathTests::testComputeRotateAngleReferenceIsZero()
                                               /*rotateStartAngle=*/0.f);
   QVERIFY2(approx(angle, float(M_PI) / 4.f, 5e-3f),
            msg("angle should be pi/4 (~0.7854) within sampling tolerance, got %f", angle));
+}
+
+void GizmoMathTests::testComputeRotateAngleMultiRadiusMillimeters()
+{
+  // Camera far enough on +Z to see millimeter-scale targets up to 150 mm.
+  LookDownZ cam;
+  cam.eyeZ = 400.f;
+  cam.farZ = 1000.f;
+  const QMatrix4x4 proj = cam.projMatrix();
+  const QMatrix4x4 view = cam.viewMatrix();
+  const QVector3D gizmoCenter{0.f, 0.f, 0.f};
+
+  struct Case {
+    QVector3D target;
+    float expectedRad;
+  };
+  const Case cases[] = {
+      {QVector3D(50.f, 50.f, 0.f), float(M_PI) / 4.f},
+      {QVector3D(-100.f, 100.f, 0.f), 3.f * float(M_PI) / 4.f},
+      {QVector3D(0.f, -25.f, 0.f), -float(M_PI) / 2.f},
+  };
+  for (const Case &c : cases)
+  {
+    const QPointF px = worldToScreen(c.target, proj, view, cam.viewSize);
+    const float angle = GizmoMath::computeRotateAngle(
+        float(px.x()), float(px.y()), /*axis=*/3, cam.viewSize, proj, view,
+        gizmoCenter, /*rotateStartAngle=*/0.f);
+    QVERIFY2(approx(angle, c.expectedRad, 1e-3f),
+             msg("target (%f,%f) expected angle %f, got %f",
+                 c.target.x(), c.target.y(), c.expectedRad));
+  }
+
+  // Degenerate cursor directly on gizmoCenter returns rotateStartAngle.
+  const QPointF centerPx = worldToScreen(gizmoCenter, proj, view, cam.viewSize);
+  const float startAngle = 0.777f;
+  const float centerAngle = GizmoMath::computeRotateAngle(
+      float(centerPx.x()), float(centerPx.y()), /*axis=*/3, cam.viewSize, proj,
+      view, gizmoCenter, startAngle);
+  QVERIFY2(approx(centerAngle, startAngle, 1e-4f),
+           msg("zero-radius hit should return startAngle=%f, got %f",
+               startAngle, centerAngle));
 }
 
 void GizmoMathTests::testComputeRotateAngleParallelPlaneFallback()

@@ -144,6 +144,7 @@ private:
     quint64 auditTicket = 0;
   };
 
+  Slic3r::DynamicPrintConfig resolvedPlateConfig(int plateIndex) const;
   void startPreflight(int plateIndex, PreflightSource source);
   void startAudit(int plateIndex, const QString &gcodePath, quint64 resultId);
   void publishCard(int plateIndex, const QString &source);

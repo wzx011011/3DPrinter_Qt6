@@ -418,6 +418,19 @@ public:
   static Slic3r::DynamicPrintConfig makeResolvedPlateConfig(
       const QHash<QString, QVariant> &mergedPreset,
       const Slic3r::DynamicPrintConfig *plateCfg);
+  /// Builds the full multi-slot resolved print config for a plate via
+  /// SliceConfigBuilder::buildSlicePrintConfig (filament slots, plate maps,
+  /// bedShape_ fallback, and mixed-filament overlay). Optional overrides allow
+  /// callers with live ConfigViewModel state (e.g. SliceDoctorController) to
+  /// evaluate unsynced edits while keeping all plate/bed inputs identical to
+  /// real slicing.
+  Slic3r::DynamicPrintConfig makeResolvedFullPlateConfig(
+      int plateIndex,
+      const QHash<QString, QVariant> *mergedOverride = nullptr,
+      const QStringList *slotNamesOverride = nullptr,
+      const QList<QHash<QString, QVariant>> *slotValuesOverride = nullptr,
+      const QStringList *slotColoursOverride = nullptr,
+      const QHash<QString, QVariant> *mixedFilamentOverride = nullptr) const;
 
   /// B1 plate-switch gate: mirrors upstream
   /// BackgroundSlicingProcess::can_switch_print (BackgroundSlicingProcess.cpp:

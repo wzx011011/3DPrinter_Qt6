@@ -10,6 +10,7 @@
 
 #include "core/services/ProjectService.h"
 #include "core/services/project/ProjectServiceInternal.h"
+#include "core/model/PartPlateGridLayout.h"
 #include "core/rendering/SceneRenderStore.h"
 #include "core/services/StepMeshPrompt.h"
 
@@ -292,7 +293,11 @@ namespace OWzx::ProjectInternal
   {
     Slic3r::BedType bedType = Slic3r::btPEI;
     if (config && config->option("curr_bed_type"))
-      bedType = config->get().opt_enum<Slic3r::BedType>("curr_bed_type");
+    {
+      const auto candidate = config->get().opt_enum<Slic3r::BedType>("curr_bed_type");
+      if (candidate != Slic3r::btDefault && candidate != Slic3r::btCount)
+        bedType = candidate;
+    }
     return QString::fromStdString(Slic3r::get_bed_temp_key(bedType));
   }
 
@@ -757,5 +762,20 @@ namespace OWzx::ProjectInternal
       world = shiftMatrix * world;
     }
     return world;
+  }
+
+  Slic3r::Vec2d platePlacementCenter(const OWzx::PartPlateList *plates,
+                                     int index, double width, double depth)
+  {
+    double x = 0.0, y = 0.0;
+    OWzx::PartPlateGridLayout::gridOffset(index, plates ? std::max(1, plates->plateCount()) : 1,
+                                          width, depth, &x, &y);
+    if (plates && owzx::isValidPrintableArea(plates->printableAreaPoints())) {
+      const auto bounds = Slic3r::get_extents(plates->printableAreaPoints());
+      if (std::lround(bounds.size().x()) == std::lround(width)
+          && std::lround(bounds.size().y()) == std::lround(depth))
+        return bounds.center() + Slic3r::Vec2d(x, y);
+    }
+    return {x + width * 0.5, y + depth * 0.5};
   }
 } // namespace OWzx::ProjectInternal

@@ -1,4 +1,5 @@
 #include "SmoothNormals.h"
+#include "core/util/ScratchVector.h"
 
 #include <QHash>
 
@@ -15,8 +16,8 @@ namespace
 // Disjoint-set over face ids with union by size + path halving.
 struct FaceUnion
 {
-  std::vector<quint32> parent;
-  std::vector<quint32> size;
+  ScratchVector<quint32> parent;
+  ScratchVector<quint32> size;
 
   explicit FaceUnion(quint32 count)
       : parent(count), size(count, 1)
@@ -63,9 +64,9 @@ qsizetype SmoothNormals::computeCreaseAwareNormals(std::vector<float> &positions
   // used for the smooth accumulation; a zero-area face carries a zero vector
   // and never contributes).
   const quint32 faceCount = quint32(indices.size() / 3);
-  std::vector<float> faceNormals(size_t(faceCount) * 3);
-  std::vector<size_t> offsets(size_t(vertexCount) + 1);
-  std::vector<char> faceValid(faceCount, 0);
+  ScratchVector<float> faceNormals(size_t(faceCount) * 3);
+  ScratchVector<size_t> offsets(size_t(vertexCount) + 1, 0);
+  ScratchVector<char> faceValid(faceCount);
   for (quint32 f = 0; f < faceCount; ++f) {
     const quint32 i0 = indices[size_t(f) * 3 + 0];
     const quint32 i1 = indices[size_t(f) * 3 + 1];
@@ -109,7 +110,7 @@ qsizetype SmoothNormals::computeCreaseAwareNormals(std::vector<float> &positions
   {
     struct Incident { quint32 neighbor, face; };
     std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
-    std::vector<Incident> edges(offsets.back());
+    ScratchVector<Incident> edges(offsets.back());
     for (quint32 f = 0; f < faceCount; ++f) {
       if (!faceValid[f])
         continue;
@@ -145,11 +146,16 @@ qsizetype SmoothNormals::computeCreaseAwareNormals(std::vector<float> &positions
     }
   }
 
+  // Only parent links are needed for the subsequent find operations.
+  ScratchVector<quint32>().swap(patches.size);
+  ScratchVector<size_t>().swap(offsets);
+  ScratchVector<char>().swap(faceValid);
+
   // 3. Emit in triangle order. Most vertices belong to just one patch.
   // Keep that case contiguous and hash only the additional crease splits.
   constexpr quint32 unused = std::numeric_limits<quint32>::max();
   struct Split { quint32 root, vertex; };
-  std::vector<Split> primary(vertexCount, Split{unused, 0});
+  ScratchVector<Split> primary(vertexCount, Split{unused, 0});
   QHash<quint64, quint32> extra;
   std::vector<float> outPositions;
   outPositions.reserve(positions.size());

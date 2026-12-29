@@ -1274,9 +1274,10 @@ GizmoGeometry::buildRotateSweepSectorVertices(int axis, float startAngle,
   if (axis < 1 || axis > 3 || radius <= 0.0f || segments < 1)
     return verts;
 
-  float sweep = std::fmod(endAngle - startAngle, 2.f * float(M_PI));
-  if (sweep <= 1e-6f)
-    sweep += 2.f * float(M_PI);
+  const float sweep = std::clamp(endAngle - startAngle,
+                                 -2.f * float(M_PI), 2.f * float(M_PI));
+  if (std::abs(sweep) < 1e-6f)
+    return verts;
   const int ax = axis - 1;
   const float color[4] = {
       kSweepSectorColorRGBA[0], kSweepSectorColorRGBA[1],
@@ -1329,17 +1330,20 @@ GizmoGeometry::buildRotateSpokeVertices(int axis, float angle, float startAngle,
 
   // Center -> cursor spoke.
   emitLine(0.0f, 0.0f, angle, radius);
-  // Trailing arc from the drag start to the current angle (both directions
-  // covered by sampling the CCW sweep; identical to the sector outline).
-  constexpr int kArcSegs = 16;
-  float sweep = std::fmod(angle - startAngle, 2.f * float(M_PI));
-  if (sweep <= 1e-6f)
-    sweep += 2.f * float(M_PI);
-  for (int s = 0; s < kArcSegs; ++s)
+  // Trailing arc from the drag start to the current angle, preserving the
+  // signed sweep direction so negative drags draw the minor negative arc and
+  // zero-angle drags emit only the spoke.
+  const float sweep = std::clamp(angle - startAngle,
+                                 -2.f * float(M_PI), 2.f * float(M_PI));
+  if (std::abs(sweep) >= 1e-6f)
   {
-    const float t0 = startAngle + sweep * float(s) / float(kArcSegs);
-    const float t1 = startAngle + sweep * float(s + 1) / float(kArcSegs);
-    emitLine(t0, radius, t1, radius);
+    constexpr int kArcSegs = 16;
+    for (int s = 0; s < kArcSegs; ++s)
+    {
+      const float t0 = startAngle + sweep * float(s) / float(kArcSegs);
+      const float t1 = startAngle + sweep * float(s + 1) / float(kArcSegs);
+      emitLine(t0, radius, t1, radius);
+    }
   }
   return verts;
 }

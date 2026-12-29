@@ -3357,6 +3357,20 @@ void ConfigOptionModel::loadSchemaFromKeys(const char *const keys[])
     // (input_shaping_freq_x 0..1000 became 0..1).
     if (opt->type == Slic3r::coFloatOrPercent)
       entry.max = opt->max_literal;
+    // Clamp integer/percent bounds to safe signed 32-bit int range so
+    // unbounded +/-FLT_MAX values from ConfigOptionDef never overflow
+    // QQuickSpinBox's 32-bit int from/to properties to 0.
+    if (entry.type == QLatin1String("int") || entry.type == QLatin1String("percent"))
+    {
+      constexpr double kMinSpinInt = -2147483647.0;
+      constexpr double kMaxSpinInt = 2147483647.0;
+      entry.min = std::isfinite(entry.min)
+          ? std::clamp(entry.min, kMinSpinInt, kMaxSpinInt)
+          : kMinSpinInt;
+      entry.max = std::isfinite(entry.max)
+          ? std::clamp(entry.max, kMinSpinInt, kMaxSpinInt)
+          : kMaxSpinInt;
+    }
 
     // Step
     entry.step = (opt->type == Slic3r::coFloat || opt->type == Slic3r::coFloatOrPercent) ? 0.01 : 1.0;

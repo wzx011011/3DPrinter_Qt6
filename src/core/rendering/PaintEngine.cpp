@@ -20,7 +20,6 @@
 #include <utility>
 
 namespace OWzx {
-namespace {
 
 // PAINT-GAPFILL-PORT: exposes the PROTECTED TriangleSelector state
 // (m_vertices / m_triangles are protected, TriangleSelector.hpp:364+) so the
@@ -29,12 +28,10 @@ namespace {
 // exactly the same reason (read-only leaf access for rendering,
 // GLGizmoPainterBase.cpp:1123-1157). No behavior is overridden.
 //
-// Destruction note: the cache stores unique_ptr<TriangleSelector> over this
-// subclass exactly like upstream GLGizmoPainterBase::m_triangle_selectors
-// stores TriangleSelectorGUI/TriangleSelectorPatch instances
-// (GLGizmoPainterBase.hpp:250). TriangleSelector adds no data members to the
-// derived layout, so the base-subobject address equals the object address.
-class PaintSelector final : public Slic3r::TriangleSelector
+// CacheEntry holds std::unique_ptr<PaintSelector> directly so destruction
+// always invokes ~PaintSelector() rather than deleting through
+// Slic3r::TriangleSelector's non-virtual destructor.
+class PaintEngine::PaintSelector final : public Slic3r::TriangleSelector
 {
 public:
   explicit PaintSelector(const Slic3r::TriangleMesh &mesh)
@@ -101,8 +98,8 @@ public:
 // mutation replaces a volume's geometry while a cached selector survives
 // (delete / reload / mesh edit without a cache invalidation); returning
 // false makes the pick a no-op instead of an out-of-bounds write.
-bool facetStartInSelectorRange(const Slic3r::TriangleSelector &selector,
-                               int facetStart)
+bool PaintEngine::facetStartInSelectorRange(
+    const Slic3r::TriangleSelector &selector, int facetStart)
 {
   if (facetStart < 0)
     return false;
@@ -110,14 +107,25 @@ bool facetStartInSelectorRange(const Slic3r::TriangleSelector &selector,
   return facetStart < paintSelector->originalFacetCount();
 }
 
-} // namespace
+PaintEngine::CacheEntry::CacheEntry() = default;
+PaintEngine::CacheEntry::~CacheEntry() = default;
+PaintEngine::CacheEntry::CacheEntry(CacheEntry &&) noexcept = default;
+PaintEngine::CacheEntry &
+PaintEngine::CacheEntry::operator=(CacheEntry &&) noexcept = default;
 
-// Out-of-line destructor: the cache holds unique_ptr<TriangleSelector> over a
-// type that is complete here (TriangleSelector.hpp is included by the header).
-// Defining it here (not = default in the header) lets the compiler emit the
-// deleter against the complete type in every TU that includes the header
-// without HAS_LIBSLIC3R-defining members.
+// Out-of-line destructor and cache invalidation: CacheEntry holds
+// unique_ptr<PaintSelector> over a type that is complete only in this TU.
 PaintEngine::~PaintEngine() = default;
+
+void PaintEngine::invalidate()
+{
+  m_cache.clear();
+}
+
+void PaintEngine::invalidateVolume(int objectIndex, int volumeIndex)
+{
+  m_cache.erase(volumeKey(objectIndex, volumeIndex));
+}
 
 Slic3r::TriangleSelector *PaintEngine::ensureSelector(
     int objectIndex, int volumeIndex,

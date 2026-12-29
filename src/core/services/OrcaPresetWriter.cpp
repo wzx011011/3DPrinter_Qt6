@@ -12,6 +12,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QPair>
 #include <QScopeGuard>
 #include <QUuid>
 
@@ -151,7 +152,7 @@ bool addBedFiles(mz_zip_archive &zip, const QVariantHash &values, qsizetype inde
 }
 
 bool writeArchive(QTemporaryFile &file, const QList<OrcaExportPreset> &presets,
-                  const QHash<QString, qsizetype> &indices)
+                  const QHash<QPair<int, QString>, qsizetype> &indices)
 {
   mz_zip_archive zip{};
   zip.m_pIO_opaque = &file;
@@ -180,7 +181,7 @@ bool writeArchive(QTemporaryFile &file, const QList<OrcaExportPreset> &presets,
     const QString entry = folder + preset.name + QStringLiteral(".json");
     // PresetBundle registers each earlier preset under its bundle-qualified
     // name. Only external factory parents are resolved by bare name.
-    const auto parent = indices.contains(preset.parent)
+    const auto parent = indices.contains({preset.category, preset.parent})
         ? Slic3r::get_preset_canonical_name(preset.parent.toStdString(), origin)
         : preset.parent.toStdString();
     std::string payload;
@@ -221,25 +222,27 @@ bool writeOrcaPresetBundle(const QString &path, const QList<OrcaExportPreset> &p
   const QFileInfo target(path);
   if (presets.isEmpty() || presets.size() >= maxEntries || target.exists() || target.isSymLink())
     return false;
-  QHash<QString, qsizetype> indices;
+  QHash<QPair<int, QString>, qsizetype> indices;
   for (qsizetype i = 0; i < presets.size(); ++i)
   {
     const auto &preset = presets.at(i);
     const QString &name = preset.name;
+    const QPair<int, QString> key{preset.category, name};
     if (preset.category < PresetService::PrintCat || preset.category > PresetService::PrinterCat ||
         name.trimmed().isEmpty() || name.trimmed() != name || name == QStringLiteral(".") ||
         name == QStringLiteral("..") || name == QStringLiteral("project_settings") ||
         name.compare(QStringLiteral("bundle_structure"), Qt::CaseInsensitive) == 0 ||
         name.startsWith(QStringLiteral("._")) || name.contains('/') || name.contains('\\') ||
         name.contains(':') || name.contains(QChar::Null) || name.contains(QChar::ReplacementCharacter) ||
-        name.toUtf8().size() > 250 || indices.contains(name))
+        name.toUtf8().size() > 250 || indices.contains(key))
       return false;
-    indices.insert(name, i);
+    indices.insert(key, i);
   }
   for (qsizetype i = 0; i < presets.size(); ++i)
   {
-    const auto parent = indices.value(presets.at(i).parent, -1);
-    if (parent >= i || (parent >= 0 && presets.at(parent).category != presets.at(i).category))
+    const auto &preset = presets.at(i);
+    const auto parent = indices.value({preset.category, preset.parent}, -1);
+    if (parent >= i)
       return false;
   }
   QTemporaryFile file(target.absoluteDir().filePath(QStringLiteral(".owzx-XXXXXX.orca_bundle")));

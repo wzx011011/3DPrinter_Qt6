@@ -1335,8 +1335,9 @@ void RhiViewportRenderer::renderBrushCursor(QRhiCommandBuffer *cb)
 {
   if (cb == nullptr)
     return;
-  // OV-05: gate to the three paint gizmos; hide when buttonState < 0.
-  if (m_gizmoMode != 6 && m_gizmoMode != 7 && m_gizmoMode != 10)
+  // OV-05: gate to all paint gizmos (including fuzzy skin & texture
+  // displacement); hide when buttonState < 0.
+  if (!RhiViewport::isPaintGizmoMode(m_gizmoMode))
     return;
   if (m_brushButtonState < 0)
     return;

@@ -1699,6 +1699,39 @@ private slots:
         QVERIFY2(content.contains(QStringLiteral("; wall_loops = 3")),
                  "the wall_loops override must land in the gcode config block");
     }
+
+    void testConfigOverrideEqualsSyntax()
+    {
+        QTemporaryDir eqDir;
+        QTemporaryDir spaceDir;
+        QVERIFY(eqDir.isValid());
+        QVERIFY(spaceDir.isValid());
+
+        QList<QByteArray> eqLines;
+        CliResult eqResult;
+        sliceToGcodeLines({
+            QStringLiteral("--load"), modelPath(QStringLiteral("profiles/hotend.stl")),
+            QStringLiteral("--layer_height=0.25")
+        }, eqDir.path(), &eqLines, &eqResult, 180000);
+        if (QTest::currentTestFailed())
+            return;
+        QVERIFY(eqResult.stdout_.contains(QLatin1String("Config override: layer_height=0.25")));
+        verifyConfigValue(eqLines, "layer_height", "0.25");
+
+        QList<QByteArray> spaceLines;
+        CliResult spaceResult;
+        sliceToGcodeLines({
+            QStringLiteral("--load"), modelPath(QStringLiteral("profiles/hotend.stl")),
+            QStringLiteral("--layer_height"), QStringLiteral("0.25")
+        }, spaceDir.path(), &spaceLines, &spaceResult, 180000);
+        if (QTest::currentTestFailed())
+            return;
+        QVERIFY(spaceResult.stdout_.contains(QLatin1String("Config override: layer_height=0.25")));
+        verifyConfigValue(spaceLines, "layer_height", "0.25");
+
+        const auto bad = runCli({QStringLiteral("--bogus=1")});
+        QVERIFY(bad.exitCode != 0);
+    }
 };
 
 QTEST_MAIN(CliTests)

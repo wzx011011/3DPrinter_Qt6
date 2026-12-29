@@ -114,7 +114,6 @@ struct PreviewColorRgb
 struct PreviewSegment
 {
   float x1 = 0.f, y1 = 0.f, z1 = 0.f, x2 = 0.f, y2 = 0.f, z2 = 0.f;
-  float baseR = 0.f, baseG = 0.f, baseB = 0.f;
   // feedrate / actual_speed are mm/s (upstream PathVertex::feedrate is mm/s,
   // GCodeProcessor.hpp:245-246) -- never the raw F word (mm/min).
   float feedrate = 0.f;
@@ -122,10 +121,6 @@ struct PreviewSegment
   float temperature = 0.f;
   float width = 0.f;
   float height = 0.f;
-  float layer_time = 0.f;
-  // Silent-mode layer time (upstream m_layers times[Silent],
-  // ViewerImpl.cpp set_time_mode); 0 when the source has no silent data.
-  float layer_time_stealth = 0.f;
   float acceleration = 0.f;
   float volumetric_rate = 0.f;
   float jerk = 0.f;
@@ -135,11 +130,30 @@ struct PreviewSegment
   int extruder_id = 0;
   int layer = 0;
   int move = 0;
-  bool isTravel = false;
-  int role = 0;
-  int kind = 0;
   int gcodeLine = -1;
+  // Canonical role and move-kind IDs are small enums. Keep the move,
+  // tool, layer and physical source-line IDs at full width.
+  quint8 role = 0;
+  quint8 kind = 0;
+  bool isTravel = false;
+
+  // Count and emit with the same degeneracy thresholds. Statistics and
+  // source navigation still include moves that do not produce geometry.
+  bool hasLength() const
+  {
+    const float dx = x2 - x1, dy = y2 - y1, dz = z2 - z1;
+    return dx * dx + dy * dy + dz * dz > 1e-9f;
+  }
+  bool drawsBead() const
+  {
+    return kind == PreviewKindExtrude && width > 0.01f && height > 0.005f && hasLength();
+  }
+  bool drawsLine() const
+  {
+    return (kind == PreviewKindTravel || kind == PreviewKindWipe) && hasLength();
+  }
 };
+static_assert(sizeof(PreviewSegment) == 88, "PreviewSegment is stored per move");
 
 struct PreviewToolChangePos
 {
@@ -184,38 +198,49 @@ struct PreviewSourceGcodeLine
   QString text;
 };
 
-// Line descriptor backed by PreviewSourceIndex::textArena
-// (zero per-line heap allocations on parse; decoded lazily for the 53-row window).
-struct PreviewSourceLineSpan
-{
-  int lineNumber = 0;
-  int moveIndex = -1;
-  qsizetype offset = 0;
-};
-
 struct PreviewSourceIndex
 {
   QByteArray textArena;
-  std::vector<PreviewSourceLineSpan> lineSpans;
   QVector<PreviewSourceGcodeLine> sourceLines;
   QVariantMap fullConfig;
 
+  // Called by the parser after the raw byte snapshot has been read.
+  void reserveRows(size_t rows);
+  void appendRow(int lineNumber, int moveIndex, qsizetype offset);
+
   int lineCount() const
   {
-    return !lineSpans.empty() ? int(lineSpans.size()) : sourceLines.size();
+    return !rows_.empty() ? int(rows_.size()) : sourceLines.size();
   }
   bool isEmpty() const { return lineCount() == 0; }
   int lineNumberAt(int idx) const
   {
-    return !lineSpans.empty() ? lineSpans[size_t(idx)].lineNumber : sourceLines[idx].lineNumber;
+    return !rows_.empty() ? rows_[size_t(idx)].lineNumber : sourceLines[idx].lineNumber;
   }
   int moveIndexAt(int idx) const
   {
-    return !lineSpans.empty() ? lineSpans[size_t(idx)].moveIndex : sourceLines[idx].moveIndex;
+    return !rows_.empty() ? rows_[size_t(idx)].moveIndex : sourceLines[idx].moveIndex;
   }
   QString lineTextAt(int idx) const;
 
   size_t estimatedMemoryBytes() const;
+
+private:
+  struct Row
+  {
+    int lineNumber;
+    int moveIndex;
+    quint32 offsetLow;
+  };
+
+  bool usesWideOffsets() const
+  {
+    return quint64(textArena.size()) > std::numeric_limits<quint32>::max();
+  }
+
+  std::vector<Row> rows_;
+  // Extra offset bits for files at least 4 GiB. Both tables share row indices.
+  std::vector<quint32> offsetHigh_;
 };
 
 struct PreviewPackOptions
@@ -271,6 +296,13 @@ extern const float kWipeColor[3];
 int roleForType(const QString &type);
 const QString &roleLabel(int role);
 const float *kindBaseColor(int kind);
+// The role and kind fully determine the line-type palette. Keep RGB out
+// of the per-move CPU record, including when exporting the toolpath.
+inline const float *segmentBaseColor(const PreviewSegment &segment)
+{
+  return segment.kind == PreviewKindExtrude && segment.role < kRoleCount
+      ? kRoleColors[segment.role] : kindBaseColor(segment.kind);
+}
 QString kindFeatureLabel(int kind);
 float filamentCrossAreaMm2(float diameterMm);
 int filamentSplitBucketForRole(int role);
@@ -317,9 +349,15 @@ struct PreviewRenderPackage
   int travelMoveCount = 0;
   int toolChangeCount = 0;
   std::array<int, PreviewKindCount> kindCounts{};
+  quint32 beadCount = 0;
+  quint32 lineCount = 0;
   QHash<QString, int> featureCount;
 
   QVector<float> layerTimes;
+  float normalLayerTime(int layer) const
+  {
+    return layerTimes.isEmpty() ? 0.f : layerTimes.at(qBound(0, layer, int(layerTimes.size()) - 1));
+  }
   QVector<float> layerZs;
   float maxLayerTime = 0.f;
   // Silent-mode per-layer times (upstream m_layers times[Silent]); empty

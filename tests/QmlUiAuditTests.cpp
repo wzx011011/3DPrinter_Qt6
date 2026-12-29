@@ -7403,13 +7403,14 @@ void QmlUiAuditTests::triangleSelectorEnginePorted()
   QVERIFY2(sceneHeader.contains(QStringLiteral("Slic3r::Vec3f meshLocalPosition")),
            "PAINT-01/TS-02: meshLocalPosition must be a Vec3f (mesh-local float coords)");
 
-  // TS-03 (c): PaintEngine.h must exist and reference Slic3r::TriangleSelector
-  // (reuse, not reinvent). It must hold unique_ptr<TriangleSelector> per
-  // volume (mirror upstream GLGizmoPainterBase::m_triangle_selectors).
+  // TS-03 (c): retain exclusive ownership of the concrete selector per
+  // volume. TriangleSelector does not have a virtual destructor.
   QVERIFY2(paintHeader.contains(QStringLiteral("Slic3r::TriangleSelector")),
            "PAINT-01/TS-03: PaintEngine.h must reference Slic3r::TriangleSelector (reuse, not reinvent)");
-  QVERIFY2(paintHeader.contains(QStringLiteral("unique_ptr<Slic3r::TriangleSelector>")),
-           "PAINT-01/TS-03: PaintEngine must own unique_ptr<Slic3r::TriangleSelector> per volume");
+  QVERIFY2(paintSource.contains(QStringLiteral("PaintEngine::PaintSelector final : public Slic3r::TriangleSelector"))
+               && paintHeader.contains(QRegularExpression(QStringLiteral(
+                   R"(std::unique_ptr<PaintSelector>\s+selector\s*;)"))),
+           "PAINT-01/TS-03: own the derived selector without deleting it through the base");
   QVERIFY2(paintHeader.contains(QStringLiteral("class PaintEngine")),
            "PAINT-01/TS-03: PaintEngine.h must declare the PaintEngine class");
 
@@ -8420,8 +8421,17 @@ void QmlUiAuditTests::v50EmbossAsyncAndPanelWired()
 
   // EMB-03: the heavy text2shapes+polygons2model runs on the worker thread
   // (the genuine off-GUI-thread portion). Look for the worker-lambda pipeline.
-  QVERIFY2(projSvc.contains(QStringLiteral("resultMesh = std::make_shared<Slic3r::TriangleMesh>")),
-           "EMB-03: worker must produce the mesh off-thread (resultMesh shared_ptr)");
+  const auto asyncStart = projSvc.indexOf(QStringLiteral("void ProjectService::addTextVolumeAsync("));
+  QVERIFY(asyncStart >= 0);
+  const auto workerStart = projSvc.indexOf(QStringLiteral("watcher->setFuture(QtConcurrent::run("), asyncStart);
+  QVERIFY(workerStart > asyncStart);
+  const auto workerEnd = projSvc.indexOf(QStringLiteral("return res;"), workerStart);
+  QVERIFY(workerEnd > workerStart);
+  const auto worker = QStringView(projSvc).mid(workerStart, workerEnd - workerStart);
+  QVERIFY2(worker.contains(QStringLiteral("Slic3r::Emboss::text2shapes("))
+               && worker.contains(QStringLiteral("embossTextMesh("))
+               && worker.contains(QStringLiteral("res.mesh = std::make_shared<Slic3r::TriangleMesh>")),
+           "EMB-03: the async worker must generate the text geometry and return its mesh");
 
   // EMB-03: EditorViewModel forwards + re-emits.
   QVERIFY2(evmH.contains(QStringLiteral("embossSelectedAsync")),

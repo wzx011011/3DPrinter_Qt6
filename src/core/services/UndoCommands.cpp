@@ -674,6 +674,11 @@ void DrillCommand::redo()
 {
   // The initial redo is a no-op (drill was already performed before push).
   // For subsequent redos after undo, re-execute the drill operation.
+  if (!m_firstRedoDone)
+  {
+    m_firstRedoDone = true;
+    return;
+  }
   if (!m_service)
     return;
   m_service->drillObject(m_objectIndex, m_radius, m_depth, m_shape, m_direction, m_oneLayerOnly);
@@ -711,6 +716,12 @@ void SimplifyCommand::undo()
 
 void SimplifyCommand::redo()
 {
+  // The initial redo is a no-op (simplify was already performed before push).
+  if (!m_firstRedoDone)
+  {
+    m_firstRedoDone = true;
+    return;
+  }
   if (!m_service)
     return;
   if (m_hasExact && m_meshAfterHandle && m_volumeIndex >= 0)

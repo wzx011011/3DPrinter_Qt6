@@ -160,7 +160,8 @@ private:
     bool canToggle = true;  // Upstream can_toggle
     bool canRun = false;    // Upstream CapabilityCanRun
     bool hasConfig = false; // Exposes a JSON config editor
-    QString defaultConfig;  // JSON text returned when no override is stored
+    QString manifestDefaultConfig; // Immutable default config from plugin.json (or builtin fallback)
+    QString defaultConfig;  // Active JSON config text (manifest default or user override)
   };
 
   struct PluginChangelogEntry

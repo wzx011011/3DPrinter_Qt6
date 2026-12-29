@@ -12,8 +12,10 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
+#include <QFutureWatcher>
 #include <QImage>
 #include <QPointer>
+#include <QPromise>
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QtConcurrent/QtConcurrentRun>
@@ -971,12 +973,37 @@ void TextureDisplacementService::runJob(VolumeBakeInput input, bool isPreview,
   m_lastStatus = isPreview ? tr("计算纹理置换预览") : tr("烘焙纹理置换");
   emit jobStateChanged();
 
-  QPointer<TextureDisplacementService> receiver(this);
-  (void)QtConcurrent::run([receiver, input, isPreview, generation, cancel, previewSlot]() mutable {
-    int reported = -1;
-    std::shared_ptr<indexed_triangle_set> result;
-    QString workerError;
+  struct JobResult {
+    std::shared_ptr<indexed_triangle_set> mesh;
     std::vector<uint8_t> triangleColor;
+    QString workerError;
+    bool canceled = false;
+  };
+
+  auto *watcher = new QFutureWatcher<JobResult>(this);
+  connect(this, &QObject::destroyed, watcher, [cancel] {
+    if (cancel)
+      cancel->store(true);
+  });
+  connect(watcher, &QFutureWatcherBase::progressValueChanged, this,
+          [this, generation](int percent) {
+            reportProgress(percent, generation);
+          }, Qt::QueuedConnection);
+  connect(watcher, &QFutureWatcherBase::finished, this,
+          [this, watcher, generation, input, isPreview, previewSlot]() {
+            watcher->deleteLater();
+            auto future = watcher->future();
+            const JobResult res = (!future.isCanceled() && future.resultCount() > 0)
+                ? future.takeResult()
+                : JobResult{{}, {}, QString(), true};
+            finishJob(generation, input, res.mesh, res.canceled, isPreview,
+                      previewSlot, res.workerError, res.triangleColor);
+          }, Qt::QueuedConnection);
+
+  watcher->setFuture(QtConcurrent::run([input, cancel](QPromise<JobResult> &promise) mutable {
+    promise.setProgressRange(0, 100);
+    int reported = -1;
+    JobResult out;
     try {
       Slic3r::TextureBakeStats stats;
       Slic3r::TextureColorRequest colorRequest;
@@ -985,28 +1012,21 @@ void TextureDisplacementService::runJob(VolumeBakeInput input, bool isPreview,
         colorRequest.quantize = input.colorQuantize;
         colorRequest.quantize_pure = input.colorQuantizePure;
         colorRequest.despeckle_passes = input.colorSettings.despeckle_passes;
-        colorRequest.out_triangle = &triangleColor;
+        colorRequest.out_triangle = &out.triangleColor;
       }
       indexed_triangle_set mesh = Slic3r::build_texture_displacement(
           input.base_mesh, input.layers, input.facets_data, input.options,
           // DisplacementProgressFn: false aborts, and the abort path returns
           // an EMPTY mesh -- a cancelled run is never a partial result
           // (TextureDisplacement.hpp build_texture_displacement contract).
-          [cancel, &receiver, &reported, generation](int percent) -> bool {
+          [cancel, &promise, &reported](int percent) -> bool {
             if (cancel->load())
               return false;
-            // Throttle to whole percent points; every crossing updates the
-            // GUI progress through the queued invoke below (a superseded
-            // generation is dropped by reportProgress itself).
+            // Throttle to whole percent points; QFutureWatcher delivers
+            // progress updates safely to the GUI thread.
             if (percent > reported) {
               reported = percent;
-              if (receiver)
-                QMetaObject::invokeMethod(
-                    receiver.data(),
-                    [receiver, percent, generation] {
-                      receiver->reportProgress(percent, generation);
-                    },
-                    Qt::QueuedConnection);
+              promise.setProgressValue(percent);
             }
             return true;
           },
@@ -1014,22 +1034,15 @@ void TextureDisplacementService::runJob(VolumeBakeInput input, bool isPreview,
           input.volume_to_world, /*debug=*/nullptr, &stats,
           input.model_uv.empty() ? nullptr : &input.model_uv, &input.texture_anchor,
           input.resting_drop);
-      result = std::make_shared<indexed_triangle_set>(std::move(mesh));
+      out.mesh = std::make_shared<indexed_triangle_set>(std::move(mesh));
     } catch (const std::exception &e) {
-      workerError = QString::fromUtf8(e.what());
+      out.workerError = QString::fromUtf8(e.what());
     } catch (...) {
-      workerError = QStringLiteral("unknown engine exception");
+      out.workerError = QStringLiteral("unknown engine exception");
     }
-    if (receiver)
-      QMetaObject::invokeMethod(
-          receiver.data(),
-          [receiver, generation, input, result, triangleColor,
-           canceled = cancel->load(), isPreview, previewSlot, workerError]() {
-             receiver->finishJob(generation, input, result, canceled, isPreview,
-                                 previewSlot, workerError, triangleColor);
-           },
-          Qt::QueuedConnection);
-  });
+    out.canceled = cancel->load();
+    promise.addResult(std::move(out));
+  }));
 }
 
 void TextureDisplacementService::finishJob(int generation, const VolumeBakeInput &input,

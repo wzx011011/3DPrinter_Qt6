@@ -857,9 +857,10 @@ private:
         m_layerIndex >= 0 && m_layerIndex < m_report.layers.size()
             ? &m_report.layers[m_layerIndex]
             : nullptr;
+    int effectiveTool = m_activeTool;
     ToolAuditSummary *tool =
-        m_activeTool >= 0 && m_activeTool < m_report.tools.size()
-            ? &m_report.tools[m_activeTool]
+        effectiveTool >= 0 && effectiveTool < m_report.tools.size()
+            ? &m_report.tools[effectiveTool]
             : nullptr;
 
     // ── position update (absolute/relative positioning mode) ──────────────
@@ -927,12 +928,25 @@ private:
                                   "default, which must be confirmed"));
       }
       const double eValue = params.letterParams.value('E', 0.0);
-      eDelta = m_eModeRelative ? eValue : eValue - m_ePosition;
-      m_ePosition = eValue;
+      if (m_eModeRelative) {
+        eDelta = eValue;
+        m_ePosition += eValue;
+      } else {
+        eDelta = eValue - m_ePosition;
+        m_ePosition = eValue;
+      }
     }
 
     const bool positive = eDelta > kEpsilon;
     const bool negative = eDelta < -kEpsilon;
+
+    // RepRap power-on default: when extrusion or retraction occurs before any
+    // explicit tool selection, attribute it to tool 0 so per-tool statistics
+    // and safety checks still run.
+    if (effectiveTool < 0 && hasE && (positive || negative)) {
+      effectiveTool = 0;
+      tool = &ensureTool(0);
+    }
 
     // Extrusion before homing: coordinates unknown, bounds judgments would
     // be guesses, so the state is flagged instead of judged.
@@ -941,11 +955,30 @@ private:
       addFinding(AuditCategory::ExtrusionMotion,
                  AuditSeverity::PendingVerification,
                  QStringLiteral("motion.extrusion-before-home"), line,
-                 m_activeTool,
+                 effectiveTool,
                  QStringLiteral("Extrusion happens before any G28; the "
                                 "physical position of this extrusion is "
                                 "unknown (acceptable when a start macro "
                                 "purges before homing)"));
+    }
+
+    if (hasE && positive && xyMotion) {
+      m_report.totalExtrusionMm += eDelta;
+      if (layer) {
+        layer->extrusionMm += eDelta;
+        if (effectiveTool >= 0) {
+          const int perToolSlots = effectiveTool + 1;
+          while (layer->extrusionMmPerTool.size() < perToolSlots)
+            layer->extrusionMmPerTool.append(0.0);
+          layer->extrusionMmPerTool[effectiveTool] += eDelta;
+        }
+      }
+      if (m_inWipeTower) {
+        m_report.zones.wipeTowerExtrusionMoves++;
+        m_report.zones.wipeTowerExtrusionMm += eDelta;
+      }
+    } else if (hasE && negative) {
+      m_report.totalRetractionMm += -eDelta;
     }
 
     if (tool) {
@@ -963,29 +996,17 @@ private:
             // Extruding after an explicit S0 cooldown contradicts the file's
             // own command stream; flag once per tool, keep printing stats.
             if (tool->lastTemperature == 0.0
-                && !m_cooldownViolationReported.contains(m_activeTool)) {
-              m_cooldownViolationReported.insert(m_activeTool, true);
+                && !m_cooldownViolationReported.contains(effectiveTool)) {
+              m_cooldownViolationReported.insert(effectiveTool, true);
               addFinding(AuditCategory::TemperatureAndToolChange,
                          AuditSeverity::Violation,
                          QStringLiteral("temp.extrusion-after-cooldown"), line,
-                         m_activeTool,
+                         effectiveTool,
                          QStringLiteral("Tool %1 extrudes after its hotend "
                                         "was commanded to 0°C (S0); the "
                                         "file's own command stream is "
                                         "inconsistent here")
-                             .arg(m_activeTool));
-            }
-            m_report.totalExtrusionMm += eDelta;
-            if (layer) {
-              layer->extrusionMm += eDelta;
-              const int perToolSlots = m_activeTool + 1;
-              while (layer->extrusionMmPerTool.size() < perToolSlots)
-                layer->extrusionMmPerTool.append(0.0);
-              layer->extrusionMmPerTool[m_activeTool] += eDelta;
-            }
-            if (m_inWipeTower) {
-              m_report.zones.wipeTowerExtrusionMoves++;
-              m_report.zones.wipeTowerExtrusionMm += eDelta;
+                             .arg(effectiveTool));
             }
           } else {
             tool->unretractMoves++;
@@ -997,7 +1018,6 @@ private:
             tool->retractMoves++;
           }
           tool->retractionMm += -eDelta;
-          m_report.totalRetractionMm += -eDelta;
         } else if (xyMotion) {
           tool->travelMoves++;
         }
@@ -1061,6 +1081,7 @@ private:
   void scanComment(QStringView comment, int line)
   {
     const QString text = comment.toString();
+    const QString trimmed = text.trimmed();
 
     if (text.startsWith(QLatin1String("TYPE:"))) {
       const QString type = text.mid(5).trimmed();
@@ -1069,7 +1090,15 @@ private:
         m_report.zones.wipeTowerTypeLines++;
       return;
     }
-    if (text.startsWith(QLatin1String("LAYER_CHANGE"))) {
+    if (trimmed.startsWith(QLatin1String("FEATURE:"))) {
+      const QString type = trimmed.mid(8).trimmed();
+      m_inWipeTower = (type == QLatin1String("Prime tower"));
+      if (m_inWipeTower)
+        m_report.zones.wipeTowerTypeLines++;
+      return;
+    }
+    if (text.startsWith(QLatin1String("LAYER_CHANGE"))
+        || trimmed.startsWith(QLatin1String("CHANGE_LAYER"))) {
       finalizeCurrentLayerTool();
       m_layerIndex++;
       layerAt(m_layerIndex, line);

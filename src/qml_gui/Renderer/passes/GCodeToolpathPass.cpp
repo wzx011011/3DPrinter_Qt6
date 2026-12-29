@@ -12,9 +12,6 @@
 #include <QElapsedTimer>
 #include <QThreadPool>
 #include <atomic>
-#ifdef Q_OS_MACOS
-#include <malloc/malloc.h>
-#endif
 #include <QFile>
 #include <QHash>
 #include <QPainter>
@@ -296,6 +293,7 @@ struct PreviewGpuCache::Staging
 {
   std::weak_ptr<const PreviewRenderPackage> source;
   PreviewUpload instances;
+  PreviewUploadTargets targets;
   std::atomic_bool ready{false};
   std::atomic_bool cancelled{false};
   bool valid = false;
@@ -309,7 +307,7 @@ struct PreviewGpuCache::Staging
       timer.start();
     try {
       if (auto package = source.lock(); package && !cancelled.load()) {
-        instances = buildPreviewUpload(*package, cancelled);
+        instances = buildPreviewUpload(*package, cancelled, targets);
         if (cancelled.load())
           return;
         valid = true;
@@ -344,6 +342,7 @@ void PreviewGpuCache::deactivate()
   if (pending_)
     pending_->cancelled.store(true);
   pending_.reset();
+  pendingBuffers_ = {};
   active_ = false;
   activity_ = {};
   for (auto it = entries_.begin(); it != entries_.end();) {
@@ -361,6 +360,7 @@ void PreviewGpuCache::releaseResources()
   if (pending_)
     pending_->cancelled.store(true);
   pending_.reset();
+  pendingBuffers_ = {};
   entries_.clear();
   failedSource_.reset();
   failedResult_ = 0;
@@ -368,6 +368,46 @@ void PreviewGpuCache::releaseResources()
   activity_ = {};
   device_ = nullptr;
   ++resets_;
+}
+
+void PreviewGpuCache::makeRoom(quint64 required)
+{
+  quint64 retained = residentBytes();
+  while (!entries_.empty() && (entries_.size() >= maxEntries_ || required + retained > maxBytes_)) {
+    retained -= entries_.back().residentBytes();
+    entries_.pop_back();
+    ++evictions_;
+  }
+}
+
+void PreviewGpuCache::prepareDestinations(const PreviewRenderPackage &package)
+{
+  if (device_->backend() != QRhi::Metal || !device_->isFeatureSupported(QRhi::Compute))
+    return;
+
+  // Allocate only once the previous worker has drained. The package counts
+  // exclude degenerate moves, while the source and time tables retain them.
+  const auto &kinds = package.kindCounts;
+  const qint64 markers = qint64(kinds[PreviewKindRetract]) + kinds[PreviewKindUnretract]
+      + kinds[PreviewKindToolChange] + kinds[PreviewKindSeam];
+  if (markers < 0 || quint64(package.beadCount) + package.lineCount + markers > package.segments.size())
+    return;
+  const quint64 beadBytes = quint64(package.beadCount) * sizeof(GpuToolpathInstance);
+  const quint64 lineBytes = quint64(package.lineCount) * sizeof(GpuPreviewLineInstance);
+  const quint64 markerBytes = quint64(markers) * sizeof(GpuPreviewMarkerInstance);
+  makeRoom(beadBytes + lineBytes + markerBytes);
+  const auto map = [&](Stream &stream, PreviewUploadTarget &target, quint64 bytes) {
+    if (!bytes || bytes > std::numeric_limits<quint32>::max())
+      return;
+    auto buffer = RhiDeviceContext::createImmutableGeometry(device_, QRhiBuffer::VertexBuffer, quint32(bytes));
+    if (auto lease = RhiDeviceContext::initialWriteMapping(buffer.get())) {
+      target = {std::move(lease), quint32(bytes)};
+      stream.buffer = std::move(buffer);
+    }
+  };
+  map(pendingBuffers_.extrusions, pending_->targets.extrusions, beadBytes);
+  map(pendingBuffers_.lines, pending_->targets.lines, lineBytes);
+  map(pendingBuffers_.markers, pending_->targets.markers, markerBytes);
 }
 
 bool PreviewGpuCache::activate(const RhiDeviceContext &device, QRhiResourceUpdateBatch *updates,
@@ -421,6 +461,7 @@ bool PreviewGpuCache::activate(const RhiDeviceContext &device, QRhiResourceUpdat
     // One build per viewport, even under rapid plate changes. Superseding
     // the request drops the old staging as soon as its worker returns.
     if (building_.expired()) {
+      prepareDestinations(*package);
       building_ = pending_;
       QThreadPool::globalInstance()->start([job = building_] {
         if (auto current = job.lock())
@@ -430,6 +471,7 @@ bool PreviewGpuCache::activate(const RhiDeviceContext &device, QRhiResourceUpdat
     return false;
   }
   auto staged = std::move(pending_);
+  Entry entry = std::move(pendingBuffers_);
   if (!staged->valid) {
     failedSource_ = package;
     failedResult_ = package->resultId;
@@ -443,13 +485,14 @@ bool PreviewGpuCache::activate(const RhiDeviceContext &device, QRhiResourceUpdat
   }
   ++activity_.builds;
   auto &built = staged->instances;
-  Entry entry;
   entry.source = package;
   entry.plate = package->plateResultKey;
   entry.result = package->resultId;
   const auto describe = [](Stream &stream, PreviewUploadStream &data) {
     stream.count = data.count;
-    stream.bytes = quint32(data.bytes.size());
+    if (!data.writtenDirectly)
+      stream.buffer.reset();
+    stream.bytes = stream.buffer ? stream.buffer->size() : quint32(data.bytes.size());
     stream.layers = std::move(data.layers);
   };
   describe(entry.extrusions, built.extrusions);
@@ -458,13 +501,7 @@ bool PreviewGpuCache::activate(const RhiDeviceContext &device, QRhiResourceUpdat
 
   // Evict before allocating. Keep the active job drawable even if it alone
   // exceeds the budget. No pending upload may refer to a discarded buffer.
-  const quint64 required = entry.residentBytes();
-  quint64 retained = residentBytes();
-  while (!entries_.empty() && (entries_.size() >= maxEntries_ || required + retained > maxBytes_)) {
-    retained -= entries_.back().residentBytes();
-    entries_.pop_back();
-    ++evictions_;
-  }
+  makeRoom(entry.residentBytes());
 
   // Create the complete set before recording any updates. On allocation
   // pressure, discard inactive entries and retry once with the same staging.
@@ -472,14 +509,10 @@ bool PreviewGpuCache::activate(const RhiDeviceContext &device, QRhiResourceUpdat
     for (Stream *stream : {&entry.extrusions, &entry.lines, &entry.markers}) {
       if (!stream->bytes || stream->buffer)
         continue;
-      // Each stream is uploaded once. A reslice creates a new entry.
-      // The backend decides how to store the immutable vertex data.
-      stream->buffer.reset(device.rhi()->newBuffer(QRhiBuffer::Immutable,
-                                                   QRhiBuffer::VertexBuffer, stream->bytes));
-      if (!stream->buffer || !stream->buffer->create()) {
-        stream->buffer.reset();
+      stream->buffer = RhiDeviceContext::createImmutableGeometry(
+          device.rhi(), QRhiBuffer::VertexBuffer, stream->bytes);
+      if (!stream->buffer)
         return false;
-      }
     }
     return true;
   };
@@ -501,7 +534,10 @@ bool PreviewGpuCache::activate(const RhiDeviceContext &device, QRhiResourceUpdat
   const auto upload = [&](const Stream &stream, PreviewUploadStream &instances) {
     if (!stream.buffer)
       return;
-    updates->uploadStaticBuffer(stream.buffer.get(), std::move(instances.bytes));
+    if (instances.writtenDirectly)
+      activity_.directBytes += stream.bytes;
+    else
+      updates->uploadStaticBuffer(stream.buffer.get(), std::move(instances.bytes));
     ++activity_.uploads;
     activity_.uploadBytes += stream.bytes;
   };
@@ -1106,8 +1142,8 @@ bool RhiViewportRenderer::uploadConflictPlaneBuffer(QRhiResourceUpdateBatch *upd
 
   float minX = m_prepareScene.bedOriginX();
   float maxX = minX + m_prepareScene.bedWidth();
-  float minZ = -m_prepareScene.bedOriginY() - m_prepareScene.bedDepth();
-  float maxZ = -m_prepareScene.bedOriginY();
+  float minZ = m_prepareScene.bedOriginY();
+  float maxZ = minZ + m_prepareScene.bedDepth();
   if (m_previewSnapshot && m_previewSnapshot->package && m_previewSnapshot->package->hasSceneBounds)
   {
     const auto &pkg = *m_previewSnapshot->package;
@@ -1486,12 +1522,12 @@ public:
           const auto &activity = cache.activity();
           qInfo("[RHI-PERF] preview cache plate=%d result=%llu geometry=%llu scene=%lld "
                 "hit=%d builds=%u uploads=%u uploadBytes=%llu residentBytes=%llu entries=%u "
-                "evictions=%llu resets=%llu gpuBytes=%llu buildUs=%lld enqueueUs=%lld stagingUs=%lld",
+                "evictions=%llu resets=%llu gpuBytes=%llu buildUs=%lld enqueueUs=%lld stagingUs=%lld directBytes=%llu",
                 entry->plate, entry->result, m_renderer.m_previewSnapshot->geometryRevision,
                 frame.sceneGeneration, int(activity.hit), activity.builds, activity.uploads,
                 activity.uploadBytes, cache.residentBytes(), cache.entryCount(), cache.evictions(),
                 cache.resets(), cache.gpuBytes(), activity.buildUs, activity.enqueueUs,
-                activity.stagingUs);
+                activity.stagingUs, activity.directBytes);
         }
         if (rhiPreviewPerfEnabled() && m_renderer.m_viewportItem)
           QMetaObject::invokeMethod(m_renderer.m_viewportItem.data(), "previewToolpathFramePresented",

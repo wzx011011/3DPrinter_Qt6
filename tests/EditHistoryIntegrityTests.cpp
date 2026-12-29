@@ -4,6 +4,7 @@
 #include "IsolatedTestProfile.h"
 #include "core/services/ProjectService.h"
 #include "core/services/SliceService.h"
+#include "core/services/UndoCommands.h"
 #include "core/services/UndoRedoManager.h"
 #include "core/services/VibePartEdit.h"
 #include "core/services/project/PlateContents.h"
@@ -479,6 +480,86 @@ private slots:
     s.editor.redo();
     QCOMPARE(s.project.modelCount(), 1);
     QCOMPARE(s.project.projectStateFingerprint(), state);
+  }
+
+  void drillCommandDoesNotDoubleExecuteOnPush()
+  {
+    Scene s;
+    QCOMPARE(s.project.addPrimitiveToPlate(0, {20., 20., 20.}), 0);
+    const int beforeTris = s.project.objectTriangleCount(0);
+    QVERIFY(beforeTris > 0);
+
+    auto *cmd = new DrillCommand(0, 3.0f, 5.0f, 0, 0, false, &s.project, &s.editor);
+    QVERIFY(s.project.drillObject(0, 3.0f, 5.0f, 0, 0, false));
+    const auto afterFirstMesh = s.project.rawModel()->objects.at(0)->volumes.at(0)->mesh_ptr();
+    const int afterFirstTris = s.project.objectTriangleCount(0);
+    QVERIFY(afterFirstTris != beforeTris);
+
+    // QUndoStack::push invokes redo(); the initial redo must be a no-op so
+    // drillObject is not executed a second time.
+    s.undo.push(cmd);
+    QVERIFY(s.project.rawModel()->objects.at(0)->volumes.at(0)->mesh_ptr() == afterFirstMesh);
+    QCOMPARE(s.project.objectTriangleCount(0), afterFirstTris);
+
+    s.undo.undo();
+    QCOMPARE(s.project.objectTriangleCount(0), beforeTris);
+
+    s.undo.redo();
+    QCOMPARE(s.project.objectTriangleCount(0), afterFirstTris);
+  }
+
+  void moveObjectNonAdjacentPermutationParity()
+  {
+    Scene s;
+    QCOMPARE(s.project.addPrimitiveToPlate(0), 0);
+    QCOMPARE(s.project.addPrimitiveToPlate(0), 1);
+    QVERIFY(s.project.addPlate());
+    QVERIFY(s.project.setCurrentPlateIndex(1));
+    QCOMPARE(s.project.addPrimitiveToPlate(0), 2);
+    QVERIFY(s.project.setCurrentPlateIndex(0));
+
+    const auto *ptr0 = s.project.rawModel()->objects.at(0);
+    const auto *ptr1 = s.project.rawModel()->objects.at(1);
+    const auto *ptr2 = s.project.rawModel()->objects.at(2);
+    const QStringList initialNames = s.project.objectNames();
+    QCOMPARE(initialNames.size(), 3);
+    const auto *plate0 = s.project.plateListConst()->plate(0);
+    const auto *plate1 = s.project.plateListConst()->plate(1);
+    QVERIFY(plate0->objToInstanceSet() == Members({{0, 0}, {1, 0}}));
+    QVERIFY(plate1->objToInstanceSet() == Members({{2, 0}}));
+
+    QVERIFY(s.project.moveObject(0, 2));
+    QCOMPARE(s.project.rawModel()->objects.at(0), ptr1);
+    QCOMPARE(s.project.rawModel()->objects.at(1), ptr2);
+    QCOMPARE(s.project.rawModel()->objects.at(2), ptr0);
+    QCOMPARE(s.project.objectNames(),
+             QStringList({initialNames[1], initialNames[2], initialNames[0]}));
+    QVERIFY(plate0->objToInstanceSet() == Members({{0, 0}, {2, 0}}));
+    QVERIFY(plate1->objToInstanceSet() == Members({{1, 0}}));
+
+    QVERIFY(s.project.moveObject(2, 0));
+    QCOMPARE(s.project.rawModel()->objects.at(0), ptr0);
+    QCOMPARE(s.project.rawModel()->objects.at(1), ptr1);
+    QCOMPARE(s.project.rawModel()->objects.at(2), ptr2);
+    QCOMPARE(s.project.objectNames(), initialNames);
+    QVERIFY(plate0->objToInstanceSet() == Members({{0, 0}, {1, 0}}));
+    QVERIFY(plate1->objToInstanceSet() == Members({{2, 0}}));
+  }
+
+  void undoRedoManagerNestedMacroDepth()
+  {
+    UndoRedoManager mgr;
+    QVERIFY(!mgr.isInMacro());
+    mgr.beginMacro(QStringLiteral("outer"));
+    QVERIFY(mgr.isInMacro());
+    mgr.beginMacro(QStringLiteral("inner"));
+    QVERIFY(mgr.isInMacro());
+    mgr.endMacro();
+    QVERIFY(mgr.isInMacro());
+    mgr.endMacro();
+    QVERIFY(!mgr.isInMacro());
+    mgr.endMacro();
+    QVERIFY(!mgr.isInMacro());
   }
 };
 

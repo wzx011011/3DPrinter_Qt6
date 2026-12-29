@@ -45,6 +45,7 @@
 #include <QPointer>
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QFutureWatcher>
 #include <QtConcurrent/QtConcurrentRun>
 #include <limits>
 #include <cstdint>
@@ -399,19 +400,73 @@ void ProjectService::addTextVolumeAsync(int objectIndex, const QString &text)
   const float boldness = m_embossBoldness;
   const bool italic = m_embossItalic;
 
-  // (void) keeps QtConcurrent's exception-swallow future semantics -- see the
-  // full rationale at the import lambda (G2 Qt 6.12 [[nodiscard]] review).
-  (void)QtConcurrent::run([receiver, objectIndex, hostId, text, cancelFlag, fontPath, height, depth, boldness, italic]()
+  struct EmbossResult {
+    QString errMsg;
+    std::shared_ptr<Slic3r::TriangleMesh> mesh;
+  };
+
+  auto *watcher = new QFutureWatcher<EmbossResult>(this);
+  connect(this, &QObject::destroyed, watcher, [cancelFlag] {
+    if (cancelFlag)
+      cancelFlag->store(true);
+  });
+  connect(watcher, &QFutureWatcherBase::finished, this,
+          [receiver, watcher, objectIndex, hostId, text, cancelFlag, fontPath, height, depth, boldness, italic]() {
+            watcher->deleteLater();
+            if (!receiver)
+              return;
+            // If a newer job has started since, drop this result (stale).
+            if (cancelFlag && cancelFlag->load())
+              return;
+            auto future = watcher->future();
+            const EmbossResult res = (!future.isCanceled() && future.resultCount() > 0)
+                ? future.takeResult()
+                : EmbossResult{QStringLiteral("canceled"), {}};
+            const bool ok = static_cast<bool>(res.mesh);
+            if (!ok)
+            {
+              if (res.errMsg != QStringLiteral("canceled"))
+                emit receiver->embossVolumeFailed(res.errMsg);
+              return;
+            }
+            if (!hostId || receiver->objectStableId(objectIndex) != hostId)
+            {
+              emit receiver->embossVolumeFailed(tr("Text volume update failed: invalid object index"));
+              return;
+            }
+            const QString volName = text.length() > 12 ? text.left(12) + "..." : text;
+            // Attach the worker-produced mesh to the model on the GUI thread.
+            if (receiver->model_ && size_t(objectIndex) < receiver->model_->objects.size() &&
+                receiver->model_->objects[size_t(objectIndex)] && res.mesh)
+            {
+              auto *newVol = receiver->model_->objects[size_t(objectIndex)]->add_volume(
+                  std::move(*res.mesh), Slic3r::ModelVolumeType::MODEL_PART);
+              if (newVol)
+              {
+                newVol->name = volName.toStdString();
+                newVol->set_type(Slic3r::ModelVolumeType::MODEL_PART);
+                // Phase 155 (CLOS-02): attach editable-text metadata so the volume
+                // round-trips through 3MF as a re-editable TextEmboss. Uses the
+                // captured fontPath/height/depth snapshot from the async call.
+                receiver->attachEmbossMetadata(newVol, text, fontPath, height, depth,
+                                                boldness, italic);
+                emit receiver->embossVolumeAdded(objectIndex, volName);
+                emit receiver->projectChanged();
+                return;
+              }
+            }
+            emit receiver->embossVolumeFailed(QStringLiteral("model attach failed"));
+          }, Qt::QueuedConnection);
+
+  watcher->setFuture(QtConcurrent::run([text, cancelFlag, fontPath, height, depth, boldness, italic]() -> EmbossResult
                     {
-      // ── Worker thread: heavy text2shapes + polygons2model. No Qt signals,
-      // no model_ mutation, no Qt-event-loop touch. This is the genuine
-      // off-GUI-thread portion that keeps the UI responsive for long text.
-      QString errMsg;
-      std::shared_ptr<Slic3r::TriangleMesh> resultMesh;
+      // Worker thread: heavy text2shapes + polygons2model. No Qt signals,
+      // no model_ mutation, no Qt-event-loop touch.
+      EmbossResult res;
 
       if (cancelFlag && cancelFlag->load())
       {
-        errMsg = QStringLiteral("canceled");
+        res.errMsg = QStringLiteral("canceled");
       }
       else
       {
@@ -423,7 +478,7 @@ void ProjectService::addTextVolumeAsync(int objectIndex, const QString &text)
           auto font_file = Slic3r::Emboss::create_font_file(fp.c_str());
           if (!font_file)
           {
-            errMsg = QStringLiteral("font load failed");
+            res.errMsg = QStringLiteral("font load failed");
           }
           else
           {
@@ -438,18 +493,18 @@ void ProjectService::addTextVolumeAsync(int objectIndex, const QString &text)
             // take ~100ms for long text; polygons2model another ~50ms).
             if (cancelFlag && cancelFlag->load())
             {
-              errMsg = QStringLiteral("canceled");
+              res.errMsg = QStringLiteral("canceled");
             }
             else
             {
               auto shapes = Slic3r::Emboss::text2shapes(font_cache, text.toUtf8().constData(), font_prop);
               if (shapes.expolygons.empty())
               {
-                errMsg = QStringLiteral("text2shapes returned empty");
+                res.errMsg = QStringLiteral("text2shapes returned empty");
               }
               else if (cancelFlag && cancelFlag->load())
               {
-                errMsg = QStringLiteral("canceled");
+                res.errMsg = QStringLiteral("canceled");
               }
               else
               {
@@ -457,11 +512,11 @@ void ProjectService::addTextVolumeAsync(int objectIndex, const QString &text)
                 auto its = embossTextMesh(shapes.expolygons, font_prop, font_cache, dz);
                 if (its.vertices.empty())
                 {
-                  errMsg = QStringLiteral("polygons2model returned empty");
+                  res.errMsg = QStringLiteral("polygons2model returned empty");
                 }
                 else
                 {
-                  resultMesh = std::make_shared<Slic3r::TriangleMesh>(std::move(its));
+                  res.mesh = std::make_shared<Slic3r::TriangleMesh>(std::move(its));
                 }
               }
             }
@@ -469,59 +524,11 @@ void ProjectService::addTextVolumeAsync(int objectIndex, const QString &text)
         }
         catch (const std::exception &e)
         {
-          errMsg = QString::fromUtf8(e.what());
+          res.errMsg = QString::fromUtf8(e.what());
         }
       }
-
-      const bool ok = static_cast<bool>(resultMesh);
-
-      // ── GUI thread: deliver result + attach to model_. Queued (non-blocking).
-      if (receiver)
-      {
-        const QString volName = text.length() > 12 ? text.left(12) + "..." : text;
-        // Phase 155 (CLOS-02): capture fontPath/height/depth/text so the
-        // GUI-thread handler can attach TextConfiguration metadata.
-        QMetaObject::invokeMethod(receiver, [receiver, objectIndex, hostId, ok, volName, errMsg, resultMesh, cancelFlag, text, fontPath, height, depth, boldness, italic]() {
-          if (!receiver)
-            return;
-          // If a newer job has started since, drop this result (stale).
-          if (cancelFlag && cancelFlag->load())
-            return;
-          if (!ok)
-          {
-            if (errMsg != QStringLiteral("canceled"))
-              emit receiver->embossVolumeFailed(errMsg);
-            return;
-          }
-          if (!hostId || receiver->objectStableId(objectIndex) != hostId)
-          {
-            emit receiver->embossVolumeFailed(tr("Text volume update failed: invalid object index"));
-            return;
-          }
-          // Attach the worker-produced mesh to the model on the GUI thread.
-          if (receiver->model_ && size_t(objectIndex) < receiver->model_->objects.size() &&
-              receiver->model_->objects[size_t(objectIndex)] && resultMesh)
-          {
-            auto *newVol = receiver->model_->objects[size_t(objectIndex)]->add_volume(
-                std::move(*resultMesh), Slic3r::ModelVolumeType::MODEL_PART);
-            if (newVol)
-            {
-              newVol->name = volName.toStdString();
-              newVol->set_type(Slic3r::ModelVolumeType::MODEL_PART);
-              // Phase 155 (CLOS-02): attach editable-text metadata so the volume
-              // round-trips through 3MF as a re-editable TextEmboss. Uses the
-              // captured fontPath/height/depth snapshot from the async call.
-              receiver->attachEmbossMetadata(newVol, text, fontPath, height, depth,
-                                              boldness, italic);
-              emit receiver->embossVolumeAdded(objectIndex, volName);
-              emit receiver->projectChanged();
-              return;
-            }
-          }
-          emit receiver->embossVolumeFailed(QStringLiteral("model attach failed"));
-        }, Qt::QueuedConnection);
-      }
-                    });
+      return res;
+                    }));
 }
 
 void ProjectService::cancelEmbossVolume()

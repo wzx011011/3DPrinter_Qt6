@@ -193,7 +193,10 @@ inline void appendProjectConfigOverlay(QVariantMap &overlay,
     if (v.typeId() == QMetaType::QStringList || v.typeId() == QMetaType::QVariantList)
     {
       QStringList items;
-      if (formatProjectConfigArray(v, items) && !items.isEmpty())
+      // Preserve an explicitly cleared empty post_process list so it masks
+      // any inherited parent script on reopen without restoring it.
+      if (formatProjectConfigArray(v, items) &&
+          (!items.isEmpty() || key == QLatin1String("post_process")))
         overlay.insert(key, items);
       continue;
     }

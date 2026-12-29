@@ -1051,6 +1051,47 @@ private slots:
     QVERIFY(slice.plateSliceInfos().value(0).usedMixedFilaments.contains(2));
     QTRY_COMPARE(live.layerCount(), preview->layerCount);
   }
+
+  void coloredObjWithPentagonNgonLoadsAndMapsColors()
+  {
+    QTemporaryDir files;
+    QVERIFY(files.isValid());
+    QVERIFY(!writeFile(files, QStringLiteral("paint palette.mtl"), library).isEmpty());
+    const QByteArray prism =
+        mtllib
+        + QByteArrayLiteral(
+            "o pentagon_prism\n"
+            "v 20 10 0\n"
+            "v 13.09 19.51 0\n"
+            "v 1.91 15.88 0\n"
+            "v 1.91 4.12 0\n"
+            "v 13.09 0.49 0\n"
+            "v 20 10 10\n"
+            "v 13.09 19.51 10\n"
+            "v 1.91 15.88 10\n"
+            "v 1.91 4.12 10\n"
+            "v 13.09 0.49 10\n"
+            "usemtl red\n"
+            "f 1 5 4 3 2\n"
+            "f 6 7 8 9 10\n"
+            "usemtl blue\n"
+            "f 1 2 7 6\n"
+            "f 2 3 8 7\n"
+            "f 3 4 9 8\n"
+            "f 4 5 10 9\n"
+            "f 5 1 6 10\n");
+    const QString path = writeFile(files, QStringLiteral("pentagon.obj"), prism);
+    QVERIFY(!path.isEmpty());
+
+    Scene scene;
+    QVERIFY(scene.setup(2));
+    QVERIFY(scene.load(path));
+    QCOMPARE(scene.project.modelCount(), 1);
+    QCOMPARE(scene.volume()->mesh().its.indices.size(), size_t(16));
+    QVERIFY(scene.editor.pendingObjColors().contains(red));
+    QVERIFY(scene.editor.pendingObjColors().contains(blue));
+    QVERIFY(scene.apply());
+  }
 };
 
 QTEST_MAIN(ObjColorMappingTests)

@@ -1,4 +1,5 @@
 #include "MeshLodBuilder.h"
+#include "core/util/ScratchVector.h"
 
 #include <meshoptimizer.h>
 
@@ -72,7 +73,7 @@ std::vector<quint32> buildSpatialGridLod1(
   std::vector<int32_t> buckets(tableCap, -1);
   std::vector<CellRec> cells;
   cells.reserve(std::min<size_t>(vcount, size_t(targetTriangles) + 1024));
-  std::vector<quint32> vertToCell(vcount);
+  ScratchVector<quint32> vertRemap(vcount);
 
   auto rehash = [&](size_t newCap) {
     buckets.assign(newCap, -1);
@@ -127,16 +128,13 @@ std::vector<quint32> buildSpatialGridLod1(
       }
       slot = (slot + 1) & tableMask;
     }
-    vertToCell[vi] = quint32(cellIdx);
+    vertRemap[vi] = quint32(cellIdx);
   }
 
   std::vector<int32_t>().swap(buckets);
 
-  std::vector<quint32> vertRemap(vcount);
-  for (size_t vi = 0; vi < vcount; ++vi)
-    vertRemap[vi] = cells[vertToCell[vi]].repVertex;
-
-  std::vector<quint32>().swap(vertToCell);
+  for (quint32 &cell : vertRemap)
+    cell = cells[cell].repVertex;
   std::vector<CellRec>().swap(cells);
 
   std::vector<quint32> lod1;
@@ -159,7 +157,7 @@ std::vector<quint32> buildSpatialGridLod1(
     }
   }
 
-  std::vector<quint32>().swap(vertRemap);
+  ScratchVector<quint32>().swap(vertRemap);
 
   // Only keep LOD1 if clustering materially reduced triangle count (>= 30% savings).
   if (lod1.size() < 3 || lod1.size() >= (indices.size() * 7) / 10)

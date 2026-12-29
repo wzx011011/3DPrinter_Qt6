@@ -7,8 +7,11 @@
 #include <libslic3r/GCode/GCodeProcessor.hpp>
 #include <libslic3r/LocalesUtils.hpp>
 #include <libslic3r/PrintConfig.hpp>
+#include <tbb/blocked_range.h>
+#include <tbb/parallel_reduce.h>
 
 #include "PreviewRenderPackage.h"
+#include "core/util/ScratchVector.h"
 #include "Slic3rEngineMutex.h"
 
 #include <QColor>
@@ -33,6 +36,7 @@
 #include <cmath>
 #include <cstring>
 #include <iterator>
+#include <functional>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -372,6 +376,31 @@ int kindForMoveType(Slic3r::EMoveType type)
   }
 }
 
+// Speed interpolation can more than double the raw move count. These
+// internal vertices are never emitted, but reserving them in the immutable
+// package used to charge the plate cache for every one. Any synthetic tool
+// ticks are bounded by the number of tool transitions in the full sequence.
+size_t previewMoveCapacity(const Slic3r::GCodeProcessorResult &result)
+{
+  const auto &moves = result.moves;
+  constexpr size_t grain = 16384;
+  if (moves.size() < grain)
+    return moves.size();
+
+  tbb::task_group_context context(tbb::task_group_context::isolated);
+  return tbb::parallel_reduce(tbb::blocked_range<size_t>(0, moves.size(), grain), size_t(0),
+      [&](const tbb::blocked_range<size_t> &range, size_t count) {
+        int tool = range.begin() ? moves[range.begin() - 1].extruder_id : 0;
+        for (size_t i = range.begin(); i != range.end(); ++i) {
+          const auto &mv = moves[i];
+          count += !mv.internal_only;
+          count += tool != mv.extruder_id;
+          tool = mv.extruder_id;
+        }
+        return count;
+      }, std::plus<size_t>{}, context);
+}
+
 } // namespace
 
 // Upstream BuildVolume::all_paths_inside (BuildVolume.cpp:532) for the Qt
@@ -678,13 +707,6 @@ void finalizeExternalTime(PreviewRenderPackage &pkg, const std::vector<std::pair
   if (pkg.stealthTimeSecs > 0.f)
     fill(pkg.stealthTimeSecs, pkg.moveAccumulatedTimeStealth, pkg.layerTimesStealth, pkg.maxLayerTimeStealth);
   fill(pkg.normalTimeSecs, clock, pkg.layerTimes, pkg.maxLayerTime);
-  for (auto &segment : pkg.segments)
-  {
-    const int index = qBound(0, segment.layer, pkg.layerCount - 1);
-    segment.layer_time = pkg.layerTimes.at(index);
-    if (!pkg.layerTimesStealth.isEmpty())
-      segment.layer_time_stealth = pkg.layerTimesStealth.at(index);
-  }
 }
 
 bool parseAxisAscii(std::string_view line, char axis, float &value)
@@ -976,35 +998,6 @@ int roleForTypeAscii(std::string_view type)
   return 0;
 }
 
-void finalizeLayerMoveBounds(PreviewRenderPackage &pkg)
-{
-  pkg.layerFirstMove.clear();
-  pkg.layerLastMove.clear();
-  pkg.lastPrintingMoveIndex = -1;
-  if (pkg.layerCount <= 0 || pkg.segments.empty())
-    return;
-  pkg.layerFirstMove.resize(pkg.layerCount, -1);
-  pkg.layerLastMove.resize(pkg.layerCount, -1);
-  const int count = static_cast<int>(pkg.segments.size());
-  for (int i = 0; i < count; ++i)
-  {
-    const int layer = pkg.segments[i].layer;
-    if (layer < 0 || layer >= pkg.layerCount)
-      continue;
-    if (pkg.layerFirstMove[layer] < 0)
-      pkg.layerFirstMove[layer] = i;
-    pkg.layerLastMove[layer] = i;
-  }
-  for (int i = count - 1; i >= 0; --i)
-  {
-    if (pkg.segments[i].kind != PreviewKindTravel)
-    {
-      pkg.lastPrintingMoveIndex = i;
-      break;
-    }
-  }
-}
-
 // Per-extruder conversion (upstream get_used_filament_from_volume,
 // GCodeViewer.cpp:3556-3561: each extruder's own diameter/density -- slot 0
 // values must never blanket the other slots).
@@ -1165,13 +1158,38 @@ inline float segmentScalarForMode(const PreviewSegment &s, int mode, float layer
 // dataset is used only when the package actually carries one.
 float segmentLayerTimeScalar(const PreviewSegment &s,
                              const PreviewRenderPackage &pkg,
-                             const PreviewPackOptions &options)
+                             bool useStealthTime)
 {
-  if (options.stealthTime && !pkg.layerTimesStealth.isEmpty()
-      && s.layer_time_stealth > 0.f)
-    return s.layer_time_stealth;
-  return s.layer_time;
+  if (useStealthTime)
+  {
+    const auto &times = pkg.layerTimesStealth;
+    const float seconds = times.at(qBound(0, s.layer, int(times.size()) - 1));
+    if (seconds > 0.f)
+      return seconds;
+  }
+  return pkg.normalLayerTime(s.layer);
 }
+
+// Consecutive moves normally use the same tool. Resolve each map only
+// on a switch, and only if a move actually contributes to that statistic.
+// The package is private during parsing; these maps are never shared or
+// cleared while accumulating moves.
+template<class Value>
+struct PerToolTotal
+{
+  QMap<int, Value> &values;
+  Value *current = nullptr;
+  int last = -1;
+
+  Value &operator[](int tool)
+  {
+    if (!current || last != tool) {
+      current = &values[tool];
+      last = tool;
+    }
+    return *current;
+  }
+};
 
 void finalizePackage(PreviewRenderPackage &pkg)
 {
@@ -1205,47 +1223,79 @@ void finalizePackage(PreviewRenderPackage &pkg)
     flag = true;
   };
 
-  static constexpr int kScalarModes[] = {
-      PreviewVT_Speed, PreviewVT_Height, PreviewVT_Width, PreviewVT_Flow,
-      PreviewVT_FanSpeed, PreviewVT_Temperature, PreviewVT_ActualSpeed,
-      PreviewVT_Acceleration, PreviewVT_Jerk, PreviewVT_ActualFlow,
-      PreviewVT_PressureAdvance
-  };
   const auto includeScalar = [&](int mode, float value) {
     if (value < pkg.defaultModeMinValues[size_t(mode)])
       pkg.defaultModeMinValues[size_t(mode)] = value;
     if (value > pkg.defaultModeMaxValues[size_t(mode)])
       pkg.defaultModeMaxValues[size_t(mode)] = value;
   };
+  // One streaming pass over the immutable moves. Do not write a layer
+  // clock into every record or walk all the records again for the sliders.
+  if (pkg.layerCount > 0 && !pkg.segments.empty()) {
+    pkg.layerFirstMove.fill(-1, pkg.layerCount);
+    pkg.layerLastMove.fill(-1, pkg.layerCount);
+  }
+  int *first = pkg.layerFirstMove.data();
+  int *last = pkg.layerLastMove.data();
+  int runTool = 0, runSize = 0;
   float lastLayerTime = std::numeric_limits<float>::quiet_NaN();
-
-  for (const auto &s : pkg.segments)
+  for (size_t i = 0; i < pkg.segments.size(); ++i)
   {
-    pkg.extruderSegmentCounts[s.extruder_id] += 1;
-    includeScenePt(s.x1, s.z1, -s.y1, allMinX, allMinY, allMinZ, allMaxX, allMaxY, allMaxZ, hasAnyBounds);
-    includeScenePt(s.x2, s.z2, -s.y2, allMinX, allMinY, allMinZ, allMaxX, allMaxY, allMaxZ, hasAnyBounds);
+    const auto &s = pkg.segments[i];
+    if (s.extruder_id != runTool) {
+      if (runSize)
+        pkg.extruderSegmentCounts[runTool] += runSize;
+      runTool = s.extruder_id;
+      runSize = 0;
+    }
+    ++runSize;
+    if (s.layer >= 0 && s.layer < pkg.layerCount) {
+      if (first[s.layer] < 0)
+        first[s.layer] = int(i);
+      last[s.layer] = int(i);
+    }
+    if (s.kind != PreviewKindTravel && pkg.layerCount > 0)
+      pkg.lastPrintingMoveIndex = int(i);
 
-    if (!isDefaultVisibleKind(s.kind))
+    if (!isDefaultVisibleKind(s.kind)) {
+      pkg.lineCount += s.drawsLine();
+      // Fallback bounds are used only when no default-visible point exists.
+      if (!hasDefaultBounds) {
+        includeScenePt(s.x1, s.z1, -s.y1, allMinX, allMinY, allMinZ, allMaxX, allMaxY, allMaxZ, hasAnyBounds);
+        includeScenePt(s.x2, s.z2, -s.y2, allMinX, allMinY, allMinZ, allMaxX, allMaxY, allMaxZ, hasAnyBounds);
+      }
       continue;
-
+    }
     includeScenePt(s.x1, s.z1, -s.y1, minX, minY, minZ, maxX, maxY, maxZ, hasDefaultBounds);
     includeScenePt(s.x2, s.z2, -s.y2, minX, minY, minZ, maxX, maxY, maxZ, hasDefaultBounds);
 
-    // Default visibility includes markers, but their values are not data
-    // points in any gradient.
     if (s.kind != PreviewKindExtrude)
       continue;
-    // Adjacent extrusions normally share a layer time. In particular,
-    // computing its logarithm once per run avoids a per-extrusion libm call.
-    if (s.layer_time != lastLayerTime)
-    {
-      lastLayerTime = s.layer_time;
-      includeScalar(PreviewVT_LayerTime, s.layer_time);
-      includeScalar(PreviewVT_LayerTimeLog, segmentScalarForMode(s, PreviewVT_LayerTimeLog, s.layer_time));
+    pkg.beadCount += s.drawsBead();
+    const float seconds = pkg.normalLayerTime(s.layer);
+    if (seconds != lastLayerTime) {
+      lastLayerTime = seconds;
+      includeScalar(PreviewVT_LayerTime, seconds);
+      includeScalar(PreviewVT_LayerTimeLog, segmentScalarForMode(s, PreviewVT_LayerTimeLog, seconds));
     }
-    for (const int mode : kScalarModes)
-      includeScalar(mode, segmentScalarForMode(s, mode, s.layer_time));
+    // Fixed modes let the compiler fold the scalar dispatch at each call.
+    const auto include = [&](int mode) {
+      includeScalar(mode, segmentScalarForMode(s, mode, seconds));
+    };
+    include(PreviewVT_Speed);
+    include(PreviewVT_Height);
+    include(PreviewVT_Width);
+    include(PreviewVT_Flow);
+    include(PreviewVT_FanSpeed);
+    include(PreviewVT_Temperature);
+    include(PreviewVT_ActualSpeed);
+    include(PreviewVT_Acceleration);
+    include(PreviewVT_Jerk);
+    include(PreviewVT_ActualFlow);
+    include(PreviewVT_PressureAdvance);
   }
+  if (runSize)
+    pkg.extruderSegmentCounts[runTool] += runSize;
 
   if (hasDefaultBounds)
   {
@@ -1455,13 +1505,30 @@ bool isSameZ(float a, float b)
 
 } // namespace PreviewStyle
 
+void PreviewSourceIndex::reserveRows(size_t rows)
+{
+  rows_.reserve(rows);
+  if (usesWideOffsets())
+    offsetHigh_.reserve(rows);
+}
+
+void PreviewSourceIndex::appendRow(int lineNumber, int moveIndex, qsizetype offset)
+{
+  rows_.push_back({lineNumber, moveIndex, quint32(offset)});
+  if (usesWideOffsets())
+    offsetHigh_.push_back(quint32(quint64(offset) >> 32));
+}
+
 QString PreviewSourceIndex::lineTextAt(int idx) const
 {
-  if (lineSpans.empty())
+  if (rows_.empty())
     return sourceLines[idx].text;
-  // The source panel only asks for its visible rows. Resolve the end of
-  // these lines on demand instead of storing a second size_t for every row.
-  const qsizetype start = lineSpans[size_t(idx)].offset;
+  // Decode only the rows needed by the source window.
+  const size_t row = size_t(idx);
+  quint64 offset = rows_[row].offsetLow;
+  if (!offsetHigh_.empty())
+    offset |= quint64(offsetHigh_[row]) << 32;
+  const qsizetype start = qsizetype(offset);
   const qsizetype end = textArena.indexOf('\n', start);
   const auto text = trimAscii({textArena.constData() + start,
                                size_t((end < 0 ? textArena.size() : end) - start)});
@@ -1471,7 +1538,8 @@ QString PreviewSourceIndex::lineTextAt(int idx) const
 size_t PreviewSourceIndex::estimatedMemoryBytes() const
 {
   size_t bytes = size_t(textArena.capacity())
-      + lineSpans.capacity() * sizeof(PreviewSourceLineSpan)
+      + rows_.capacity() * sizeof(Row)
+      + offsetHigh_.capacity() * sizeof(quint32)
       + size_t(sourceLines.size()) * sizeof(PreviewSourceGcodeLine);
   for (const auto &line : sourceLines)
     bytes += size_t(line.text.size()) * sizeof(QChar);
@@ -1602,9 +1670,9 @@ std::pair<float, float> PreviewGeometryBuilder::computeValueRange(
   // The precomputed ranges hold the NORMAL time dataset; the stealth
   // dataset re-scans (upstream re-colors on set_time_mode,
   // ViewerImpl.cpp:1530-1536).
-  const bool stealthOverrides = options.stealthTime && !pkg.layerTimesStealth.isEmpty()
+  const bool useStealthTime = options.stealthTime && !pkg.layerTimesStealth.isEmpty()
       && (mode == PreviewVT_LayerTime || mode == PreviewVT_LayerTimeLog);
-  if (pkg.hasPrecomputedModeRanges && !includeTravel && !includeWipe && !stealthOverrides)
+  if (pkg.hasPrecomputedModeRanges && !includeTravel && !includeWipe && !useStealthTime)
   {
     return {pkg.defaultModeMinValues[size_t(mode)],
             pkg.defaultModeMaxValues[size_t(mode)]};
@@ -1617,7 +1685,7 @@ std::pair<float, float> PreviewGeometryBuilder::computeValueRange(
     if (s.kind != PreviewKindExtrude && !(includeTravel && s.kind == PreviewKindTravel)
         && !(includeWipe && s.kind == PreviewKindWipe))
       continue;
-    const float v = segmentScalarForMode(s, mode, segmentLayerTimeScalar(s, pkg, options));
+    const float v = segmentScalarForMode(s, mode, segmentLayerTimeScalar(s, pkg, useStealthTime));
     if (v < minV) minV = v;
     if (v > maxV) maxV = v;
   }
@@ -1627,7 +1695,7 @@ std::pair<float, float> PreviewGeometryBuilder::computeValueRange(
 float PreviewGeometryBuilder::segmentLayerTime(
     const PreviewSegment &s, const PreviewRenderPackage &pkg, const PreviewPackOptions &options)
 {
-  return segmentLayerTimeScalar(s, pkg, options);
+  return segmentLayerTimeScalar(s, pkg, options.stealthTime && !pkg.layerTimesStealth.isEmpty());
 }
 
 bool PreviewGeometryBuilder::hasAnyVisibleSegment(
@@ -1701,8 +1769,7 @@ PreviewPackOutput PreviewGeometryBuilder::packSegments(
     p.temperature = s.temperature;
     p.width = s.width;
     p.height = s.height;
-    p.layer_time = useStealthTime && s.layer_time_stealth > 0.f
-        ? s.layer_time_stealth : s.layer_time;
+    p.layer_time = segmentLayerTimeScalar(s, pkg, useStealthTime);
     p.acceleration = s.acceleration;
     p.jerk = s.jerk;
     p.pressure_advance = s.pressure_advance;
@@ -1731,7 +1798,10 @@ PreviewPackOutput PreviewGeometryBuilder::packSegments(
       color = {base[0], base[1], base[2]};
     }
     else if (mode == PreviewVT_LineType)
-      color = {s.baseR, s.baseG, s.baseB};
+    {
+      const float *base = PreviewStyle::segmentBaseColor(s);
+      color = {base[0], base[1], base[2]};
+    }
     else if (toolPalette)
     {
       if (s.layer != lastLayer || s.extruder_id != lastTool)
@@ -1777,6 +1847,10 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromProcessor
     const PreviewBedContext &bed)
 {
   auto pkg = std::make_shared<PreviewRenderPackage>();
+  PerToolTotal<double> toolMotionSeconds{pkg->toolMotionSeconds};
+  PerToolTotal<double> toolMotionSecondsStealth{pkg->toolMotionSecondsStealth};
+  PerToolTotal<double> extruderUsedLength{pkg->extruderUsedLength};
+  PerToolTotal<std::array<double, 4>> filamentSplitLengthByExtruder{pkg->filamentSplitLengthByExtruder};
   pkg->sourceGcodePath = gcodePath;
   // Upstream contained_in_bed (BuildVolume::all_paths_inside -> GCodeViewer
   // m_contained_in_bed): computed here off the raw moves while the package
@@ -1787,9 +1861,10 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromProcessor
   // renderer never touches slice-engine types.
   pkg->shellZOffsetMm = float(bed.shellZOffsetMm);
 
-  pkg->segments.reserve(result.moves.size());
-  pkg->moveAccumulatedTime.reserve(result.moves.size());
-  pkg->directMoveLineIndex.reserve(result.moves.size());
+  const size_t capacity = previewMoveCapacity(result);
+  pkg->segments.reserve(capacity);
+  pkg->moveAccumulatedTime.reserve(capacity);
+  pkg->directMoveLineIndex.reserve(capacity);
 
   int layer = 0;
   int moveIndex = 0;
@@ -1834,7 +1909,7 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromProcessor
   pkg->prepareTimeCaptured = pkg->prepareTimeSeconds > 0.f;
   const bool hasStealthData = result.print_statistics.modes[1].time > 0.f;
   if (hasStealthData)
-    pkg->moveAccumulatedTimeStealth.reserve(result.moves.size());
+    pkg->moveAccumulatedTimeStealth.reserve(capacity);
 
   const auto &stats = result.print_statistics;
   const bool hasFilamentLedger = !stats.total_volumes_per_extruder.empty();
@@ -1910,10 +1985,6 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromProcessor
       tickSeg.x2 = prevX;
       tickSeg.y2 = prevY;
       tickSeg.z2 = prevZ + PreviewStyle::kMarkerTickHeight;
-      const float *tkc = PreviewStyle::kindBaseColor(PreviewKindToolChange);
-      tickSeg.baseR = tkc[0];
-      tickSeg.baseG = tkc[1];
-      tickSeg.baseB = tkc[2];
       tickSeg.extruder_id = int(mv.extruder_id);
       tickSeg.layer = layer;
       tickSeg.move = moveIndex;
@@ -1990,17 +2061,11 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromProcessor
         seg.z2 = z;
       }
 
-      const float *base = extruding ? PreviewStyle::kRoleColors[role] : PreviewStyle::kindBaseColor(kind);
-      seg.baseR = base[0];
-      seg.baseG = base[1];
-      seg.baseB = base[2];
-
       seg.feedrate = kind == PreviewKindSeam ? 0.f : feedrateMmSec;
       seg.fan_speed = mv.fan_speed;
       seg.temperature = mv.temperature;
       seg.width = mv.width;
       seg.height = mv.height;
-      seg.layer_time = 0.f;
       seg.acceleration = mv.acceleration;
       seg.volumetric_rate = extruding ? mv.feedrate * mv.mm3_per_mm : 0.f;
       seg.jerk = mv.jerk;
@@ -2013,8 +2078,8 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromProcessor
       seg.layer = layer;
       seg.move = moveIndex;
       seg.isTravel = (kind == PreviewKindTravel || kind == PreviewKindWipe);
-      seg.role = role;
-      seg.kind = kind;
+      seg.role = quint8(role);
+      seg.kind = quint8(kind);
       seg.gcodeLine = int(mv.gcode_id);
       if (seg.actual_speed < pkg->actualSpeedMin)
         pkg->actualSpeedMin = seg.actual_speed;
@@ -2024,9 +2089,9 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromProcessor
       const float moveDt = kind == PreviewKindSeam ? 0.f : dt;
       pushAccumulatedTime(moveDt, kind == PreviewKindSeam ? 0.f : dtStealth);
       if (moveDt > 0.f && mv.extruder_id < 255) {
-        pkg->toolMotionSeconds[int(mv.extruder_id)] += moveDt;
+        toolMotionSeconds[int(mv.extruder_id)] += moveDt;
         if (hasStealthData)
-          pkg->toolMotionSecondsStealth[int(mv.extruder_id)] += dtStealth;
+          toolMotionSecondsStealth[int(mv.extruder_id)] += dtStealth;
       }
       layerSeconds += moveDt;
       if (hasStealthData)
@@ -2047,9 +2112,9 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromProcessor
         {
           const int bucket = PreviewStyle::filamentSplitBucketForRole(role);
           totalFilamentUsed += dE;
-          pkg->extruderUsedLength[int(mv.extruder_id)] += dE;
+          extruderUsedLength[int(mv.extruder_id)] += dE;
           pkg->filamentSplitLength[bucket] += dE;
-          pkg->filamentSplitLengthByExtruder[int(mv.extruder_id)][bucket] += dE;
+          filamentSplitLengthByExtruder[int(mv.extruder_id)][bucket] += dE;
         }
         if (feedrateMmSec > 0.f)
         {
@@ -2122,29 +2187,6 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromProcessor
     pkg->layerTimesStealth.clear();
     pkg->maxLayerTimeStealth = 0.f;
     pkg->roleTimeByIndexStealth.clear();
-  }
-
-  finalizeLayerMoveBounds(*pkg);
-
-  if (!pkg->segments.empty() && pkg->layerCount > 0)
-  {
-    const float *layerTimesData = pkg->layerTimes.constData();
-    const int lastLayer = pkg->layerCount - 1;
-    if (pkg->layerTimesStealth.isEmpty())
-    {
-      for (auto &seg : pkg->segments)
-        seg.layer_time = layerTimesData[std::min(seg.layer, lastLayer)];
-    }
-    else
-    {
-      const float *stealthData = pkg->layerTimesStealth.constData();
-      for (auto &seg : pkg->segments)
-      {
-        const int layerIndex = std::min(seg.layer, lastLayer);
-        seg.layer_time = layerTimesData[layerIndex];
-        seg.layer_time_stealth = stealthData[layerIndex];
-      }
-    }
   }
 
   if (feedrateCount > 0)
@@ -2372,7 +2414,7 @@ bool reservePreviewRows(PreviewSourceIndex &index, PreviewRenderPackage *package
     }
     p = lf ? lf + 1 : end;
   }
-  index.lineSpans.reserve(rows);
+  index.reserveRows(rows);
   if (package)
   {
     package->segments.reserve(commands);
@@ -2414,8 +2456,7 @@ bool populateSourceIndexFromArena(
     if (raw.empty())
       continue;
 
-    out.lineSpans.push_back({sourceLineNumber, moveIndexAtLine,
-                             raw.data() - dataPtr});
+    out.appendRow(sourceLineNumber, moveIndexAtLine, raw.data() - dataPtr);
 
     if (raw.size() > 4 && raw[0] == ';' && raw[1] == ' ')
     {
@@ -2703,7 +2744,9 @@ std::shared_ptr<PreviewRenderPackage> tryBuildFromEmbeddedOrcaConfig(
         {
           try
           {
-            processor.reserve_moves(size_t(std::min(projected * 1.125, double(limit))));
+            // Start macros and first-layer moves can be less dense than
+            // later toolpaths. Allow 25% headroom inside the same hard cap.
+            processor.reserve_moves(size_t(std::min(projected * 1.25, double(limit))));
           }
           catch (const std::bad_alloc &)
           {
@@ -2822,6 +2865,9 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
   const size_t dataLen = size_t(srcIndex->textArena.size());
 
   auto pkg = std::make_shared<PreviewRenderPackage>();
+  PerToolTotal<double> toolMotionSeconds{pkg->toolMotionSeconds};
+  PerToolTotal<double> extruderUsedLength{pkg->extruderUsedLength};
+  PerToolTotal<std::array<double, 4>> filamentSplitLengthByExtruder{pkg->filamentSplitLengthByExtruder};
   pkg->sourceGcodePath = filePath;
   const size_t firstPrintLayer = dataLen ? firstPrintLayerOffset({dataPtr, dataLen}) : 0;
   if (!reservePreviewRows(*srcIndex, pkg.get(), cancelFlag))
@@ -2935,23 +2981,18 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
     seg.x2 = seg.x1;
     seg.y2 = seg.y1;
     seg.z2 = mz + PreviewStyle::kMarkerTickHeight;
-    const float *kc = PreviewStyle::kindBaseColor(markerKind);
-    seg.baseR = kc[0];
-    seg.baseG = kc[1];
-    seg.baseB = kc[2];
     seg.feedrate = 0.f;
     seg.fan_speed = currentFanSpeed;
     seg.temperature = currentTemp;
     seg.width = currentWidth;
     seg.height = currentHeight;
-    seg.layer_time = 0.f; // filled after parsing footer and elapsed-time anchors
     seg.acceleration = 0.f;
     seg.extruder_id = currentExtruder;
     seg.layer = layer;
     seg.move = moveIndex;
     seg.isTravel = true;
     seg.role = 0;
-    seg.kind = markerKind;
+    seg.kind = quint8(markerKind);
     seg.gcodeLine = lineNo;
     pkg->segments.push_back(seg);
     if (markerKind >= 0 && markerKind < PreviewKindCount)
@@ -2986,8 +3027,7 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
     if (raw.empty())
       continue;
 
-    srcIndex->lineSpans.push_back({sourceLineNumber, qMax(0, moveIndex),
-                                  raw.data() - dataPtr});
+    srcIndex->appendRow(sourceLineNumber, qMax(0, moveIndex), raw.data() - dataPtr);
 
     if (raw[0] == ';')
     {
@@ -3440,23 +3480,23 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
           feedrateSum += currentFeedrate;
           ++feedrateCount;
         }
-        pkg->extruderUsedLength[currentExtruder] += extrusionDelta;
+        extruderUsedLength[currentExtruder] += extrusionDelta;
         extrudeRoleCounts[size_t(role)] += 1;
         extrudeRoleFilamentArr[size_t(role)] += extrusionDelta;
         if (role == 0 && (customRoles.empty() || customRoles.back().second != currentUnknownRoleName))
           customRoles.emplace_back(pkg->segments.size(), currentUnknownRoleName);
-        pkg->filamentSplitLength[PreviewStyle::filamentSplitBucketForRole(role)] += extrusionDelta;
-        pkg->filamentSplitLengthByExtruder[currentExtruder]
-            [PreviewStyle::filamentSplitBucketForRole(role)] += extrusionDelta;
+        const int bucket = PreviewStyle::filamentSplitBucketForRole(role);
+        pkg->filamentSplitLength[bucket] += extrusionDelta;
+        filamentSplitLengthByExtruder[currentExtruder][bucket] += extrusionDelta;
       }
       else
       {
         if (kind == PreviewKindUnretract && flushing)
         {
           totalFilamentUsed += extrusionDelta;
-          pkg->extruderUsedLength[currentExtruder] += extrusionDelta;
+          extruderUsedLength[currentExtruder] += extrusionDelta;
           pkg->filamentSplitLength[2] += extrusionDelta;
-          pkg->filamentSplitLengthByExtruder[currentExtruder][2] += extrusionDelta;
+          filamentSplitLengthByExtruder[currentExtruder][2] += extrusionDelta;
         }
         if (kind >= 0 && kind < PreviewKindCount)
           kindFeatureCounts[size_t(kind)] += 1;
@@ -3472,10 +3512,6 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
       seg.x2 = nx + offsetX;
       seg.y2 = ny + offsetY;
       seg.z2 = nz;
-      const float *base = extruding ? PreviewStyle::kRoleColors[role] : PreviewStyle::kindBaseColor(kind);
-      seg.baseR = base[0];
-      seg.baseG = base[1];
-      seg.baseB = base[2];
       seg.feedrate = currentFeedrate;
       seg.fan_speed = currentFanSpeed;
       seg.temperature = currentTemp;
@@ -3486,7 +3522,6 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
       seg.height = currentHeight > 0.f
           ? currentHeight
           : (derivedLayerHeight > 0.f ? derivedLayerHeight : nz);
-      seg.layer_time = 0.f; // filled after parsing footer and elapsed-time anchors
       seg.acceleration = currentAccel;
       seg.volumetric_rate = volumetricRate;
       seg.jerk = currentJerk;
@@ -3499,8 +3534,8 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
       seg.layer = layer;
       seg.move = moveIndex;
       seg.isTravel = (kind == PreviewKindTravel || kind == PreviewKindWipe);
-      seg.role = role;
-      seg.kind = kind;
+      seg.role = quint8(role);
+      seg.kind = quint8(kind);
       seg.gcodeLine = sourceLineNumber;
       if (seg.actual_speed < pkg->actualSpeedMin)
         pkg->actualSpeedMin = seg.actual_speed;
@@ -3510,7 +3545,7 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
       {
         const float dt = currentFeedrate > 0.f ? dist / currentFeedrate : 0.f;
         if (dt>0.f && currentExtruder>=0 && currentExtruder<255)
-          pkg->toolMotionSeconds[currentExtruder] += dt;
+          toolMotionSeconds[currentExtruder] += dt;
         const float prev = pkg->moveAccumulatedTime.empty() ? 0.f : pkg->moveAccumulatedTime.back();
         pkg->moveAccumulatedTime.push_back(prev + dt);
       }
@@ -3840,7 +3875,7 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
       float cruise;
       float acceleration;
     };
-    std::vector<MotionLimits> limits;
+    ScratchVector<MotionLimits> limits;
     limits.reserve(size_t(n));
     for (int i = 0; i < n; ++i)
     {
@@ -3905,7 +3940,6 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
   // Trailing markers (after the last layer advance) attach to the last
   // printed layer.
   flushPendingTicks();
-  finalizeLayerMoveBounds(*pkg);
 
   if (feedrateCount > 0)
     pkg->avgSpeed = QStringLiteral("%1 mm/s").arg(feedrateSum / feedrateCount, 0, 'f', 1);

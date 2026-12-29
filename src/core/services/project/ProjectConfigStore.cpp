@@ -1058,35 +1058,26 @@ std::vector<int> ProjectService::physicalExtrudersForFilament(int plateIndex, in
   const int areaCount = m_plateList ? int(m_plateList->extruderAreas().size()) : 0;
   const int extruderCount = areaCount > 0 ? areaCount : 1;
   const OWzx::PartPlate *p = plateIndex >= 0 && m_plateList ? m_plateList->plate(plateIndex) : nullptr;
-  const int plateMode = p ? int(p->filamentMapMode()) : int(OWzx::FilamentMapMode::fmmDefault);
-  const bool manual = plateMode == int(OWzx::FilamentMapMode::fmmManual)
-      || (plateMode == int(OWzx::FilamentMapMode::fmmDefault)
-          && m_globalFilamentMapMode == int(OWzx::FilamentMapMode::fmmManual));
   const size_t idx = size_t(filamentId1Based - 1);
-  const auto fromMap = [&](const std::vector<int> &map) -> int {
-    if (idx < map.size() && map[idx] > 0 && map[idx] <= extruderCount)
-      return map[idx] - 1;
+  const auto fromMap = [&](const std::vector<int> &map, int filament1Based) -> int {
+    if (filament1Based < 1)
+      return -1;
+    const size_t slot = size_t(filament1Based - 1);
+    if (slot < map.size() && map[slot] > 0 && map[slot] <= extruderCount)
+      return map[slot] - 1;
     return -1;
   };
-  int resolved = -1;
-  if (manual)
-  {
+  const auto resolveOne = [&](int filament1Based) -> int {
+    int r = -1;
     if (p)
-      resolved = fromMap(p->filamentMaps());
-    if (resolved < 0 && m_globalFilamentMapKnown)
-      resolved = fromMap(m_globalFilamentMap);
-  }
-  else
-  {
-    // Pin auto semantics: BBL regrouping is out of scope (no vendor API);
-    // otherwise the configured map wins, else identity (filament = tool).
-    if (p)
-      resolved = fromMap(p->filamentMaps());
-    if (resolved < 0 && m_globalFilamentMapKnown)
-      resolved = fromMap(m_globalFilamentMap);
-  }
-  if (resolved < 0)
-    resolved = (filamentId1Based - 1 < extruderCount) ? filamentId1Based - 1 : -1;
+      r = fromMap(p->filamentMaps(), filament1Based);
+    if (r < 0 && m_globalFilamentMapKnown)
+      r = fromMap(m_globalFilamentMap, filament1Based);
+    if (r < 0)
+      r = (filament1Based >= 1 && filament1Based - 1 < extruderCount) ? filament1Based - 1 : -1;
+    return r;
+  };
+  const int resolved = resolveOne(filamentId1Based);
   if (resolved >= 0)
     out.push_back(resolved);
   // Mixed filaments expand to their component filaments (pin
@@ -1111,13 +1102,9 @@ std::vector<int> ProjectService::physicalExtrudersForFilament(int plateIndex, in
             const int comp = std::atoi(tok.c_str());
             if (comp >= 1 && comp != filamentId1Based)
             {
-              if (int r = fromMap(p->filamentMaps()); r >= 0 && std::find(out.begin(), out.end(), r) == out.end())
+              const int r = resolveOne(comp);
+              if (r >= 0 && std::find(out.begin(), out.end(), r) == out.end())
                 out.push_back(r);
-              else if (m_globalFilamentMapKnown)
-              {
-                if (int r2 = fromMap(m_globalFilamentMap); r2 >= 0 && std::find(out.begin(), out.end(), r2) == out.end())
-                  out.push_back(r2);
-              }
             }
           }
           if (comma == std::string::npos)

@@ -93,8 +93,11 @@ void PaintSection::refresh(const Scene &source, int object, int instance, double
     return;
   plane_ = clip.worldUniform();
   ++generation_;
+  const bool hadFill = static_cast<bool>(fill_);
   fill_.reset();
   pending_ = clip.active ? std::make_shared<PaintClippingState>(clip) : nullptr;
+  if (hadFill && !pending_)
+    emit fillChanged();
   startPending();
 }
 

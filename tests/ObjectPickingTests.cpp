@@ -27,6 +27,7 @@
 
 #include <array>
 #include <cmath>
+#include <limits>
 
 namespace
 {
@@ -262,6 +263,7 @@ private slots:
   // GizmoMath::gizmoWorldScale (pick bodies == rendered bodies).
   void gizmoWorldScaleFormulaSingleSourced();
   void sceneSnapshotZeroCopyPickingMatchesBruteForceAcrossTransforms();
+  void localBvhPicksOriginalCornersAfterFilteringLargeChunk();
   void preparePicksParkedInstancesWithoutOpeningOtherBeds();
 };
 
@@ -941,6 +943,44 @@ void ObjectPickingTests::sceneSnapshotZeroCopyPickingMatchesBruteForceAcrossTran
   QVERIFY(movedHit.isValid());
   QCOMPARE(movedHit.sourceObjectIndex, 0);
   QVERIFY(std::abs(movedHit.distance - 40.0f) <= 1e-3f);
+}
+
+void ObjectPickingTests::localBvhPicksOriginalCornersAfterFilteringLargeChunk()
+{
+  // Exercise the large-chunk build with both dense and filtered input. The
+  // two omitted entries come from different validation branches.
+  // Stay above the parallel partition threshold even after filtering.
+  constexpr quint32 triangleCount = 262147;
+  constexpr quint32 nonFiniteTriangle = triangleCount / 2;
+  std::vector<float> positions;
+  std::vector<quint32> indices;
+  positions.reserve(triangleCount * 9);
+  indices.reserve(triangleCount * 3);
+  for (quint32 i = 0; i < triangleCount; ++i) {
+    const float x = float(i * 2);
+    positions.insert(positions.end(), {x, 0.f, 0.f, x + 1.f, 0.f, 0.f, x, 1.f, 0.f});
+    indices.insert(indices.end(), {i * 3, i * 3 + 1, i * 3 + 2});
+  }
+
+  PickingRaycaster raycaster;
+  for (bool filtered : {false, true}) {
+    if (filtered) {
+      indices[0] = triangleCount * 3;
+      positions[nonFiniteTriangle * 9] = std::numeric_limits<float>::quiet_NaN();
+    }
+    raycaster.buildPositions(positions, indices);
+    QCOMPARE(raycaster.triangleCount(), int(triangleCount) - (filtered ? 2 : 0));
+    for (quint32 triangle : {0u, 1u, nonFiniteTriangle - 1, nonFiniteTriangle,
+                            nonFiniteTriangle + 1, triangleCount - 1}) {
+      const QVector3D origin(float(triangle * 2) + 0.25f, 0.25f, 2.f);
+      const bool expectedHit = !filtered || (triangle != 0 && triangle != nonFiniteTriangle);
+      float distance = -1.f;
+      QCOMPARE(raycaster.pickPositions(origin, QVector3D(0.f, 0.f, -1.f),
+                                       positions, indices, 10.f, distance), expectedHit);
+      if (expectedHit)
+        QCOMPARE(distance, 2.f);
+    }
+  }
 }
 
 void ObjectPickingTests::preparePicksParkedInstancesWithoutOpeningOtherBeds()

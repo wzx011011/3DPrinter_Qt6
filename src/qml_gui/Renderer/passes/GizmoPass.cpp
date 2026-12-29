@@ -543,7 +543,8 @@ bool RhiViewportRenderer::ensureGizmoPipeline()
   m_renderPassDescriptor = renderTarget()->renderPassDescriptor();
 
   auto buildOne = [&](std::unique_ptr<QRhiGraphicsPipeline> &pipe,
-                      QRhiGraphicsPipeline::Topology topology) -> bool
+                      QRhiGraphicsPipeline::Topology topology,
+                      bool blended = false) -> bool
   {
     pipe.reset(rhi()->newGraphicsPipeline());
     pipe->setSampleCount(renderTarget()->sampleCount());
@@ -560,7 +561,17 @@ bool RhiViewportRenderer::ensureGizmoPipeline()
     // object instead of matching the legacy GL depth-clear behavior.
     pipe->setDepthTest(false);
     pipe->setDepthWrite(false);
-    pipe->setTargetBlends({});
+    if (blended) {
+      QRhiGraphicsPipeline::TargetBlend blend;
+      blend.enable = true;
+      blend.srcColor = QRhiGraphicsPipeline::SrcAlpha;
+      blend.dstColor = QRhiGraphicsPipeline::OneMinusSrcAlpha;
+      blend.srcAlpha = QRhiGraphicsPipeline::One;
+      blend.dstAlpha = QRhiGraphicsPipeline::OneMinusSrcAlpha;
+      pipe->setTargetBlends({blend});
+    } else {
+      pipe->setTargetBlends({});
+    }
     if (!pipe->create())
     {
       pipe.reset();
@@ -573,6 +584,10 @@ bool RhiViewportRenderer::ensureGizmoPipeline()
   if (!buildOne(m_gizmoLinePipeline, QRhiGraphicsPipeline::Lines))
     return false;
   if (!buildOne(m_gizmoTriPipeline, QRhiGraphicsPipeline::Triangles))
+    return false;
+  // Single-binding translucent pipeline for the rotate sweep sector (slot 0
+  // only: GizmoVertex position + RGBA, no handleId stream).
+  if (!buildOne(m_gizmoSweepPipeline, QRhiGraphicsPipeline::Triangles, true))
     return false;
 
   // Batch 4B: lit grabber-body pipeline. Two vertex bindings -- 0: the
@@ -629,8 +644,6 @@ bool RhiViewportRenderer::ensureGizmoPipeline()
     return true;
   };
   if (!buildLit(m_gizmoLitTriPipeline, false))
-    return false;
-  if (!buildLit(m_gizmoSweepPipeline, true))
     return false;
 
   m_gizmoPipelineCreated = true;
@@ -787,9 +800,11 @@ void RhiViewportRenderer::updateRotateDialBuffers(QRhiResourceUpdateBatch *updat
       m_gizmoRotateDialAxis, m_gizmoRotateSectorStart, m_gizmoRotateDialAngle,
       /*radius=*/0.7f, /*segments=*/64);
   const quint32 sectorBytes = quint32(sector.size() * int(sizeof(GizmoVertex)));
-  if (ensureDynamicBuffer(m_gizmoDialSectorBuffer, sectorBytes, m_gizmoDialSectorBytes,
+  if (sectorBytes == 0) {
+    m_gizmoDialSectorCount = 0;
+  } else if (ensureDynamicBuffer(m_gizmoDialSectorBuffer, sectorBytes, m_gizmoDialSectorBytes,
                           QRhiBuffer::VertexBuffer)
-      && m_gizmoDialSectorBuffer && sectorBytes > 0) {
+      && m_gizmoDialSectorBuffer) {
     updates->updateDynamicBuffer(m_gizmoDialSectorBuffer.get(), 0, sectorBytes,
                                  sector.constData());
     m_gizmoDialSectorCount = quint32(sector.size());

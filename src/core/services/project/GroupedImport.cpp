@@ -379,12 +379,10 @@ bool ProjectService::appendImportedModels(int plateIndex, QList<Slic3r::Model> &
     for (const auto &entry : addedInstances)
       batchBox.merge(entry.first->instance_bounding_box(entry.second, false));
     if (batchBox.defined) {
-      double plateOffsetX = 0.0, plateOffsetY = 0.0;
-      OWzx::PartPlateGridLayout::gridOffset(plateIndex, m_plateList->plateCount(),
-                                            plateW, plateD, &plateOffsetX, &plateOffsetY);
+      const auto target = platePlacementCenter(m_plateList.get(), plateIndex, plateW, plateD);
       const Slic3r::Vec3d batchCenter = batchBox.center();
-      const Slic3r::Vec3d delta(plateOffsetX + plateW * 0.5 - batchCenter.x(),
-                                plateOffsetY + plateD * 0.5 - batchCenter.y(), 0.0);
+      const Slic3r::Vec3d delta(target.x() - batchCenter.x(),
+                                target.y() - batchCenter.y(), 0.0);
       for (const auto &entry : addedInstances) {
         Slic3r::ModelInstance *instance = entry.first->instances[entry.second];
         instance->set_offset(instance->get_offset() + delta);

@@ -375,7 +375,10 @@ void RhiViewportRenderer::deliverCompletedThumbnail()
     return;
 
   const QSize size(m_thumbnailResultSize, m_thumbnailResultSize);
-  if (m_thumbnailReadbackResult.data.isEmpty() || size.isEmpty())
+  const qsizetype bytesPerLine = qsizetype(size.width()) * 4;
+  if (m_thumbnailReadbackResult.data.isEmpty() || size.isEmpty()
+      || m_thumbnailReadbackResult.pixelSize != size
+      || m_thumbnailReadbackResult.data.size() < bytesPerLine * size.height())
     return;
 
   // QRhiReadbackResult.format is QRhiTexture::Format. The thumbnail RT is
@@ -388,8 +391,10 @@ void RhiViewportRenderer::deliverCompletedThumbnail()
   // m_thumbnailReadbackResult.data) can never reach the delivered image.
   // (Phase 95 REVIEW W-1 hardening.)
   QImage image = QImage(reinterpret_cast<const uchar *>(m_thumbnailReadbackResult.data.constData()),
-                        size.width(), size.height(), size.width() * 4,
+                        size.width(), size.height(), int(bytesPerLine),
                         QImage::Format_RGBA8888).copy();
+  if (rhi() != nullptr && rhi()->isYUpInFramebuffer())
+    image = image.mirrored(false, true);
 
   const int plateIndex = m_thumbnailResultPlateIndex;
   const int variant = m_thumbnailVariant;

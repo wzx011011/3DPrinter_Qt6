@@ -1451,6 +1451,9 @@ bool RhiViewportRenderer::uploadBedBuffers(QRhiResourceUpdateBatch *updates, qui
   m_bedBoldFillVertexCount = quint32(boldVertices.size());
   m_bedFineStripVertexCount = quint32(fineStripVertices.size());
   m_thumbnailBedFineVertexCount = quint32(fineThumbVertices.size());
+  m_sinkingContourVertexCount = quint32(sinkingVertices.size());
+  m_bedAxesVertexCount = quint32(axesVertices.size());
+  m_bedLimitVertexCount = quint32(limitVertices.size());
   if (m_bedFillBuffer && fillBytes > 0) {
     updates->uploadStaticBuffer(m_bedFillBuffer.get(),
                                 0,

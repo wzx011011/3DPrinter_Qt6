@@ -176,24 +176,12 @@ const std::array<float, 2> &previewLineTemplateT()
 
 bool previewSegmentIsExtrusion(const PreviewSegment &seg)
 {
-  const float dx = seg.x2 - seg.x1;
-  const float dy = seg.y2 - seg.y1;
-  const float dz = seg.z2 - seg.z1;
-  const float lengthSq = dx * dx + dy * dy + dz * dz;
-  return seg.kind == PreviewKindExtrude
-      && lengthSq > 1e-9f && seg.width > 0.01f && seg.height > 0.005f;
+  return seg.drawsBead();
 }
 
 bool previewSegmentIsLine(const PreviewSegment &seg)
 {
-  if (previewSegmentIsExtrusion(seg))
-    return false;
-  if (seg.kind != PreviewKindTravel && seg.kind != PreviewKindWipe)
-    return false;
-  const float dx = seg.x2 - seg.x1;
-  const float dy = seg.y2 - seg.y1;
-  const float dz = seg.z2 - seg.z1;
-  return dx * dx + dy * dy + dz * dz > 1e-9f;
+  return seg.drawsLine();
 }
 
 bool previewSegmentIsMarker(const PreviewSegment &seg)
@@ -276,11 +264,35 @@ private:
 };
 
 struct UploadWriter : PreviewUploadStream {
+  char *destination = nullptr;
+  quint32 capacity = 0;
+  quint32 used = 0;
+
+  void prepare(const PreviewUploadTarget &target, size_t n, size_t stride)
+  {
+    if (target.data && target.capacity) {
+      destination = target.data.get();
+      capacity = target.capacity;
+    } else if (n <= std::numeric_limits<quint32>::max() / stride) {
+      bytes.reserve(qsizetype(n * stride));
+    }
+  }
+
+  void finish()
+  {
+    if (destination && used) {
+      if (used == capacity)
+        writtenDirectly = true;
+      else
+        bytes = QByteArray(destination, used); // overestimated count
+    }
+  }
+
   template<class T>
   void append(const T &instance, int move)
   {
     static_assert(std::is_trivially_copyable_v<T>);
-    if (bytes.size() > std::numeric_limits<quint32>::max() - sizeof(T))
+    if (used > std::numeric_limits<quint32>::max() - sizeof(T))
       throw std::length_error("Preview stream exceeds QRhi buffer capacity");
     int layer = int(std::max(0.f, instance.layer));
     if (layers.empty() || layers.back().layer != layer)
@@ -290,14 +302,24 @@ struct UploadWriter : PreviewUploadStream {
       run.moveBase = std::min(run.moveBase, move < 0 ? -1 : move - int(run.instanceCount));
     ++run.instanceCount;
     ++count;
-    bytes.append(reinterpret_cast<const char *>(&instance), sizeof(T));
+    if (destination && used + sizeof(T) > capacity) {
+      // A stale or synthetic count must never write past a supplied span.
+      bytes = QByteArray(destination, used);
+      destination = nullptr;
+    }
+    if (destination)
+      std::memcpy(destination + used, &instance, sizeof(T));
+    else
+      bytes.append(reinterpret_cast<const char *>(&instance), sizeof(T));
+    used += sizeof(T);
   }
 };
 struct UploadWriters { UploadWriter extrusions, lines, markers; };
 
 template<class Output = BuiltPreviewInstances>
 Output buildInstances(const std::vector<PreviewSegment> &segments, const PreviewRenderPackage *pkg,
-                      const std::atomic_bool *cancelled = nullptr)
+                      const std::atomic_bool *cancelled = nullptr,
+                      const PreviewUploadTargets &targets = {})
 {
   ColorPrintResolver colorPrint(pkg);
   const bool stealth = pkg && !pkg->layerTimesStealth.isEmpty();
@@ -308,13 +330,12 @@ Output buildInstances(const std::vector<PreviewSegment> &segments, const Preview
     // The parser already counted each kind. These are upper bounds because
     // degenerate segments are omitted. Never infer counts from file size.
     const auto count = [&](int kind) { return size_t(std::max(0, pkg->kindCounts[kind])); };
-    const auto reserve = [&](UploadWriter &stream, size_t n, size_t stride) {
-      if (n <= segments.size() && n <= std::numeric_limits<quint32>::max() / stride)
-        stream.bytes.reserve(qsizetype(n * stride));
+    const auto prepare = [&](UploadWriter &stream, const PreviewUploadTarget &target, size_t n, size_t stride) {
+      stream.prepare(target, n <= segments.size() ? n : 0, stride);
     };
-    reserve(out.extrusions, count(PreviewKindExtrude), sizeof(GpuToolpathInstance));
-    reserve(out.lines, count(PreviewKindTravel) + count(PreviewKindWipe), sizeof(GpuPreviewLineInstance));
-    reserve(out.markers, count(PreviewKindRetract) + count(PreviewKindUnretract)
+    prepare(out.extrusions, targets.extrusions, count(PreviewKindExtrude), sizeof(GpuToolpathInstance));
+    prepare(out.lines, targets.lines, count(PreviewKindTravel) + count(PreviewKindWipe), sizeof(GpuPreviewLineInstance));
+    prepare(out.markers, targets.markers, count(PreviewKindRetract) + count(PreviewKindUnretract)
             + count(PreviewKindSeam) + count(PreviewKindToolChange), sizeof(GpuPreviewMarkerInstance));
   } else {
     out.extrusions.reserve(segments.size());
@@ -351,7 +372,7 @@ Output buildInstances(const std::vector<PreviewSegment> &segments, const Preview
       inst.feedrate = seg.feedrate;
       inst.fanSpeed = seg.fan_speed;
       inst.temperature = seg.temperature;
-      inst.layerTime = seg.layer_time;
+      inst.layerTime = pkg ? pkg->normalLayerTime(seg.layer) : 0.f;
       inst.acceleration = seg.acceleration;
       inst.volumetricRate = seg.volumetric_rate;
       inst.jerk = seg.jerk;
@@ -419,9 +440,13 @@ Output buildInstances(const std::vector<PreviewSegment> &segments, const Preview
 
 } // namespace
 
-PreviewUpload buildPreviewUpload(const PreviewRenderPackage &pkg, const std::atomic_bool &cancelled)
+PreviewUpload buildPreviewUpload(const PreviewRenderPackage &pkg, const std::atomic_bool &cancelled,
+                                 const PreviewUploadTargets &targets)
 {
-  auto data = buildInstances<UploadWriters>(pkg.segments, &pkg, &cancelled);
+  auto data = buildInstances<UploadWriters>(pkg.segments, &pkg, &cancelled, targets);
+  data.extrusions.finish();
+  data.lines.finish();
+  data.markers.finish();
   return {std::move(data.extrusions), std::move(data.lines), std::move(data.markers)};
 }
 

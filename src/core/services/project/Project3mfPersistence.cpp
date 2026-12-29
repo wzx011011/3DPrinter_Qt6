@@ -1534,6 +1534,10 @@ bool ProjectService::loadProjectGuarded(const QString &filePath, bool recovery,
         receiver->pendingPlateImexHeadFilamentMaps_ = result.pendingImexHeadMaps;
 
         {
+          receiver->m_mockObjectOverrides.clear();
+          receiver->m_mockVolumeOverrides.clear();
+          receiver->m_mockPlateOverrides.clear();
+          receiver->m_grooveRaycastCache.clear();
           if (receiver->model_) delete receiver->model_;
           receiver->model_ = result.loadedModel.release();
           receiver->projectName_ = result.loadedProjectName;
@@ -1700,6 +1704,7 @@ bool ProjectService::loadProjectGuarded(const QString &filePath, bool recovery,
   m_mockObjectOverrides.clear();
   m_mockVolumeOverrides.clear();
   m_mockPlateOverrides.clear();
+  m_grooveRaycastCache.clear();
 
   // JSON 项目加载不包含真实 3D 数据，重置 model_ 避免读取过期对象
   if (model_)

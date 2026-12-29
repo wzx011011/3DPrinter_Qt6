@@ -727,6 +727,22 @@ void SliceDoctorController::assessRecommendationGeometry(
   }));
 }
 
+Slic3r::DynamicPrintConfig SliceDoctorController::resolvedPlateConfig(
+    int plateIndex) const
+{
+  if (m_slice) {
+    const auto merged = m_config->mergedConfigValues();
+    const auto slotNames = m_config->slotFilamentPresetNames();
+    const auto slotValues = m_config->slotFilamentPresetValues();
+    const auto slotColours = m_config->slotFilamentColours();
+    const auto mixed = m_config->mixedFilamentConfigOverlay();
+    return m_slice->makeResolvedFullPlateConfig(
+        plateIndex, &merged, &slotNames, &slotValues, &slotColours, &mixed);
+  }
+  return SliceService::makeResolvedPlateConfig(
+      m_config->mergedConfigValues(), m_project->plateDynamicConfig(plateIndex));
+}
+
 void SliceDoctorController::startPreflight(int plateIndex,
                                            PreflightSource source)
 {
@@ -745,8 +761,7 @@ void SliceDoctorController::startPreflight(int plateIndex,
     report.sliceGeneration = m_slice->sliceGeneration();
     report.awaitingSlice = true;
   }
-  const auto resolved = SliceService::makeResolvedPlateConfig(
-      m_config->mergedConfigValues(), m_project->plateDynamicConfig(plateIndex));
+  const auto resolved = resolvedPlateConfig(plateIndex);
   // Freeze the audit inputs with the preflight, including on a cache hit.
   // A later edit must not change the temperature limits of this job.
   report.auditOptions = buildAuditOptions(resolved);
@@ -901,9 +916,7 @@ void SliceDoctorController::publishCard(int plateIndex, const QString &source)
                  != m_project->plateGeometrySignature(plateIndex))
       staleReason = tr("几何在体检后已修改");
     else if (before.value(QStringLiteral("configFingerprint")).toString()
-                 != configFingerprint(SliceService::makeResolvedPlateConfig(
-                     m_config->mergedConfigValues(),
-                     m_project->plateDynamicConfig(plateIndex))))
+                 != configFingerprint(resolvedPlateConfig(plateIndex)))
       staleReason = tr("切片参数在体检后已修改");
     beforeOut.insert(QStringLiteral("stale"), !staleReason.isEmpty());
     beforeOut.insert(QStringLiteral("staleReason"), staleReason);

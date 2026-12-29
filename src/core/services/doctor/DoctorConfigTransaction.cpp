@@ -5,7 +5,9 @@
 #include "core/model/ConfigOptionModel.h"
 #include "core/viewmodels/ConfigViewModel.h"
 
+#include <QDebug>
 #include <QMetaType>
+#include <cmath>
 
 namespace OWzx::Doctor
 {
@@ -65,7 +67,7 @@ QString DoctorConfigTransaction::canonicalValue(const QVariant &value)
       const double d = value.toDouble();
       // Integral doubles print without a trailing ".0" so a "2" option and a
       // 2.0 engine value compare equal on both capture and re-check.
-      if (qFuzzyIsNull(d - qint64(d)) && qAbs(d) < 1e15)
+      if (std::isfinite(d) && qAbs(d) < 1e15 && qFuzzyIsNull(d - qint64(d)))
         return QString::number(qint64(d));
       return QString::number(d, 'g', 12);
     }
@@ -201,6 +203,7 @@ QVector<DoctorRowResult> DoctorConfigTransaction::commit(
     // This tier refused (its own two-phase transaction restored itself).
     // Roll every earlier tier back through the same atomic path so a
     // multi-tier batch never lands half-applied (失败原子回滚).
+    QStringList failedRollbackTiers;
     for (const QVariant &doneEntry : std::as_const(committedTiers)) {
       const QVariantMap doneBatch = doneEntry.toMap();
       const QString doneTier =
@@ -212,10 +215,27 @@ QVector<DoctorRowResult> DoctorConfigTransaction::commit(
           restore.insert(before.value(QStringLiteral("key")).toString(),
                          before.value(QStringLiteral("value")));
       }
-      if (!restore.isEmpty())
-        m_config.applyPresetConfigValues(doneTier, restore);
+      if (!restore.isEmpty()) {
+        const QVariantMap rollbackResult =
+            m_config.applyPresetConfigValues(doneTier, restore);
+        if (!rollbackResult.value(QStringLiteral("ok")).toBool()) {
+          const QString rbMsg =
+              rollbackResult.value(QStringLiteral("message")).toString();
+          qWarning() << "DoctorConfigTransaction: rollback failed for tier"
+                     << doneTier << rbMsg;
+          failedRollbackTiers.append(
+              rbMsg.isEmpty() ? doneTier
+                              : QStringLiteral("%1 (%2)").arg(doneTier, rbMsg));
+        }
+      }
     }
-    const QString detail = applied.value(QStringLiteral("message")).toString();
+    QString detail = applied.value(QStringLiteral("message")).toString();
+    if (!failedRollbackTiers.isEmpty()) {
+      const QString rbNote =
+          QStringLiteral("Rollback failed for tier(s): %1")
+              .arg(failedRollbackTiers.join(QStringLiteral(", ")));
+      detail = detail.isEmpty() ? rbNote : detail + QStringLiteral("; ") + rbNote;
+    }
     const QString kind = applied.value(QStringLiteral("error")).toString();
     const QString failingKey = applied.value(QStringLiteral("key")).toString();
     for (DoctorRowResult &row : results) {

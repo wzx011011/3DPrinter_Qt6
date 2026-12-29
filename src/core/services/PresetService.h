@@ -442,5 +442,7 @@ private:
   /// 递归解析继承链，返回合并后的完整配置
   static QHash<QString, QVariant> resolveInheritance(const QString &presetName, const QString &filePath,
                                                QMap<QString, QHash<QString, QVariant>> &resolvedConfigs,
-                                               QMap<QString, QString> &inheritMap);
+                                               QMap<QString, QString> &inheritMap,
+                                               QSet<QString> *visiting = nullptr,
+                                               int depth = 0);
 };

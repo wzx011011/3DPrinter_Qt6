@@ -270,12 +270,12 @@ Slic3r::Model read(const QString &path, Sources &sources, const std::atomic_bool
     } else if (key == "usemtl") {
       material = materials.value(line.toByteArray(), 0);
     } else if (key == "f") {
-      int count = 0;
-      std::array<int, 4> local, tex;
-      std::array<QRgb, 4> colors;
+      std::vector<int> local, tex;
+      std::vector<QRgb> colors;
+      local.reserve(4);
+      tex.reserve(4);
+      colors.reserve(4);
       while (!line.empty()) {
-        if (count == 4)
-          throw std::runtime_error("OBJ polygon has more than four vertices");
         auto ref = take(line);
         const auto slash = ref.indexOf('/');
         const int idx = indexOf(slash < 0 ? ref : ref.first(slash), vertices.size());
@@ -287,24 +287,25 @@ Slic3r::Model read(const QString &path, Sources &sources, const std::atomic_bool
           mesh.vertices.push_back(vertex.position);
           global.push_back(idx);
         }
-        local[count] = vertex.local;
-        colors[count] = vertex.color ? vertex.color : material;
-        tex[count] = -1;
+        local.push_back(vertex.local);
+        colors.push_back(vertex.color ? vertex.color : material);
+        int texIdx = -1;
         if (slash >= 0) {
           ref = ref.sliced(slash + 1);
           const auto next = ref.indexOf('/');
-          tex[count] = indexOf(next < 0 ? ref : ref.first(next), uvs.size());
+          texIdx = indexOf(next < 0 ? ref : ref.first(next), uvs.size());
         }
-        ++count;
+        tex.push_back(texIdx);
       }
+      const size_t count = local.size();
       if (count < 3)
         throw std::runtime_error("Invalid OBJ face");
-      for (int i = 1; i + 1 < count; ++i) {
+      for (size_t i = 1; i + 1 < count; ++i) {
         mesh.indices.emplace_back(local[0], local[i], local[i + 1]);
         part.corners.push_back({colors[0], colors[i], colors[i + 1]});
         colored |= colors[0] || colors[i] || colors[i + 1];
         if (!uvs.empty()) {
-          for (int corner : {0, i, i + 1})
+          for (size_t corner : {size_t(0), i, i + 1})
             texture.push_back(tex[corner] < 0 ? Slic3r::Vec2f(0.f, 1.f) : uvs[size_t(tex[corner])]);
         }
       }

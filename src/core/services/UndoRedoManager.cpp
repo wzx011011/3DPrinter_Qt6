@@ -44,16 +44,18 @@ void UndoRedoManager::redo()
 void UndoRedoManager::clear()
 {
   m_stack.clear();
+  m_macroDepth = 0;
 }
 
 void UndoRedoManager::beginMacro(const QString &text)
 {
   m_stack.beginMacro(text);
-  m_inMacro = true;
+  ++m_macroDepth;
 }
 
 void UndoRedoManager::endMacro()
 {
   m_stack.endMacro();
-  m_inMacro = false;
+  if (m_macroDepth > 0)
+    --m_macroDepth;
 }

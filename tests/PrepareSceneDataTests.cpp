@@ -131,7 +131,9 @@ private slots:
   // Vertices stay in the VOLUME frame; world data (bounds, contours,
   // channel semantics) is derived, never baked into the stream.
   void volumeLocalParseKeepsVolumeFrameVertices();
+  void volumeLocalParseAccumulatesWorldModelBounds();
   void volumeLocalSetInstanceTransformsUpdatesDerivedStateOnly();
+  void filteredActiveObjectSetInstanceTransformsUsesBlobIndex();
   void volumeLocalContourWalkTransformsThroughBatchMatrix();
   // O1 (TINT): per-batch pick (palette) + ghost (extruder tint) color
   // channels -- the renderer draws the model VB with uniform per-batch
@@ -230,6 +232,7 @@ private slots:
   void smoothNormalsDegenerateFacePreservesManifoldPair();
   void smoothNormalsHighValencePointContactKeepsPatches();
   void meshChunkCreateProducesNormalsAndConsistentIndices();
+  void meshChunkCreateClearsDataOnInvalidIndices();
   // ── Batch 4B: multi-plate bed texture + cached bed model ──
   void bedTextureQuadsCoverEveryPlateOrigin();
   void bedModelBakeKeySurvivesPlateSwitchAndRebakesOnLayoutChange();
@@ -2026,6 +2029,89 @@ void PrepareSceneDataTests::volumeLocalParseKeepsVolumeFrameVertices()
   QCOMPARE(b0.blobIndex, 0);
 }
 
+void PrepareSceneDataTests::volumeLocalParseAccumulatesWorldModelBounds()
+{
+  PrepareSceneData scene;
+  const QList<float> tetra = {
+      0.0f, 0.0f, 0.0f,   10.0f, 0.0f, 0.0f,   0.0f, 20.0f, 0.0f,
+      0.0f, 0.0f, 10.0f};
+  const QList<quint32> tetraIdx = {0, 1, 2,  0, 1, 3,  0, 2, 3,  1, 2, 3};
+  const QByteArray mesh = packedIndexedMesh(QList<int>{7},
+                                            QList<QList<float>>{tetra},
+                                            QList<QList<quint32>>{tetraIdx});
+  QMatrix4x4 moved;
+  moved.translate(100.0f, 0.0f, -50.0f);
+  scene.setModelMeshData(mesh, QList<int>{0}, QList<int>{0},
+                         QList<int>{0}, QList<int>{0},
+                         QList<int>(), QList<int>(), QList<int>(),
+                         QList<QVector4D>(),
+                         QList<QMatrix4x4>{moved},
+                         /*expandIndexedToSoup=*/false,
+                         /*composeWorld=*/false);
+  QVERIFY(scene.hasModelBounds());
+  QCOMPARE(scene.modelBounds().minX, 100.0f);
+  QCOMPARE(scene.modelBounds().maxX, 110.0f);
+  QCOMPARE(scene.modelBounds().minY, 0.0f);
+  QCOMPARE(scene.modelBounds().maxY, 20.0f);
+  QCOMPARE(scene.modelBounds().minZ, -50.0f);
+  QCOMPARE(scene.modelBounds().maxZ, -40.0f);
+}
+
+void PrepareSceneDataTests::filteredActiveObjectSetInstanceTransformsUsesBlobIndex()
+{
+  const QList<float> tetra = {
+      0.0f, 0.0f, 0.0f,   10.0f, 0.0f, 0.0f,   0.0f, 10.0f, 0.0f,
+      0.0f, 0.0f, 10.0f};
+  const QList<quint32> tetraIdx = {0, 1, 2,  0, 1, 3,  0, 2, 3,  1, 2, 3};
+  const QByteArray mesh = packedIndexedMesh(
+      QList<int>{10, 20},
+      QList<QList<float>>{tetra, tetra},
+      QList<QList<quint32>>{tetraIdx, tetraIdx});
+
+  for (const bool composeWorld : {false, true}) {
+    PrepareSceneData scene;
+    QMatrix4x4 obj0Init;
+    obj0Init.translate(10.0f, 0.0f, 0.0f);
+    QMatrix4x4 obj1Init;
+    obj1Init.translate(100.0f, 0.0f, 0.0f);
+
+    // Filter to only source object 1 (blobIndex == 1).
+    scene.setModelMeshData(mesh,
+                           QList<int>{0, 1},
+                           QList<int>{0, 0},
+                           QList<int>{0, 0},
+                           QList<int>{1},
+                           QList<int>(), QList<int>(), QList<int>(),
+                           QList<QVector4D>(),
+                           QList<QMatrix4x4>{obj0Init, obj1Init},
+                           /*expandIndexedToSoup=*/false,
+                           /*composeWorld=*/composeWorld);
+
+    QCOMPARE(scene.modelBatches().size(), 1);
+    QCOMPARE(scene.modelBatches().at(0).blobIndex, 1);
+    QCOMPARE(scene.modelBatches().at(0).bounds.minX, 100.0f);
+    QCOMPARE(scene.modelBatches().at(0).bounds.maxX, 110.0f);
+
+    // Move object 1 by +25 on X while object 0 moves by -50 on X.
+    // The active batch (blobIndex 1) must follow object 1, not object 0.
+    QMatrix4x4 obj0Moved;
+    obj0Moved.translate(-40.0f, 0.0f, 0.0f);
+    QMatrix4x4 obj1Moved;
+    obj1Moved.translate(125.0f, 0.0f, 0.0f);
+    scene.setInstanceTransforms(QList<QMatrix4x4>{obj0Moved, obj1Moved});
+
+    QCOMPARE(scene.modelBatches().at(0).bounds.minX, 125.0f);
+    QCOMPARE(scene.modelBatches().at(0).bounds.maxX, 135.0f);
+    QCOMPARE(scene.modelBounds().minX, 125.0f);
+    QCOMPARE(scene.modelBounds().maxX, 135.0f);
+    if (composeWorld) {
+      QCOMPARE(scene.modelVertices().at(0).x, 125.0f);
+    } else {
+      QCOMPARE(scene.modelVertices().at(0).x, 0.0f);
+    }
+  }
+}
+
 // A channel move in the volume-local mode must NOT rewrite vertices (they
 // are volume-frame constants); it updates the derived world bounds, flips
 // winding through the INDEX triples on handedness change, and bumps the
@@ -2696,6 +2782,22 @@ void PrepareSceneDataTests::meshChunkCreateProducesNormalsAndConsistentIndices()
   QVERIFY(vertCount > 8); // crease split appended corner duplicates
   for (const quint32 idx : chunk->indices)
     QVERIFY(idx < vertCount);
+}
+
+void PrepareSceneDataTests::meshChunkCreateClearsDataOnInvalidIndices()
+{
+  std::vector<float> positions = {0.f, 0.f, 0.f,  1.f, 0.f, 0.f,  0.f, 1.f, 0.f};
+  std::vector<quint32> badIndices = {0u, 1u, 99u};
+  PrepareSceneData::ModelBounds bounds{0.f, 0.f, 0.f, 1.f, 1.f, 0.f};
+  const std::array<double, 16> identity{};
+  const auto chunk = OWzx::MeshChunk::create(8, nullptr, identity, false,
+                                             std::move(positions),
+                                             std::move(badIndices), bounds, false);
+  QVERIFY(chunk->isEmpty());
+  QVERIFY(chunk->positions.empty());
+  QVERIFY(chunk->indices.empty());
+  QVERIFY(chunk->normals.empty());
+  QCOMPARE(chunk->positions.capacity(), std::vector<float>().capacity());
 }
 
 // ── Batch 4B: multi-plate bed texture + cached 3D bed mesh ────────────────

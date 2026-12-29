@@ -13,6 +13,13 @@ Plan plan(const ConfigOptionModel &model,
 {
   Plan result;
   result.writes.reserve(values.size());
+  const auto fail = [&](const QString &key, const QString &kind, const QString &message) {
+    result.writes.clear();
+    result.errorKey = key;
+    result.errorKind = kind;
+    result.errorMessage = message;
+    return result;
+  };
   QSet<QString> seen;
   for (const auto &entry : values)
   {
@@ -21,10 +28,8 @@ Plan plan(const ConfigOptionModel &model,
     // incidental write order (Tab.hpp:448-449).
     if (seen.contains(key))
     {
-      result.errorKey = key;
-      result.errorKind = QStringLiteral("unknown_key");
-      result.errorMessage = QObject::tr("'%1' appears more than once in the batch.").arg(key);
-      return result;
+      return fail(key, QStringLiteral("unknown_key"),
+                  QObject::tr("'%1' appears more than once in the batch.").arg(key));
     }
     seen.insert(key);
     // Unknown keys never deserialize upstream (std::invalid_argument,
@@ -32,29 +37,24 @@ Plan plan(const ConfigOptionModel &model,
     // "would not deserialize into this preset" rejection.
     if (!keyBelongsToTier || !keyBelongsToTier(key))
     {
-      result.errorKey = key;
-      result.errorKind = QStringLiteral("unknown_key");
-      result.errorMessage = QObject::tr("'%1' is not an option of this preset type.").arg(key);
-      return result;
+      return fail(key, QStringLiteral("unknown_key"),
+                  QObject::tr("'%1' is not an option of this preset type.").arg(key));
     }
     const int row = model.indexOfKey(key);
     if (row < 0)
     {
       // The tier owns the key but this build's schema has no editable row:
       // same failure surface as a missing field (nothing to write through).
-      result.errorKey = key;
-      result.errorKind = QStringLiteral("unknown_key");
-      result.errorMessage = QObject::tr("'%1' has no editable field in this preset type.").arg(key);
-      return result;
+      return fail(key, QStringLiteral("unknown_key"),
+                  QObject::tr("'%1' has no editable field in this preset type.").arg(key));
     }
     const QString reason = model.validateValue(row, entry.second);
     if (!reason.isEmpty())
     {
-      result.errorKey = key;
-      result.errorKind = model.optReadonly(row) ? QStringLiteral("readonly_key")
-                                                : QStringLiteral("invalid_value");
-      result.errorMessage = reason;
-      return result;
+      return fail(key,
+                  model.optReadonly(row) ? QStringLiteral("readonly_key")
+                                         : QStringLiteral("invalid_value"),
+                  reason);
     }
     PlannedWrite write;
     write.row = row;

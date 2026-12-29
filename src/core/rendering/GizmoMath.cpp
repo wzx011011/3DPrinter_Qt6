@@ -279,6 +279,8 @@ float GizmoMath::computeRotateAngle(float sx, float sy, int axis,
   float t = QVector3D::dotProduct(gizmoCenter - orig, planeNormal) / denom;
   QVector3D hit = orig + t * dir;
   QVector3D v = hit - gizmoCenter;
+  if (v.lengthSquared() < 1e-12f)
+    return rotateStartAngle;
 
   // Compute angle on the rotation plane
   // Reference axis: the "right" direction on this plane
@@ -289,7 +291,7 @@ float GizmoMath::computeRotateAngle(float sx, float sy, int axis,
   if (!orientation.isIdentity())
     ref = orientation.rotatedVector(ref).normalized();
 
-  return std::atan2(QVector3D::dotProduct(QVector3D::crossProduct(ref, v).normalized(), planeNormal),
+  return std::atan2(QVector3D::dotProduct(QVector3D::crossProduct(ref, v), planeNormal),
                     QVector3D::dotProduct(ref, v));
 }
 
