@@ -135,6 +135,7 @@ std::vector<quint32> buildSpatialGridLod1(
 
   for (quint32 &cell : vertRemap)
     cell = cells[cell].repVertex;
+  const size_t representativeCount = cells.size();
   std::vector<CellRec>().swap(cells);
 
   std::vector<quint32> lod1;
@@ -157,14 +158,33 @@ std::vector<quint32> buildSpatialGridLod1(
     }
   }
 
-  ScratchVector<quint32>().swap(vertRemap);
-
   // Only keep LOD1 if clustering materially reduced triangle count (>= 30% savings).
   if (lod1.size() < 3 || lod1.size() >= (indices.size() * 7) / 10)
     return {};
 
+  // FIFO builds four tables proportional to the supplied vertex count.
+  // Reuse the remap as a rank table only when clustering at least halves
+  // their size. Every chosen representative maps to itself. Ranking those
+  // fixed points in source order preserves FIFO's dead-end restart order.
+  std::vector<quint32> original;
+  if (representativeCount <= vcount / 2) {
+    original.reserve(representativeCount);
+    for (size_t i = 0; i < vcount; ++i) {
+      if (vertRemap[i] == i) {
+        vertRemap[i] = quint32(original.size());
+        original.push_back(quint32(i));
+      }
+    }
+    for (quint32 &index : lod1)
+      index = vertRemap[index];
+  }
+  ScratchVector<quint32>().swap(vertRemap);
   meshopt_optimizeVertexCacheFifo(
-      lod1.data(), lod1.data(), lod1.size(), vcount, 16);
+      lod1.data(), lod1.data(), lod1.size(), original.empty() ? vcount : original.size(), 16);
+  if (!original.empty()) {
+    for (quint32 &index : lod1)
+      index = original[index];
+  }
   return lod1;
 }
 

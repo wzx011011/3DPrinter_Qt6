@@ -9,6 +9,8 @@
 // which sets OWZX_PERF_LOG=1, or run the exe directly with
 //   OWZX_PERF_LOG=1 PERF_BENCH_MODELS_DIR=... ./PerfBench
 // Set PERF_BENCH_HULL=1 to profile a cold arrangement and 3D hull query.
+// PERF_BENCH_SCENE_PICK=1 adds an independent prepared-scene ray sweep.
+// Use it separately from whole-process memory and slicing measurements.
 //
 // AUTOMOC caveat (see ViewModelSmokeTests CMake comment): single-file QtTest
 // with cpp-internal Q_OBJECT — re-run cmake configure after adding slots.
@@ -16,6 +18,8 @@
 #include <libslic3r/ModelArrange.hpp>
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDataStream>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -29,9 +33,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 #include "core/rendering/ObjectPicking.h"
 #include "core/rendering/PickingRaycaster.h"
+#include "core/rendering/SceneRenderStore.h"
 #include "core/services/PresetService.h"
 #include "core/services/ProjectService.h"
 #include "core/services/SliceService.h"
@@ -330,6 +336,50 @@ void PerfBench::benchModel(const QString &modelPath, bool includeSlice,
     qInfo("[BENCH] %-24s %8.1f ms | p50=%6.3f p95=%6.3f hits=%d/%d "
           "parity=%s", "pick_sweep", double(sweepMs), p50, p95, hits,
           kRayCount, parityMismatches == 0 ? "ok" : "MISMATCH");
+
+    // The sweep above evicts the tree with a brute-force walk before every
+    // query. Measure the interactive path separately with the real shared
+    // chunks, inverse transforms and exact volume-local hits, after warm-up.
+    if (qEnvironmentVariableIntValue("PERF_BENCH_SCENE_PICK") == 1) {
+      const auto snapshot = projectService.buildSceneSnapshot();
+      QVERIFY(snapshot && !snapshot->isEmpty());
+      for (const auto &batch : snapshot->batches)
+        QVERIFY(batch.chunk && batch.chunk->localRaycaster()->isValid());
+
+      constexpr int count = 16384;
+      QVector<qint64> ns(count);
+      QVector<ObjectPicking::Hit> results(count);
+      for (int i = -128; i < count; ++i) {
+        const float angle = (float(i) + 0.5f) * (2.f * float(M_PI) / count);
+        const QVector3D origin = center + QVector3D(200.f * std::cos(angle),
+            130.f * std::cos(3.f * angle), 200.f * std::sin(angle));
+        const QVector3D direction = (center - origin).normalized();
+        timer.start();
+        const auto hit = snapshot->pick(origin, direction);
+        const auto elapsed = timer.nsecsElapsed();
+        if (i >= 0) {
+          ns[i] = elapsed;
+          results[i] = hit;
+        }
+      }
+      QByteArray packed;
+      QDataStream stream(&packed, QIODevice::WriteOnly);
+      stream.setFloatingPointPrecision(QDataStream::SinglePrecision);
+      int sceneHits = 0;
+      for (const auto &hit : std::as_const(results)) {
+        sceneHits += hit.isValid();
+        stream << hit.sourceObjectIndex << hit.volumeIndex << hit.instanceIndex
+               << hit.position << hit.normal << hit.distance;
+      }
+      QCOMPARE(stream.status(), QDataStream::Ok);
+      std::sort(ns.begin(), ns.end());
+      modelReport[QStringLiteral("scene_pick_count")] = count;
+      modelReport[QStringLiteral("scene_pick_hits")] = sceneHits;
+      modelReport[QStringLiteral("scene_pick_p50_ns")] = ns[count / 2];
+      modelReport[QStringLiteral("scene_pick_p95_ns")] = ns[count * 95 / 100];
+      modelReport[QStringLiteral("scene_pick_sha256")] =
+          QString::fromLatin1(QCryptographicHash::hash(packed, QCryptographicHash::Sha256).toHex());
+    }
   }
 
   // ── Stage 5: slice + preview parse (400k tier only by default) ─────────

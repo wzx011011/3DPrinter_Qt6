@@ -450,62 +450,46 @@ struct PickingRaycaster::BuildScratch
   OWzx::ScratchVector<int> parallelTmp;
 };
 
-struct PickingRaycaster::FrontierTask
+struct PickingRaycaster::Frontier
 {
-  int first = 0;
-  int count = 0;
-  int depth = 0;
-  int parentNodeIdx = 0;
-  bool isRightChild = false;
+  struct Task { int first, count, depth, root; };
+  unsigned int threads;
+  int threshold;
+  std::vector<Task> tasks;
 };
 
-int PickingRaycaster::buildRangeLocal(const BuildScratch &scratch,
-                                      int *orderData,
-                                      std::vector<Node> &outNodes,
-                                      int first,
-                                      int count,
-                                      int depth)
+template<class Nodes>
+PickingRaycaster::Node PickingRaycaster::buildRange(
+    BuildScratch &scratch, int *orderData, Nodes &nodes,
+    int first, int count, int depth, Frontier *frontier)
 {
-  const int nodeIndex = int(outNodes.size());
-  outNodes.emplace_back();
-
   if (count <= kMaxLeafSize || depth >= kMaxDepth) {
-    const Bounds leafBounds = computeNodeBoundsOnly(scratch.tris.data(), orderData, first, count);
-    Node &node = outNodes[size_t(nodeIndex)];
-    node.minX = leafBounds.minX;
-    node.minY = leafBounds.minY;
-    node.minZ = leafBounds.minZ;
-    node.maxX = leafBounds.maxX;
-    node.maxY = leafBounds.maxY;
-    node.maxZ = leafBounds.maxZ;
-    node.firstChildOrTriangle = first;
-    node.secondChildOrZero = 0;
-    node.triangleCount = count;
-    return nodeIndex;
+    const Bounds b = computeNodeBoundsOnly(scratch.tris.data(), orderData, first, count);
+    return {b.minX, b.minY, b.minZ, b.maxX, b.maxY, b.maxZ, first, count};
   }
 
-  Bounds nodeBounds;
+  Bounds b;
   const int leftCount = chooseAndPartitionSplit(
-      scratch.tris.data(), orderData, first, count, 1u, nullptr, nodeBounds);
+      scratch.tris.data(), orderData, first, count, frontier ? frontier->threads : 1u,
+      frontier && !scratch.parallelTmp.empty() ? scratch.parallelTmp.data() : nullptr, b);
 
-  {
-    Node &node = outNodes[size_t(nodeIndex)];
-    node.minX = nodeBounds.minX;
-    node.minY = nodeBounds.minY;
-    node.minZ = nodeBounds.minZ;
-    node.maxX = nodeBounds.maxX;
-    node.maxY = nodeBounds.maxY;
-    node.maxZ = nodeBounds.maxZ;
-    node.triangleCount = 0;
-  }
-
-  const int leftChild = buildRangeLocal(
-      scratch, orderData, outNodes, first, leftCount, depth + 1);
-  const int rightChild = buildRangeLocal(
-      scratch, orderData, outNodes, first + leftCount, count - leftCount, depth + 1);
-  outNodes[size_t(nodeIndex)].firstChildOrTriangle = leftChild;
-  outNodes[size_t(nodeIndex)].secondChildOrZero = rightChild;
-  return nodeIndex;
+  // Both boxes are always tested together. Reserve the pair before descending
+  // so a ray reads 64 consecutive bytes even across parallel subtree boundaries.
+  const int left = int(nodes.size());
+  nodes.resize(nodes.size() + 2);
+  auto child = [&](int slot, int start, int length) {
+    if (frontier && length > kMaxLeafSize && depth + 1 < kMaxDepth
+        && (length <= frontier->threshold || depth + 1 >= kFrontierMaxDepth)) {
+      frontier->tasks.push_back({start, length, depth + 1, slot});
+      return;
+    }
+    // Recursion can reallocate nodes. Resolve the slot after returning.
+    const Node node = buildRange(scratch, orderData, nodes, start, length, depth + 1, frontier);
+    nodes[size_t(slot)] = node;
+  };
+  child(left, first, leftCount);
+  child(left + 1, first + leftCount, count - leftCount);
+  return {b.minX, b.minY, b.minZ, b.maxX, b.maxY, b.maxZ, left, 0};
 }
 
 void PickingRaycaster::buildFromScratch(BuildScratch &scratch, bool buildBatchLookup)
@@ -544,86 +528,22 @@ void PickingRaycaster::buildFromScratch(BuildScratch &scratch, bool buildBatchLo
   };
 
   const unsigned int threads = workerThreadCount();
-  if (m_triangleCount < kParallelBuildThreshold || threads <= 1) {
-    m_nodes.reserve(size_t(m_triangleCount / 3 + 64));
-    buildRangeLocal(scratch, m_triangleOrder.data(), m_nodes, 0, m_triangleCount, 0);
+  const bool parallel = m_triangleCount >= kParallelBuildThreshold && threads > 1;
+  Frontier frontier{threads, std::max(8192, m_triangleCount / int(threads * 8)), {}};
+  if (parallel && m_triangleCount >= kParallelPartitionThreshold)
+    scratch.parallelTmp.resize(size_t(m_triangleCount));
+
+  m_nodes.reserve(parallel ? (1u << (kFrontierMaxDepth + 1)) : size_t(m_triangleCount / 3 + 64));
+  m_nodes.emplace_back();
+  const Node root = buildRange(scratch, m_triangleOrder.data(), m_nodes, 0, m_triangleCount,
+                               0, parallel ? &frontier : nullptr);
+  m_nodes.front() = root;
+  if (!parallel) {
     finishLeafLookups(1);
     return;
   }
 
-  // Phase 1: Expand top tree to collect balanced disjoint subtree tasks.
-  const int parallelThreshold = std::max(8192, m_triangleCount / int(threads * 8));
-  if (m_triangleCount >= kParallelPartitionThreshold)
-    scratch.parallelTmp.resize(size_t(m_triangleCount));
-  m_nodes.reserve(size_t(m_triangleCount / 3 + 256));
-
-  std::vector<FrontierTask> tasks;
-  tasks.reserve(128);
-
-  auto expandTop = [&](auto &self, int first, int count, int depth) -> int {
-    const int nodeIndex = int(m_nodes.size());
-    m_nodes.emplace_back();
-
-    if (count <= kMaxLeafSize || depth >= kMaxDepth) {
-      const Bounds leafBounds =
-          computeNodeBoundsOnly(scratch.tris.data(), m_triangleOrder.data(), first, count);
-      Node &node = m_nodes[size_t(nodeIndex)];
-      node.minX = leafBounds.minX;
-      node.minY = leafBounds.minY;
-      node.minZ = leafBounds.minZ;
-      node.maxX = leafBounds.maxX;
-      node.maxY = leafBounds.maxY;
-      node.maxZ = leafBounds.maxZ;
-      node.firstChildOrTriangle = first;
-      node.secondChildOrZero = 0;
-      node.triangleCount = count;
-      return nodeIndex;
-    }
-
-    Bounds nodeBounds;
-    const int leftCount = chooseAndPartitionSplit(
-        scratch.tris.data(), m_triangleOrder.data(), first, count,
-        threads, scratch.parallelTmp.empty() ? nullptr : scratch.parallelTmp.data(),
-        nodeBounds);
-
-    {
-      Node &node = m_nodes[size_t(nodeIndex)];
-      node.minX = nodeBounds.minX;
-      node.minY = nodeBounds.minY;
-      node.minZ = nodeBounds.minZ;
-      node.maxX = nodeBounds.maxX;
-      node.maxY = nodeBounds.maxY;
-      node.maxZ = nodeBounds.maxZ;
-      node.triangleCount = 0;
-    }
-
-    const int nextDepth = depth + 1;
-    const int rightCount = count - leftCount;
-
-    if (leftCount <= kMaxLeafSize || nextDepth >= kMaxDepth) {
-      const int leftChild = self(self, first, leftCount, nextDepth);
-      m_nodes[size_t(nodeIndex)].firstChildOrTriangle = leftChild;
-    } else if (leftCount <= parallelThreshold || nextDepth >= kFrontierMaxDepth) {
-      tasks.push_back(FrontierTask{first, leftCount, nextDepth, nodeIndex, false});
-    } else {
-      const int leftChild = self(self, first, leftCount, nextDepth);
-      m_nodes[size_t(nodeIndex)].firstChildOrTriangle = leftChild;
-    }
-
-    if (rightCount <= kMaxLeafSize || nextDepth >= kMaxDepth) {
-      const int rightChild = self(self, first + leftCount, rightCount, nextDepth);
-      m_nodes[size_t(nodeIndex)].secondChildOrZero = rightChild;
-    } else if (rightCount <= parallelThreshold || nextDepth >= kFrontierMaxDepth) {
-      tasks.push_back(FrontierTask{first + leftCount, rightCount, nextDepth, nodeIndex, true});
-    } else {
-      const int rightChild = self(self, first + leftCount, rightCount, nextDepth);
-      m_nodes[size_t(nodeIndex)].secondChildOrZero = rightChild;
-    }
-
-    return nodeIndex;
-  };
-
-  expandTop(expandTop, 0, m_triangleCount, 0);
+  auto &tasks = frontier.tasks;
   // Release partition scratch before parallel subtree allocation to keep RSS flat.
   OWzx::ScratchVector<int>().swap(scratch.parallelTmp);
 
@@ -638,24 +558,23 @@ void PickingRaycaster::buildFromScratch(BuildScratch &scratch, bool buildBatchLo
 
     const unsigned int activeWorkers = std::min<unsigned int>(
         threads, static_cast<unsigned int>(tasks.size()));
-    std::vector<std::vector<Node>> workerNodes(activeWorkers);
+    std::vector<OWzx::ScratchVector<Node>> workerNodes(activeWorkers);
     std::vector<int> taskWorker(tasks.size(), 0);
-    std::vector<int> taskLocalRoot(tasks.size(), 0);
     std::atomic<size_t> nextTask{0};
 
     auto runWorker = [&](unsigned int workerId) {
-      std::vector<Node> &out = workerNodes[workerId];
+      auto &out = workerNodes[workerId];
       out.reserve(size_t(m_triangleCount) / (activeWorkers * 3) + 128);
       for (;;) {
         const size_t seq = nextTask.fetch_add(1, std::memory_order_relaxed);
         if (seq >= taskOrder.size())
           break;
         const int taskIdx = taskOrder[seq];
-        const FrontierTask &task = tasks[size_t(taskIdx)];
-        const int localRoot = buildRangeLocal(
-            scratch, m_triangleOrder.data(), out, task.first, task.count, task.depth);
+        const auto &task = tasks[size_t(taskIdx)];
+        // The top vector is fixed until the join and every task owns one slot.
+        m_nodes[size_t(task.root)] = buildRange(
+            scratch, m_triangleOrder.data(), out, task.first, task.count, task.depth, nullptr);
         taskWorker[size_t(taskIdx)] = int(workerId);
-        taskLocalRoot[size_t(taskIdx)] = localRoot;
       }
     };
 
@@ -670,28 +589,18 @@ void PickingRaycaster::buildFromScratch(BuildScratch &scratch, bool buildBatchLo
     }
     m_nodes.resize(totalNodes);
 
-    for (unsigned int w = 0; w < activeWorkers; ++w) {
+    runPartitions(activeWorkers, [&](unsigned int w) {
       const int offset = workerOffsets[w];
-      const std::vector<Node> &src = workerNodes[w];
+      const auto &src = workerNodes[w];
       for (size_t i = 0; i < src.size(); ++i) {
         Node dst = src[i];
-        if (dst.triangleCount == 0) {
+        if (dst.triangleCount == 0)
           dst.firstChildOrTriangle += offset;
-          dst.secondChildOrZero += offset;
-        }
         m_nodes[size_t(offset) + i] = dst;
       }
-      std::vector<Node>().swap(workerNodes[w]);
-    }
-
-    for (size_t ti = 0; ti < tasks.size(); ++ti) {
-      const FrontierTask &task = tasks[ti];
-      const int globalRoot = workerOffsets[size_t(taskWorker[ti])] + taskLocalRoot[ti];
-      if (task.isRightChild)
-        m_nodes[size_t(task.parentNodeIdx)].secondChildOrZero = globalRoot;
-      else
-        m_nodes[size_t(task.parentNodeIdx)].firstChildOrTriangle = globalRoot;
-    }
+    });
+    for (size_t ti = 0; ti < tasks.size(); ++ti)
+      m_nodes[size_t(tasks[ti].root)].firstChildOrTriangle += workerOffsets[size_t(taskWorker[ti])];
   }
 
   // Phase 4: Materialize leaf lookup arrays.
@@ -895,6 +804,50 @@ void PickingRaycaster::build(const QList<PrepareSceneData::ModelVertex> &vertice
   std::vector<int>().swap(m_triangleCornerStart);
 }
 
+// Both coordinate spaces use the same near-first traversal. Keep the entry
+// distance for queued siblings: after a nearer hit there is no need to fetch
+// a distant subtree, or to intersect its bounding box a second time.
+template<class Visit>
+void PickingRaycaster::visitLeaves(const QVector3D &origin, const QVector3D &direction,
+                                   float &bestT, const Visit &visit) const
+{
+  const auto intersects = [&](const Node &node, float &entry) {
+    return rayAABBFast(origin, direction, node.minX, node.minY, node.minZ,
+                       node.maxX, node.maxY, node.maxZ, entry) && entry <= bestT;
+  };
+  float rootT;
+  if (!intersects(m_nodes.front(), rootT))
+    return;
+  struct Pending { int node; float entry; };
+  std::array<Pending, kMaxDepth + 2> stack;
+  int top = 0;
+  stack[top++] = {0, rootT};
+  while (top > 0) {
+    const Pending current = stack[--top];
+    if (current.entry > bestT)
+      continue;
+    const Node &node = m_nodes[size_t(current.node)];
+    if (node.triangleCount > 0) {
+      visit(node.firstChildOrTriangle, node.firstChildOrTriangle + node.triangleCount);
+      continue;
+    }
+    const int left = node.firstChildOrTriangle;
+    float tl, tr;
+    const bool hitLeft = intersects(m_nodes[size_t(left)], tl);
+    const bool hitRight = intersects(m_nodes[size_t(left + 1)], tr);
+    // The left child wins equal distances, preserving the original tie order.
+    if (hitLeft && hitRight && tl > tr) {
+      stack[top++] = {left, tl};
+      stack[top++] = {left + 1, tr};
+    } else {
+      if (hitRight)
+        stack[top++] = {left + 1, tr};
+      if (hitLeft)
+        stack[top++] = {left, tl};
+    }
+  }
+}
+
 ObjectPicking::Hit PickingRaycaster::pick(
     const QVector3D &rayOrigin,
     const QVector3D &rayDirection,
@@ -913,128 +866,31 @@ ObjectPicking::Hit PickingRaycaster::pick(
   float bestT = std::numeric_limits<float>::max();
   ObjectPicking::Hit bestHit;
 
-  // PERF (pick_ray): every node's AABB is tested exactly once. The previous
-  // traversal re-tested each child at pop time even though it had already
-  // been tested (and bestT-culled) when pushed, doubling the AABB work per
-  // internal node. The pop-time re-check only ever skipped subtrees whose
-  // entry distance already exceeded the then-current bestT -- they hold no
-  // closer triangle -- so dropping it changes the visited set, never the
-  // nearest hit. Bounds are finite by construction (build() admits only
-  // finite triangles) and the ray was validated above, so the unchecked
-  // fast twin is exact here.
-  const Node &root = m_nodes.front();
-  float tRoot = 0.0f;
-  if (!rayAABBFast(rayOrigin, direction, root.minX, root.minY, root.minZ,
-                   root.maxX, root.maxY, root.maxZ, tRoot))
-    return {};
-
-  // Near-child-first ordered traversal; the kMaxDepth cap bounds the stack
-  // occupancy to kMaxDepth + 1 entries.
-  std::array<int, kMaxDepth + 2> stack;
-  int stackTop = 0;
-  stack[stackTop++] = 0;
-
-  // Hoisted base pointers: the lists are fixed for the duration of the pick
-  // (same lists the tree was built from) and the leaf loop is the hot path.
-  const PrepareSceneData::ModelVertex *const vertexBase = vertices.constData();
-  const PrepareSceneData::ModelBatch *const batchBase = batches.constData();
-
-  while (stackTop > 0) {
-    const Node &node = m_nodes[stack[--stackTop]];
-
-    if (node.triangleCount > 0) {
-      const int end = node.firstChildOrTriangle + node.triangleCount;
-      if (m_indexedTriangles) {
-        // FIX-5M: leaf slots locate triangles in the caller's corner-index
-        // stream; the three corners dereference through it.
-        const quint32 *const indexBase = indices.constData();
-        for (int k = node.firstChildOrTriangle; k < end; ++k) {
-          const int cornerStart = m_leafTriangleCornerStart[size_t(k)];
-          const quint32 ia = indexBase[cornerStart];
-          const quint32 ib = indexBase[cornerStart + 1];
-          const quint32 ic = indexBase[cornerStart + 2];
-          float tTriangle = 0.0f;
-          if (!rayTriangleFast(rayOrigin, direction,
-                               vertexBase[int(ia)],
-                               vertexBase[int(ib)],
-                               vertexBase[int(ic)],
-                               tTriangle))
-            continue;
-          if (tTriangle < bestT) {
-            const PrepareSceneData::ModelBatch &batch =
-                batchBase[m_leafTriangleBatch[size_t(k)]];
-            bestT = tTriangle;
-            bestHit.sourceObjectIndex = batch.sourceObjectIndex;
-            bestHit.volumeIndex = batch.volumeIndex;
-            bestHit.instanceIndex = batch.instanceIndex;
-            bestHit.distance = tTriangle;
-            bestHit.position = rayOrigin + direction * tTriangle;
-            const auto &va = vertexBase[int(ia)];
-            const auto &vb = vertexBase[int(ib)];
-            const auto &vc = vertexBase[int(ic)];
-            bestHit.normal = PickingPrimitives::facingNormal(va, vb, vc, direction);
-          }
-        }
+  const auto *const vertexBase = vertices.constData();
+  const auto *const batchBase = batches.constData();
+  const auto *const indexBase = indices.constData();
+  visitLeaves(rayOrigin, direction, bestT, [&](int first, int end) {
+    for (int k = first; k < end; ++k) {
+      const int corner = m_leafTriangleCornerStart[size_t(k)];
+      const int ia = m_indexedTriangles ? int(indexBase[corner]) : corner;
+      const int ib = m_indexedTriangles ? int(indexBase[corner + 1]) : corner + 1;
+      const int ic = m_indexedTriangles ? int(indexBase[corner + 2]) : corner + 2;
+      const auto &a = vertexBase[ia];
+      const auto &b = vertexBase[ib];
+      const auto &c = vertexBase[ic];
+      float t;
+      if (!rayTriangleFast(rayOrigin, direction, a, b, c, t) || t >= bestT)
         continue;
-      }
-      for (int k = node.firstChildOrTriangle; k < end; ++k) {
-        // Leaf slots address the pre-permuted slot-ordered arrays directly.
-        const int vertexIndex = m_leafTriangleCornerStart[size_t(k)];
-        float tTriangle = 0.0f;
-        if (!rayTriangleFast(rayOrigin, direction,
-                             vertexBase[vertexIndex],
-                             vertexBase[vertexIndex + 1],
-                             vertexBase[vertexIndex + 2],
-                             tTriangle))
-          continue;
-        if (tTriangle < bestT) {
-          const PrepareSceneData::ModelBatch &batch =
-              batchBase[m_leafTriangleBatch[size_t(k)]];
-          bestT = tTriangle;
-          bestHit.sourceObjectIndex = batch.sourceObjectIndex;
-          bestHit.volumeIndex = batch.volumeIndex;
-          bestHit.instanceIndex = batch.instanceIndex;
-          bestHit.distance = tTriangle;
-          bestHit.position = rayOrigin + direction * tTriangle;
-          const auto &va = vertexBase[vertexIndex];
-          const auto &vb = vertexBase[vertexIndex + 1];
-          const auto &vc = vertexBase[vertexIndex + 2];
-          bestHit.normal = PickingPrimitives::facingNormal(va, vb, vc, direction);
-        }
-      }
-      continue;
+      bestT = t;
+      const auto &batch = batchBase[m_leafTriangleBatch[size_t(k)]];
+      bestHit.sourceObjectIndex = batch.sourceObjectIndex;
+      bestHit.volumeIndex = batch.volumeIndex;
+      bestHit.instanceIndex = batch.instanceIndex;
+      bestHit.distance = t;
+      bestHit.position = rayOrigin + direction * t;
+      bestHit.normal = PickingPrimitives::facingNormal(a, b, c, direction);
     }
-
-    const int left = node.firstChildOrTriangle;
-    const int right = node.secondChildOrZero;
-    const Node &leftNode = m_nodes[left];
-    const Node &rightNode = m_nodes[right];
-    float tLeft = 0.0f;
-    float tRight = 0.0f;
-    const bool hitLeft = rayAABBFast(rayOrigin, direction,
-                                     leftNode.minX, leftNode.minY, leftNode.minZ,
-                                     leftNode.maxX, leftNode.maxY, leftNode.maxZ,
-                                     tLeft)
-        && tLeft <= bestT;
-    const bool hitRight = rayAABBFast(rayOrigin, direction,
-                                      rightNode.minX, rightNode.minY, rightNode.minZ,
-                                      rightNode.maxX, rightNode.maxY, rightNode.maxZ,
-                                      tRight)
-        && tRight <= bestT;
-    if (!hitLeft && !hitRight)
-      continue;
-    // Push the farther child first so the nearer one is tested first.
-    if (hitLeft && hitRight && tLeft > tRight) {
-      stack[stackTop++] = left;
-      stack[stackTop++] = right;
-    } else if (hitLeft && hitRight) {
-      stack[stackTop++] = right;
-      stack[stackTop++] = left;
-    } else {
-      stack[stackTop++] = hitLeft ? left : right;
-    }
-  }
-
+  });
   return bestHit;
 }
 
@@ -1188,76 +1044,30 @@ bool PickingRaycaster::pickPositions(const QVector3D &localOrigin,
   int bestCornerStart = -1;
   bool found = false;
 
-  const Node &root = m_nodes.front();
-  float tRoot = 0.0f;
-  if (!rayAABBFast(localOrigin, direction, root.minX, root.minY, root.minZ,
-                   root.maxX, root.maxY, root.maxZ, tRoot)
-      || tRoot > bestT)
-    return false;
-
-  std::array<int, kMaxDepth + 2> stack;
-  int stackTop = 0;
-  stack[stackTop++] = 0;
-
   const float *const posBase = positions.data();
   const quint32 *const indexBase = indices.data();
-
-  while (stackTop > 0) {
-    const Node &node = m_nodes[size_t(stack[--stackTop])];
-
-    if (node.triangleCount > 0) {
-      const int end = node.firstChildOrTriangle + node.triangleCount;
-      for (int k = node.firstChildOrTriangle; k < end; ++k) {
-        const int cornerStart = m_leafTriangleCornerStart[size_t(k)];
-        const size_t ia = size_t(indexBase[cornerStart]) * 3;
-        const size_t ib = size_t(indexBase[cornerStart + 1]) * 3;
-        const size_t ic = size_t(indexBase[cornerStart + 2]) * 3;
-        const PrepareSceneData::ModelVertex a{
-            posBase[ia], posBase[ia + 1], posBase[ia + 2], 0, 0, 0, 1};
-        const PrepareSceneData::ModelVertex b{
-            posBase[ib], posBase[ib + 1], posBase[ib + 2], 0, 0, 0, 1};
-        const PrepareSceneData::ModelVertex c{
-            posBase[ic], posBase[ic + 1], posBase[ic + 2], 0, 0, 0, 1};
-        float tTriangle = 0.0f;
-        if (!rayTriangleFast(localOrigin, direction, a, b, c, tTriangle))
-          continue;
-        if (tTriangle < bestT) {
-          bestT = tTriangle;
-          bestCornerStart = cornerStart;
-          found = true;
-        }
+  visitLeaves(localOrigin, direction, bestT, [&](int first, int end) {
+    for (int k = first; k < end; ++k) {
+      const int cornerStart = m_leafTriangleCornerStart[size_t(k)];
+      const size_t ia = size_t(indexBase[cornerStart]) * 3;
+      const size_t ib = size_t(indexBase[cornerStart + 1]) * 3;
+      const size_t ic = size_t(indexBase[cornerStart + 2]) * 3;
+      const PrepareSceneData::ModelVertex a{
+          posBase[ia], posBase[ia + 1], posBase[ia + 2], 0, 0, 0, 1};
+      const PrepareSceneData::ModelVertex b{
+          posBase[ib], posBase[ib + 1], posBase[ib + 2], 0, 0, 0, 1};
+      const PrepareSceneData::ModelVertex c{
+          posBase[ic], posBase[ic + 1], posBase[ic + 2], 0, 0, 0, 1};
+      float tTriangle = 0.0f;
+      if (!rayTriangleFast(localOrigin, direction, a, b, c, tTriangle))
+        continue;
+      if (tTriangle < bestT) {
+        bestT = tTriangle;
+        bestCornerStart = cornerStart;
+        found = true;
       }
-      continue;
     }
-
-    const int left = node.firstChildOrTriangle;
-    const int right = node.secondChildOrZero;
-    const Node &leftNode = m_nodes[size_t(left)];
-    const Node &rightNode = m_nodes[size_t(right)];
-    float tLeft = 0.0f;
-    float tRight = 0.0f;
-    const bool hitLeft = rayAABBFast(localOrigin, direction,
-                                     leftNode.minX, leftNode.minY, leftNode.minZ,
-                                     leftNode.maxX, leftNode.maxY, leftNode.maxZ,
-                                     tLeft)
-        && tLeft <= bestT;
-    const bool hitRight = rayAABBFast(localOrigin, direction,
-                                      rightNode.minX, rightNode.minY, rightNode.minZ,
-                                      rightNode.maxX, rightNode.maxY, rightNode.maxZ,
-                                      tRight)
-        && tRight <= bestT;
-    if (!hitLeft && !hitRight)
-      continue;
-    if (hitLeft && hitRight && tLeft > tRight) {
-      stack[stackTop++] = left;
-      stack[stackTop++] = right;
-    } else if (hitLeft && hitRight) {
-      stack[stackTop++] = right;
-      stack[stackTop++] = left;
-    } else {
-      stack[stackTop++] = hitLeft ? left : right;
-    }
-  }
+  });
 
   if (found) {
     outLocalT = bestT;

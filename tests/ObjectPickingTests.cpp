@@ -425,6 +425,21 @@ void ObjectPickingTests::raycasterMatchesBruteForceOnCraftedScenes()
   assertRaycasterParity(wide,
                         QVector3D(40.0f, -5.0f, 20.0f),
                         QVector3D(-1.0f, 0.1f, -1.0f));
+
+  // Both child boxes intersect each ray. Visit the closer subtree first
+  // from either side, including when the ray starts inside the root.
+  QList<int> layers;
+  QList<QList<float>> faces;
+  for (int i = 0; i < 65; ++i) {
+    const float z = float(i) - 32.f;
+    layers.append(i);
+    faces.append({-4.f, -4.f, z, 4.f, -4.f, z, 0.f, 4.f, z});
+  }
+  PrepareSceneData stacked;
+  fillTriangleScene(stacked, layers, faces);
+  for (float z : {-40.f, -0.25f, 0.25f, 40.f})
+    for (float dz : {-1.f, 1.f})
+      assertRaycasterParity(stacked, QVector3D(0.f, 0.f, z), QVector3D(0.f, 0.f, dz));
 }
 
 void ObjectPickingTests::raycasterMatchesBruteForceOnRandomScene()
@@ -977,8 +992,13 @@ void ObjectPickingTests::localBvhPicksOriginalCornersAfterFilteringLargeChunk()
       float distance = -1.f;
       QCOMPARE(raycaster.pickPositions(origin, QVector3D(0.f, 0.f, -1.f),
                                        positions, indices, 10.f, distance), expectedHit);
-      if (expectedHit)
+      if (expectedHit) {
         QCOMPARE(distance, 2.f);
+        float unchanged = -1.f;
+        QVERIFY(!raycaster.pickPositions(origin, QVector3D(0.f, 0.f, -1.f),
+                                         positions, indices, distance, unchanged));
+        QCOMPARE(unchanged, -1.f);
+      }
     }
   }
 }

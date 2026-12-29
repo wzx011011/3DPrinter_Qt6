@@ -4,6 +4,8 @@
 // (C2059 inside tbb/profiling.h). This file cannot use the CameraStream.cpp-
 // style `#undef emit` (it writes `emit projectChanged()` throughout), so the
 // TBB-touching headers are included BEFORE any Qt-bearing header instead.
+#include <tbb/parallel_for.h>
+#include <tbb/parallel_reduce.h>
 #include <libslic3r/Point.hpp>                          // Transform3f/Eigen aliases
 #include <libslic3r/CSGMesh/ModelToCSGMesh.hpp>        // X3: model_to_csgmesh
 #include <libslic3r/CSGMesh/PerformCSGMeshBooleans.hpp> // X3: mcut CSG union
@@ -46,6 +48,8 @@
 #include <QDateTime>
 #include <QtConcurrent/QtConcurrentRun>
 #include <limits>
+#include <stdexcept>
+#include <functional>
 #include <cstdint>
 #include <set>
 #include <unordered_set>
@@ -1133,6 +1137,113 @@ bool ProjectService::arrayObject(int objectIndex, int rows, int cols, float spac
 // derived from that box and FROZEN in m_instanceChannelPlateShift: the
 // channel matrices apply it, later transform edits do not re-center the
 // scene (upstream objects stay where placed).
+namespace
+{
+// A negative corner is out of range after the unsigned conversion too.
+inline bool validMeshFace(const stl_triangle_vertex_indices &face, unsigned vertexCount)
+{
+  return unsigned(face.x()) < vertexCount && unsigned(face.y()) < vertexCount
+      && unsigned(face.z()) < vertexCount;
+}
+
+using MeshRange = tbb::blocked_range<size_t>;
+constexpr size_t kMeshGrain = 65536;
+
+size_t countMeshFaces(const indexed_triangle_set &mesh)
+{
+  const auto count = [&](const MeshRange &range, size_t valid) {
+    for (size_t i = range.begin(); i != range.end(); ++i)
+      valid += validMeshFace(mesh.indices[i], unsigned(mesh.vertices.size()));
+    return valid;
+  };
+  const MeshRange range(0, mesh.indices.size(), kMeshGrain);
+  if (!range.is_divisible())
+    return count(range, 0);
+  tbb::task_group_context context(tbb::task_group_context::isolated);
+  return tbb::parallel_reduce(range, size_t(0), count, std::plus<size_t>(), context);
+}
+
+// MDS3 and the prepared scene share the same stream of volume-local GL
+// vertices. Write blocks straight into the final buffer. Keep the double
+// precision bounds in slicer coordinates until the instance shift is applied.
+PrepareSceneData::ModelBounds bakeMeshVertices(
+    const indexed_triangle_set &mesh, const Slic3r::Transform3d &volume,
+    const Slic3r::Transform3d *world, const Slic3r::Vec3d &shift, char *dst)
+{
+  struct Box {
+    Slic3r::Vec3d lo = Slic3r::Vec3d::Constant(std::numeric_limits<double>::max());
+    Slic3r::Vec3d hi = Slic3r::Vec3d::Constant(-std::numeric_limits<double>::max());
+  };
+  const auto bake = [&](size_t block) {
+    Box box;
+    const size_t end = std::min(mesh.vertices.size(), (block + 1) * kMeshGrain);
+    for (size_t i = block * kMeshGrain; i < end; ++i) {
+      const Slic3r::Vec3d point = mesh.vertices[i].cast<double>();
+      const Slic3r::Vec3d local = volume * point;
+      const float xyz[] = {float(local.x()), float(local.z()), -float(local.y())};
+      std::memcpy(dst + i * sizeof(xyz), xyz, sizeof(xyz));
+      // A rotated instance must bound the transformed points, not the
+      // corners of the local box. Translation alone is exact on the box.
+      const auto bound = world ? Slic3r::Vec3d((*world) * point) : local;
+      box.lo = box.lo.cwiseMin(bound);
+      box.hi = box.hi.cwiseMax(bound);
+    }
+    return box;
+  };
+
+  Box result;
+  const size_t blocks = (mesh.vertices.size() + kMeshGrain - 1) / kMeshGrain;
+  if (blocks <= 1) {
+    result = bake(0);
+  } else {
+    std::vector<Box> partial(blocks);
+    tbb::task_group_context context(tbb::task_group_context::isolated);
+    tbb::parallel_for(size_t(0), blocks, [&](size_t i) { partial[i] = bake(i); }, context);
+    for (const Box &box : partial) {
+      result.lo = result.lo.cwiseMin(box.lo);
+      result.hi = result.hi.cwiseMax(box.hi);
+    }
+  }
+  if (!world) {
+    result.lo += shift;
+    result.hi += shift;
+  }
+  return {float(result.lo.x()), float(result.lo.z()), -float(result.hi.y()),
+          float(result.hi.x()), float(result.hi.z()), -float(result.lo.y())};
+}
+
+void bakeMeshIndices(const indexed_triangle_set &mesh, size_t validFaces,
+                     bool leftHanded, char *dst)
+{
+  // On the packed engine layout a fully validated, right-handed mesh
+  // already has the exact nonnegative 32-bit corner triples we need.
+  if (sizeof(stl_triangle_vertex_indices) == 3 * sizeof(uint32_t)
+      && !leftHanded && validFaces == mesh.indices.size()) {
+    const auto copy = [&](const MeshRange &range) {
+      constexpr size_t stride = 3 * sizeof(uint32_t);
+      std::memcpy(dst + range.begin() * stride, mesh.indices.data() + range.begin(),
+                  range.size() * stride);
+    };
+    const MeshRange range(0, mesh.indices.size(), kMeshGrain);
+    if (range.is_divisible()) {
+      tbb::task_group_context context(tbb::task_group_context::isolated);
+      tbb::parallel_for(range, copy, context);
+    } else {
+      copy(range);
+    }
+    return;
+  }
+  for (const auto &face : mesh.indices) {
+    if (!validMeshFace(face, unsigned(mesh.vertices.size())))
+      continue;
+    const uint32_t corners[] = {uint32_t(face[0]), uint32_t(face[leftHanded ? 2 : 1]),
+                               uint32_t(face[leftHanded ? 1 : 2])};
+    std::memcpy(dst, corners, sizeof(corners));
+    dst += sizeof(corners);
+  }
+}
+} // namespace
+
 QByteArray ProjectService::meshData() const
 {
   // Blob v3 layout (indexed — the FIX-5M memory rewrite):
@@ -1241,27 +1352,18 @@ QByteArray ProjectService::meshData() const
           if (its.vertices.empty() || its.indices.empty())
             continue;
 
-          const int vcount = int(its.vertices.size());
-          int32_t validFaces = 0;
-          for (const auto &face : its.indices)
-          {
-            const int idx0 = face(0);
-            const int idx1 = face(1);
-            const int idx2 = face(2);
-            if (idx0 >= 0 && idx0 < vcount &&
-                idx1 >= 0 && idx1 < vcount &&
-                idx2 >= 0 && idx2 < vcount)
-            {
-              ++validFaces;
-            }
-          }
+          if (its.vertices.size() > size_t(std::numeric_limits<int32_t>::max()))
+            throw std::length_error("MDS3 vertex count exceeds 32-bit limit");
+          const size_t validFaces = countMeshFaces(its);
+          if (validFaces > size_t(std::numeric_limits<int32_t>::max()) / 3)
+            throw std::length_error("MDS3 index count exceeds 32-bit limit");
           if (validFaces == 0)
             continue;
 
           jobs.push_back(VolumeJob{instanceObjectId, &its, &volMat,
                                    worldMat, instTranslation,
                                    instTranslateOnly, localLeftHanded,
-                                   validFaces});
+                                   int32_t(validFaces)});
         }
       };
 
@@ -1353,85 +1455,18 @@ QByteArray ProjectService::meshData() const
       memcpy(p, &indexCount, sizeof(int32_t));
       p += sizeof(int32_t);
 
-      // Translate-only instance: exact world box from the slic3r-frame local
-      // box + translation (two corner points, no per-vertex second transform).
-      Slic3r::Vec3d lmin = Slic3r::Vec3d::Constant(std::numeric_limits<double>::max());
-      Slic3r::Vec3d lmax = Slic3r::Vec3d::Constant(-std::numeric_limits<double>::max());
+      const auto bounds = bakeMeshVertices(its, *job.volMat,
+          job.instTranslateOnly ? nullptr : &job.worldMat, job.instTranslation, p);
+      p += size_t(vertexCount) * 3 * sizeof(float);
+      bminX = std::min(bminX, bounds.minX);
+      bmaxX = std::max(bmaxX, bounds.maxX);
+      bminY = std::min(bminY, bounds.minY);
+      bmaxY = std::max(bmaxY, bounds.maxY);
+      bminZ = std::min(bminZ, bounds.minZ);
+      bmaxZ = std::max(bmaxZ, bounds.maxZ);
 
-      for (int vi = 0; vi < vcount; ++vi)
-      {
-        const Slic3r::Vec3f &lv = its.vertices[vi];
-        // Volume-local transform only (slic3r frame)...
-        const Slic3r::Vec3d local = (*job.volMat) * Slic3r::Vec3d(
-            (double)lv.x(), (double)lv.y(), (double)lv.z());
-        // ...then the slic3r->GL AXES-ROT (same mapping as the legacy bake).
-        const float xyz[] = {float(local.x()), float(local.z()), -float(local.y())};
-        memcpy(p, xyz, sizeof(xyz));
-        p += sizeof(xyz);
-
-        if (job.instTranslateOnly)
-        {
-          lmin = lmin.cwiseMin(local);
-          lmax = lmax.cwiseMax(local);
-        }
-        else
-        {
-          // Exact world box, fused form: world_gl = conjGl * g with
-          // g = A * (volMat * v) and conjGl = A * instMat * A^-1 collapses
-          // to A * (instMat * volMat * v) (A^-1 * A == I exactly for the
-          // +-1 permutation axes map), so one double mat-vec on the raw
-          // vertex plus the free component swap keeps the per-vertex box
-          // cost at the retired v1 bake's level.
-          const Slic3r::Vec3d world = job.worldMat * Slic3r::Vec3d(
-              (double)lv.x(), (double)lv.y(), (double)lv.z());
-          bminX = std::min(bminX, (float)world.x());
-          bmaxX = std::max(bmaxX, (float)world.x());
-          bminY = std::min(bminY, (float)world.z());
-          bmaxY = std::max(bmaxY, (float)world.z());
-          bminZ = std::min(bminZ, (float)-world.y());
-          bmaxZ = std::max(bmaxZ, (float)-world.y());
-        }
-      }
-
-      if (job.instTranslateOnly)
-      {
-        // A(x, y, z) = (x, z, -y) applied to (local + t); min/max commute
-        // with the pure +-1 permutation, so the two shifted box corners
-        // suffice and the box stays exact.
-        const double wx0 = lmin.x() + job.instTranslation.x();
-        const double wx1 = lmax.x() + job.instTranslation.x();
-        const double wy0 = lmin.z() + job.instTranslation.z();
-        const double wy1 = lmax.z() + job.instTranslation.z();
-        const double wz0 = -(lmax.y() + job.instTranslation.y());
-        const double wz1 = -(lmin.y() + job.instTranslation.y());
-        bminX = std::min(bminX, (float)wx0);
-        bmaxX = std::max(bmaxX, (float)wx1);
-        bminY = std::min(bminY, (float)wy0);
-        bmaxY = std::max(bmaxY, (float)wy1);
-        bminZ = std::min(bminZ, (float)wz0);
-        bmaxZ = std::max(bmaxZ, (float)wz1);
-      }
-
-      // Indices: filter invalid faces, swap winding for left-handed volume
-      // transforms (v2 swapped the soup vertex ORDER; v3 swaps the corner
-      // order of the emitted triple — same triangle orientation).
-      for (const auto &face : its.indices)
-      {
-        const int idx0 = face(0);
-        const int idx1 = face(1);
-        const int idx2 = face(2);
-        if (idx0 < 0 || idx0 >= vcount ||
-            idx1 < 0 || idx1 >= vcount ||
-            idx2 < 0 || idx2 >= vcount)
-        {
-          continue;
-        }
-        const uint32_t triangle[] = {uint32_t(idx0),
-                                     uint32_t(job.localLeftHanded ? idx2 : idx1),
-                                     uint32_t(job.localLeftHanded ? idx1 : idx2)};
-        memcpy(p, triangle, sizeof(triangle));
-        p += sizeof(triangle);
-      }
+      bakeMeshIndices(its, size_t(job.faceCount), job.localLeftHanded, p);
+      p += size_t(indexCount) * sizeof(uint32_t);
     }
 
     // Plate normalization (FB-R5-06): ONLY the lowest-Y-on-the-bed lift remains.
@@ -1496,64 +1531,17 @@ static std::shared_ptr<const OWzx::MeshChunk> sceneChunkForVolume(
   auto chunk = pool.findReusable(volId, &its, volMatArr);
   if (!chunk)
   {
-    const int vcount = int(its.vertices.size());
-    const bool localLeftHanded =
-        volMat.matrix().block<3, 3>(0, 0).determinant() < 0.0;
-
-    std::vector<quint32> indices;
-    indices.reserve(its.indices.size() * 3);
-    for (const auto &face : its.indices)
+    if (its.vertices.size() > size_t(std::numeric_limits<int32_t>::max()))
+      return {};
+    const size_t validFaces = countMeshFaces(its);
+    if (validFaces != 0)
     {
-      const int idx0 = face(0);
-      const int idx1 = face(1);
-      const int idx2 = face(2);
-      if (idx0 < 0 || idx0 >= vcount || idx1 < 0 || idx1 >= vcount || idx2 < 0 || idx2 >= vcount)
-        continue;
-      if (localLeftHanded)
-      {
-        indices.push_back(quint32(idx0));
-        indices.push_back(quint32(idx2));
-        indices.push_back(quint32(idx1));
-      }
-      else
-      {
-        indices.push_back(quint32(idx0));
-        indices.push_back(quint32(idx1));
-        indices.push_back(quint32(idx2));
-      }
-    }
-
-    if (!indices.empty())
-    {
-      std::vector<float> positions(size_t(vcount) * 3);
-      PrepareSceneData::ModelBounds localBounds{};
-      bool localBoundsInit = false;
-      for (int vi = 0; vi < vcount; ++vi)
-      {
-        const Slic3r::Vec3f &lv = its.vertices[size_t(vi)];
-        const Slic3r::Vec3d local = volMat * Slic3r::Vec3d(
-            double(lv.x()), double(lv.y()), double(lv.z()));
-        const float gx = float(local.x());
-        const float gy = float(local.z());
-        const float gz = -float(local.y());
-        positions[size_t(vi) * 3 + 0] = gx;
-        positions[size_t(vi) * 3 + 1] = gy;
-        positions[size_t(vi) * 3 + 2] = gz;
-        if (!localBoundsInit)
-        {
-          localBounds = PrepareSceneData::ModelBounds{gx, gy, gz, gx, gy, gz};
-          localBoundsInit = true;
-        }
-        else
-        {
-          localBounds.minX = std::min(localBounds.minX, gx);
-          localBounds.minY = std::min(localBounds.minY, gy);
-          localBounds.minZ = std::min(localBounds.minZ, gz);
-          localBounds.maxX = std::max(localBounds.maxX, gx);
-          localBounds.maxY = std::max(localBounds.maxY, gy);
-          localBounds.maxZ = std::max(localBounds.maxZ, gz);
-        }
-      }
+      const bool localLeftHanded = volMat.linear().determinant() < 0.0;
+      std::vector<quint32> indices(validFaces * 3);
+      bakeMeshIndices(its, validFaces, localLeftHanded, reinterpret_cast<char *>(indices.data()));
+      std::vector<float> positions(its.vertices.size() * 3);
+      const auto localBounds = bakeMeshVertices(its, volMat, nullptr, Slic3r::Vec3d::Zero(),
+                                                reinterpret_cast<char *>(positions.data()));
       const bool watertight =
           (vol->mesh().stats().open_edges == 0
            && vol->mesh().stats().volume > 0.0f);

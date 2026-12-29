@@ -1,6 +1,8 @@
 #include <QtTest>
 
 #include "core/rendering/MeshBufferPool.h"
+#include "core/rendering/MeshLodBuilder.h"
+#include <meshoptimizer.h>
 #include "core/rendering/ObjectPicking.h"
 #include "core/rendering/PickingRaycaster.h"
 #include "core/rendering/PrepareSceneData.h"
@@ -232,6 +234,7 @@ private slots:
   void smoothNormalsDegenerateFacePreservesManifoldPair();
   void smoothNormalsHighValencePointContactKeepsPatches();
   void meshChunkCreateProducesNormalsAndConsistentIndices();
+  void lod1PreservesSparseVertexOrderAcrossDisconnectedIslands();
   void meshChunkCreateClearsDataOnInvalidIndices();
   // ── Batch 4B: multi-plate bed texture + cached bed model ──
   void bedTextureQuadsCoverEveryPlateOrigin();
@@ -2782,6 +2785,32 @@ void PrepareSceneDataTests::meshChunkCreateProducesNormalsAndConsistentIndices()
   QVERIFY(vertCount > 8); // crease split appended corner duplicates
   for (const quint32 idx : chunk->indices)
     QVERIFY(idx < vertCount);
+}
+
+void PrepareSceneDataTests::lod1PreservesSparseVertexOrderAcrossDisconnectedIslands()
+{
+  // The 48-wide grid at target 8192 has unit cells. Representatives are
+  // deliberately later than their first members and in a different order.
+  constexpr quint32 n = 32000;
+  std::vector<float> positions(size_t(n) * 3, 0.1f);
+  const std::array<quint32, 6> representative{20000, 17001, 13000, 318, 30103, 801};
+  for (size_t i = 0; i < representative.size(); ++i) {
+    const float x = float(i % 3) * 4.f + float(i / 3) * 16.f;
+    const float y = i % 3 == 1 ? 3.f : 0.f;
+    positions[i * 3] = x + 0.1f;
+    positions[i * 3 + 1] = y + 0.1f;
+    const size_t base = size_t(representative[i]) * 3;
+    positions[base] = x + 0.5f;
+    positions[base + 1] = y + 0.5f;
+    positions[base + 2] = 0.5f;
+  }
+  std::vector<quint32> indices{0, 1, 2, 3, 4, 5, n, 2, 3};
+  indices.resize(450000, 0); // invalid corner and collapsed faces disappear
+  std::vector<quint32> expected(representative.begin(), representative.end());
+  meshopt_optimizeVertexCacheFifo(expected.data(), expected.data(), expected.size(), n, 16);
+  const auto actual = OWzx::buildSpatialGridLod1(positions, indices, {0, 0, 0, 48, 48, 48}, 8192);
+  QCOMPARE(actual.size(), size_t(6));
+  QVERIFY(actual == expected);
 }
 
 void PrepareSceneDataTests::meshChunkCreateClearsDataOnInvalidIndices()

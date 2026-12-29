@@ -73,35 +73,23 @@ class PickingRaycaster final
     float maxY = 0.0f;
     float maxZ = 0.0f;
     // Leaf (triangleCount > 0): first slot in m_triangleOrder.
-    // Internal (triangleCount == 0): left child node index.
+    // Internal (triangleCount == 0): first of two adjacent children.
     int firstChildOrTriangle = 0;
-    // Internal only: right child node index (subtrees are not contiguous,
-    // so the right root must be stored explicitly).
-    int secondChildOrZero = 0;
     int triangleCount = 0;
-
-    PrepareSceneData::ModelBounds bounds() const
-    {
-      return {minX, minY, minZ, maxX, maxY, maxZ};
-    }
   };
 
-  // Transient build state (allocated and freed per build()).
   struct BuildScratch;
-  struct FrontierTask;
+  struct Frontier;
+  template<class Nodes>
+  static Node buildRange(BuildScratch &scratch, int *orderData, Nodes &nodes,
+                         int first, int count, int depth, Frontier *frontier);
 
-  // Builds a single-threaded subtree inside `outNodes` over
-  // `orderData[first, first + count)`. Returns the subtree root's index in `outNodes`.
-  static int buildRangeLocal(const BuildScratch &scratch,
-                             int *orderData,
-                             std::vector<Node> &outNodes,
-                             int first,
-                             int count,
-                             int depth);
-
-  // Expands the upper BVH levels up to the frontier threshold, then builds all
-  // subtrees (plus leaf permutation) in parallel using std::thread.
+  // The upper levels define disjoint subtree tasks for the shared TBB pool.
   void buildFromScratch(BuildScratch &scratch, bool buildBatchLookup);
+
+  template<class Visit>
+  void visitLeaves(const QVector3D &origin, const QVector3D &direction,
+                   float &bestT, const Visit &visit) const;
 
   std::vector<Node> m_nodes;
   // Triangle ordinals permuted by the build partitions; leaf slots index in.

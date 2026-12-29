@@ -7966,6 +7966,22 @@ void ViewModelSmokeTests::realFiveMillionFaceBlobParsesIntoRenderScene()
   memcpy(&magic, blob.constData(), sizeof(qint32));
   QCOMPARE(magic, qint32(0x3353444D)); // 'MDS3'
 
+  // Check all packed corner IDs against the imported mesh. A missing,
+  // duplicated or reordered parallel block can still have a valid length.
+  const auto mesh = project.volumeMeshIts(0, 0);
+  QVERIFY(mesh);
+  const qsizetype firstIndex = 5 * sizeof(qint32) + qsizetype(mesh->vertices.size()) * 3 * sizeof(float);
+  const qsizetype indexBytes = qsizetype(mesh->indices.size()) * 3 * sizeof(quint32);
+  QCOMPARE(blob.size(), firstIndex + indexBytes + 6 * qsizetype(sizeof(float)));
+  const char *packed = blob.constData() + firstIndex;
+  for (const auto &face : mesh->indices) {
+    quint32 ids[3];
+    std::memcpy(ids, packed, sizeof(ids));
+    if (ids[0] != quint32(face[0]) || ids[1] != quint32(face[1]) || ids[2] != quint32(face[2]))
+      QFAIL("MDS3 face order or index value changed");
+    packed += sizeof(ids);
+  }
+
   const QList<QMatrix4x4> transforms = project.meshBatchInstanceTransforms();
   PrepareSceneData scene;
   scene.setModelMeshData(blob,
