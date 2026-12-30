@@ -1,0 +1,130 @@
+diff --git a/src/libslic3r/TriangleMesh.cpp b/src/libslic3r/TriangleMesh.cpp
+--- a/src/libslic3r/TriangleMesh.cpp
++++ b/src/libslic3r/TriangleMesh.cpp
+@@ -16,4 +16,5 @@
+ #include <functional>
+ #include <iterator>
++#include <memory>
+ #include <numeric>
+ #include <tbb/blocked_range.h>
+@@ -632,4 +633,120 @@
++// A full slice needs IDs ordered by (min_vertex, max_vertex), not an
++// ordering of the faces sharing each edge. Bin the low endpoint twice:
++// coarse tiles for parallelism, then a small row per vertex. Only the
++// opposite endpoints of one vertex need a comparison sort.
++static std::vector<Vec3i32> tiled_face_edge_ids(const indexed_triangle_set &its)
++{
++    // [low vertex within tile : 10][high vertex : 27][3 * face + side : 27]
++    constexpr unsigned tile_bits = 10, slot_bits = 27, tile_shift = 64 - tile_bits;
++    constexpr uint32_t tile_size = 1u << tile_bits, slot_mask = (1u << slot_bits) - 1;
++    const size_t faces = its.indices.size(), vertices = its.vertices.size();
++    if (faces < 2048 || faces > slot_mask / 3 || vertices == 0 ||
++        vertices > (1u << (tile_shift - slot_bits)) || vertices > 3 * faces)
++        return {};
++
++    const size_t tiles = (vertices + tile_size - 1) / tile_size;
++    const size_t stripes = std::min<size_t>(32, (faces + 8191) / 8192);
++    const size_t stride = (tiles + 31) & ~size_t(31);
++    std::vector<uint32_t> histogram(stride * stripes);
++    std::vector<uint32_t> offsets(tiles + 1), bases(tiles + 1);
++    auto visit = [&](size_t stripe, auto emit_edge) {
++        const size_t last = faces * (stripe + 1) / stripes;
++        for (size_t i = faces * stripe / stripes; i < last; ++i) {
++            const auto &f = its.indices[i];
++            for (unsigned j = 0; j < 3; ++j) {
++                const uint32_t a = f(j), b = f(j == 2 ? 0 : j + 1);
++                emit_edge(std::min(a, b), std::max(a, b), uint32_t(3 * i + j));
++            }
++        }
++    };
++
++    // Assign each (source stripe, destination tile) its own write range.
++    tbb::parallel_for(size_t(0), stripes, [&](size_t stripe) {
++        auto *row = histogram.data() + stripe * stride;
++        visit(stripe, [&](uint32_t lo, uint32_t hi, uint32_t) {
++            if (hi < vertices)
++                ++row[lo >> tile_bits];
++        });
++    });
++    uint32_t total = 0;
++    for (size_t t = 0; t < tiles; ++t) {
++        offsets[t] = total;
++        for (size_t s = 0; s < stripes; ++s) {
++            auto &pos = histogram[s * stride + t];
++            const uint32_t n = pos;
++            pos = total;
++            total += n;
++        }
++    }
++    if (total != 3 * faces)
++        return {}; // Invalid (including negative) vertex index.
++    offsets[tiles] = total;
++    std::unique_ptr<uint64_t[]> keys(new uint64_t[total]);
++    tbb::parallel_for(size_t(0), stripes, [&](size_t stripe) {
++        auto *row = histogram.data() + stripe * stride;
++        visit(stripe, [&](uint32_t lo, uint32_t hi, uint32_t slot) {
++            keys[row[lo >> tile_bits]++] = (uint64_t(lo & (tile_size - 1)) << tile_shift)
++                                         | (uint64_t(hi) << slot_bits) | slot;
++        });
++    });
++
++    tbb::parallel_for(size_t(0), tiles, [&](size_t t) {
++        uint64_t *tile = keys.get() + offsets[t];
++        const uint32_t n = offsets[t + 1] - offsets[t];
++        if (n == 0)
++            return;
++        uint32_t rows[tile_size] = {};
++        for (uint32_t i = 0; i < n; ++i)
++            ++rows[tile[i] >> tile_shift];
++        std::exclusive_scan(rows, rows + tile_size, rows, 0u);
++        std::unique_ptr<uint64_t[]> sorted(new uint64_t[n]);
++        for (uint32_t i = 0; i < n; ++i)
++            sorted[rows[tile[i] >> tile_shift]++] = tile[i];
++
++        // Rows now hold end offsets. Reuse the old tile for pairs of
++        // output slots. A boundary edge has only one slot, repeated here.
++        uint32_t begin = 0, count = 0;
++        for (const uint32_t end : rows) {
++            std::sort(sorted.get() + begin, sorted.get() + end);
++            while (begin < end) {
++                const uint64_t first = sorted[begin++];
++                uint64_t second = first;
++                if (begin < end && (first >> slot_bits) == (sorted[begin] >> slot_bits)) {
++                    second = sorted[begin++];
++                    if (begin < end && (first >> slot_bits) == (sorted[begin] >> slot_bits)) {
++                        // Three or more incident faces: only the original
++                        // sort reproduces its orientation and tie choices.
++                        bases[t] = UINT32_MAX;
++                        return;
++                    }
++                }
++                tile[count++] = ((first & slot_mask) << 32) | (second & slot_mask);
++            }
++        }
++        bases[t] = count;
++    });
++    if (std::find(bases.begin(), bases.end(), UINT32_MAX) != bases.end())
++        return {};
++
++    // Each input slot belongs to one pair. Prefix order, not task order,
++    // determines the global ID, including for edges with matching winding.
++    std::exclusive_scan(bases.begin(), bases.end(), bases.begin(), 0u);
++    std::vector<Vec3i32> out(faces);
++    tbb::parallel_for(size_t(0), tiles, [&](size_t t) {
++        const auto *tile = keys.get() + offsets[t];
++        for (uint32_t id = bases[t]; id < bases[t + 1]; ++id) {
++            const uint64_t pair = *tile++;
++            const uint32_t a = uint32_t(pair >> 32), b = uint32_t(pair);
++            out[a / 3](a % 3) = int(id);
++            out[b / 3](b % 3) = int(id);
++        }
++    });
++    return out;
++}
++
+ std::vector<Vec3i32> its_face_edge_ids(const indexed_triangle_set &its)
+ {
++    if (auto ids = tiled_face_edge_ids(its); !ids.empty())
++        return ids;
+     return its_face_edge_ids_impl(its, [](const uint32_t){ return true; }, [](){});
+ }

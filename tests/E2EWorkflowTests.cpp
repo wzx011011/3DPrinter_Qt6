@@ -353,6 +353,7 @@ private slots:
   void mixedSublayerPerPartAndVariableHeight();
   void paintedRegionErrorsTranslated();
   void randomInfillRotationReplaysLayerOrder();
+  void meshEdgeIdsMatchOriginalPairing();
   void sliceIntersectionRoundsHalfUnitAfterSeparateMultiply();
   void mixedSublayerFailureAndRecovery();
   void mixedSublayerPlateIsolation();
@@ -7263,6 +7264,65 @@ void E2EWorkflowTests::randomInfillRotationReplaysLayerOrder()
     const double radians = calculate_infill_rotation_angle(object, firstLayerId + i, 0., rotationTemplate);
     QVERIFY(std::abs(radians - expectedDegrees[i] * (PI / 180.)) < 1e-12);
   }
+#endif
+}
+
+void E2EWorkflowTests::meshEdgeIdsMatchOriginalPairing()
+{
+#ifndef HAS_LIBSLIC3R
+  QSKIP("Requires libslic3r");
+#else
+  using namespace Slic3r;
+  // The all-true mask still uses the original global edge sort. Check
+  // exact IDs, including open edges, across different task schedules.
+  const auto check = [](const indexed_triangle_set &mesh) {
+    const auto expected = its_face_edge_ids(mesh, std::vector<bool>(mesh.indices.size(), true));
+    for (int threads : {1, 4}) {
+      tbb::global_control limit(tbb::global_control::max_allowed_parallelism, threads);
+      const auto actual = its_face_edge_ids(mesh);
+      QCOMPARE(actual.size(), expected.size());
+      for (size_t face = 0; face < actual.size(); ++face)
+        for (int side = 0; side < 3; ++side)
+          if (actual[face][side] != expected[face][side])
+            QFAIL(qPrintable(QString("Face %1 side %2 with %3 threads: got %4, expected %5")
+                             .arg(face).arg(side).arg(threads)
+                             .arg(actual[face][side]).arg(expected[face][side])));
+    }
+  };
+
+  indexed_triangle_set mesh;
+  check(mesh);
+  // Scramble the vertex order, leave an unused tile, punch holes and put
+  // the two halves of each quad far apart, sometimes with equal winding.
+  constexpr int width = 163, height = 135;
+  const auto vertex = [](int x, int y) {
+    const int id = ((y * width + x) * 37) % (width * height);
+    return id < 1024 ? id : id + 1024;
+  };
+  mesh.vertices.resize(width * height + 1024, Vec3f::Zero());
+  for (int y = 0; y < height; ++y)
+    for (int x = 0; x < width; ++x)
+      mesh.vertices[vertex(x, y)] = Vec3f(float(x), float(y), 0.f);
+  for (int half = 0; half < 2; ++half)
+    for (int y = 1; y < height; ++y)
+      for (int x = 1; x < width; ++x) {
+        if ((x + y) % 17 == 0)
+          continue;
+        const int a = vertex(x - 1, y - 1), b = vertex(x, y - 1);
+        const int c = vertex(x, y), d = vertex(x - 1, y);
+        if (half == 0)
+          mesh.indices.emplace_back(a, b, c);
+        else
+          mesh.indices.emplace_back(a, x % 2 ? c : d, x % 2 ? d : c);
+      }
+  check(mesh);
+  const auto first = mesh.indices.front();
+  mesh.indices.emplace_back(first[1], first[0], first[2]);
+  mesh.indices.push_back(first);
+  check(mesh); // More than two faces on an edge require orientation-aware pairing.
+  mesh.indices.pop_back();
+  mesh.indices.back() = Vec3i32(-1, 0, int(mesh.vertices.size()));
+  check(mesh); // Invalid indices must never index the histogram.
 #endif
 }
 

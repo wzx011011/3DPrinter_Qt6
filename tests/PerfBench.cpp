@@ -11,6 +11,7 @@
 // Set PERF_BENCH_HULL=1 to profile a cold arrangement and 3D hull query.
 // PERF_BENCH_SCENE_PICK=1 adds an independent prepared-scene ray sweep.
 // Use it separately from whole-process memory and slicing measurements.
+// PERF_BENCH_EDGE_IDS=1 measures only mesh edge numbering after load.
 //
 // AUTOMOC caveat (see ViewModelSmokeTests CMake comment): single-file QtTest
 // with cpp-internal Q_OBJECT — re-run cmake configure after adding slots.
@@ -182,6 +183,33 @@ void PerfBench::benchModel(const QString &modelPath, bool includeSlice,
   modelReport[QStringLiteral("mem_after_load_mib")] = memAfterLoad;
   qInfo("[BENCH] %-24s %8.1f ms | mem=%8.1f MiB", "load", double(loadMs),
         memAfterLoad);
+
+  if (qEnvironmentVariableIntValue("PERF_BENCH_EDGE_IDS") == 1) {
+    // Run separately: building the adjacency data would warm the slice.
+    // Hash every face slot, including order, outside the measured section.
+    QCryptographicHash digest(QCryptographicHash::Sha256);
+    qint64 elapsedNs = 0;
+    qint64 faces = 0;
+    for (const auto *object : projectService.rawModel()->objects) {
+      for (const auto *volume : object->volumes) {
+        const auto &mesh = volume->mesh().its;
+        timer.start();
+        const auto ids = Slic3r::its_face_edge_ids(mesh);
+        elapsedNs += timer.nsecsElapsed();
+        QCOMPARE(ids.size(), mesh.indices.size());
+        static_assert(sizeof(Slic3r::Vec3i32) == 3 * sizeof(qint32));
+        digest.addData(QByteArrayView(reinterpret_cast<const char *>(ids.data()),
+                                      qsizetype(ids.size() * sizeof(Slic3r::Vec3i32))));
+        faces += qint64(ids.size());
+      }
+    }
+    QVERIFY(faces > 0);
+    modelReport["edge_ids_faces"] = faces;
+    modelReport["edge_ids_ms"] = double(elapsedNs) / 1.0e6;
+    modelReport["edge_ids_sha256"] = QString::fromLatin1(digest.result().toHex());
+    *reportOut = modelReport;
+    return;
+  }
 
   // ── Stage 2: meshData blob build (S3 decomposed: volume-local geometry;
   // instance transforms ride the transform channel, not the blob) ─────────

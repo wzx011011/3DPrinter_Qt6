@@ -1,0 +1,489 @@
+{
+  "host": "Apple M6 (12 logical CPUs), 16 GiB, macOS 27.0, arm64 Release -O3, Apple Clang 21, Qt 6.12, TBB default",
+  "base": "6dc117c27c2710c2f2e569ca0f28b43ca57e9b05",
+  "orca_pin": "40c05129f566f3aef354ef4f9a6b3761fc678365",
+  "order": [
+    "AB",
+    "AB",
+    "BA",
+    "AB",
+    "BA",
+    "AB",
+    "BA"
+  ],
+  "warmup_index": 0,
+  "timing": "Milliseconds unless marked otherwise. Index 0 is excluded from medians. Totals are sums within each run.",
+  "A": {
+    "patch_series_sha256": "1e7397dfe0121b6723b40716ac72d7cfb897d971ab53370819e497322513a307",
+    "engine_diff_sha256": "c96055d8916685628572a5ea0627c1564842b3bc8ae27bd982946d9066c8747d",
+    "PerfBench_sha256": "daa5189303c84c023e05ea8c7ebb66a5980a02391107ef3b87fa48d2464e85c5",
+    "cli_sha256": "009d96facc2a9d6689d4150ada8ab98737d0ab6d63961b68a3f4b889922622d5"
+  },
+  "B": {
+    "patch_series_sha256": "ede595e48d139914347c895a75f9213e3505a8ce7a26ddb93005611164d575ba",
+    "engine_diff_sha256": "6a1e79de3adefb4018b98b2308779a4847ecce950ac895e56cfd50da0f8e7cf2",
+    "PerfBench_sha256": "e259420dec4f57e50aab70ebab508d85ab920ca28ffac2aac81be372ffc94388",
+    "cli_sha256": "f7b0f9175921ded9e195c5214f0449ebfc0ee37eb937b5a333a598f9f2a88b4f"
+  },
+  "harness_sha256": "63a3270e5dfbe48175aaa9cdbc6c894d0543165421252364679bfdad77f23b04",
+  "patch_0057_sha256": "bbf71bcf1067a319ef7392a73c1589abe1d6f8d33b9d3e53e23a6c58ea06d474",
+  "inputs_sha256": {
+    "bench_grid_20x100k.stl": "382ec5a5dea6b1e877e54176eeb085fc94b00b2f37a92e270fd116b3f4679768",
+    "bench_jumbo_200mm.stl": "7678665a4210e3f30e980c6d66383a51b8c9d1d42c02997e4398dd827ffb0de8",
+    "bench_overhang_tower.stl": "033358c26fc89e9111c594385f8c6ce5c01f0b2febc237d2de12f5ad451144c6",
+    "bench_sphere_2m.stl": "c7cd523a0f206f42be99233f10338c5b6a1daeab21991f16bc1a4ba65ccc9698",
+    "bench_sphere_400k.stl": "9dc3156bbd19c0e74808a0115c6351e0171f7a31c48c9464ba5d100f15857f43",
+    "bench_sphere_5m.stl": "4ceeabbdf02bb6a7e079856b77ab6045077d9fe8287133c45aa43bf343980484",
+    "Block20XY.stl": "63df15bcb97cc1506a28e5b21abead3904be1726e2bb54b0a6ad76aaf8d213ef",
+    "OrcaSliced.3mf": "b72e8c68d84d3996759ee9d9315e4eb017646614541e709a1744cb0aef90ad60"
+  },
+  "edge_ids_ms": {
+    "400k": {
+      "faces": 398160,
+      "all_runs_ids_sha256": "6151b996fb89b0cd8c07aa71e844ce8dbeb2a388a11d4cab73c4a6c90f4c57fd",
+      "A": [52.605334, 51.779708, 51.286417, 51.678792, 51.569542, 51.485417, 51.635084],
+      "B": [1.649833, 1.380542, 1.596208, 1.60075, 1.233875, 1.446542, 1.424541]
+    },
+    "2m": {
+      "faces": 1996568,
+      "all_runs_ids_sha256": "7c4545342664b80057fda3da3970f4a7963c10a1fb3c38e649f41d46a4fc4f0d",
+      "A": [283.976958, 282.581417, 285.383041, 284.002708, 282.197958, 291.206125, 283.608167],
+      "B": [6.491792, 7.605, 6.376542, 7.42025, 6.48775, 6.304083, 6.61875]
+    },
+    "5m": {
+      "faces": 4995224,
+      "all_runs_ids_sha256": "53a46af9ae27b26240546b4db509642cf808f4210b0d506a87544962b395a80f",
+      "A": [784.847416, 819.991333, 762.510041, 801.666333, 784.502542, 767.041916, 759.694792],
+      "B": [19.085125, 18.242416, 18.536459, 20.966167, 18.106959, 18.427333, 20.303083]
+    },
+    "grid": {
+      "faces": 1984480,
+      "all_runs_ids_sha256": "4b53f7ac5575b9693a5a39f424f4a1b783ba77823864bdadbe07617bd73c9e63",
+      "A": [293.153542, 287.174166, 276.2235, 283.589084, 278.646625, 281.699458, 281.289625],
+      "B": [6.660209, 7.439458, 6.495709, 6.769292, 8.323416, 6.435125, 6.640166]
+    },
+    "tower": {
+      "faces": 230400,
+      "all_runs_ids_sha256": "2cb1b4893b0a2f21b6d014abbc6b5ee8c8bbe2c56ecddc9388b0e02e6a7f18f2",
+      "A": [14.453875, 14.401875, 14.4465, 14.588167, 14.393833, 14.417417, 14.580208],
+      "B": [0.667625, 0.676, 0.606, 0.616791, 0.642417, 0.556916, 0.573834]
+    },
+    "jumbo": {
+      "faces": 40320,
+      "all_runs_ids_sha256": "618fdf9a4e0e29815743d57581ec78623f7b392bb94cee83b153dbf8e9be42a4",
+      "A": [4.698042, 4.561666, 4.562917, 4.667458, 4.582292, 4.577667, 4.593541],
+      "B": [0.273083, 0.306875, 0.266709, 0.290583, 0.299167, 0.301167, 0.253875]
+    },
+    "orca_real": {
+      "faces": 256568,
+      "all_runs_ids_sha256": "494e0ce5347f171a1dd7305e43167b1aafdd17b20fa20fe9f63b90409ee3c006",
+      "A": [19.787413, 19.786621, 19.759914, 19.772291, 19.673165, 19.638794, 19.820459],
+      "B": [2.723912, 2.870247, 2.742712, 2.720669, 2.759583, 2.775124, 2.888579]
+    },
+    "block": {
+      "faces": 12,
+      "all_runs_ids_sha256": "26b57a48f3d1dbe656a8ea4d2aaed34302a00794ec59f30080752bc060204421",
+      "A": [0.001, 0.001, 0.000917, 0.000875, 0.000917, 0.000792, 0.000959],
+      "B": [0.001125, 0.000792, 0.000833, 0.001125, 0.001166, 0.001083, 0.001041]
+    }
+  },
+  "nonmanifold_edge_ids_ms": {
+    "input_sha256": "0aaa3bb3281116dc46379bc9a6a6432c3de0b912a655b2cb6242c33772581d74",
+    "faces": 398164,
+    "A": [54.068042, 53.438459, 56.116, 53.523917, 53.403292, 53.602042, 53.234916],
+    "B": [56.043, 53.894375, 56.281666, 54.564042, 54.535583, 54.211416, 54.503875],
+    "ids_sha256": "b661f75b2f4bc31f771f4e84ee22529b4d36da73aba8ec387bb1a781915b43e3"
+  },
+  "stages": {
+    "400k": {
+      "slice_gcode_bytes": 10530795,
+      "preview_layer_count": 250,
+      "A": {
+        "slice_ms": [445, 471, 464, 454, 475, 457, 476],
+        "preview_parse_ms": [61, 62, 60, 61, 60, 59, 63],
+        "mesh_slicing_ms": [71, 75, 77, 72, 75, 74, 78]
+      },
+      "B": {
+        "slice_ms": [470, 472, 400, 431, 403, 425, 421],
+        "preview_parse_ms": [63, 64, 59, 63, 62, 62, 60],
+        "mesh_slicing_ms": [22, 27, 21, 23, 20, 21, 21]
+      }
+    },
+    "grid": {
+      "slice_gcode_bytes": 24530102,
+      "preview_layer_count": 90,
+      "A": {
+        "slice_ms": [2020, 1961, 1968, 1964, 2050, 2044, 1962],
+        "preview_parse_ms": [134, 139, 135, 138, 137, 138, 147],
+        "mesh_slicing_ms": [397, 386, 408, 384, 382, 399, 388]
+      },
+      "B": {
+        "slice_ms": [1784, 1749, 1710, 1710, 1708, 1775, 1683],
+        "preview_parse_ms": [138, 135, 135, 141, 135, 139, 151],
+        "mesh_slicing_ms": [101, 119, 116, 93, 100, 112, 103]
+      }
+    },
+    "tower": {
+      "slice_gcode_bytes": 21137896,
+      "preview_layer_count": 697,
+      "A": {
+        "slice_ms": [408, 418, 415, 424, 441, 421, 418],
+        "preview_parse_ms": [114, 119, 113, 114, 136, 118, 117],
+        "mesh_slicing_ms": [18, 19, 19, 19, 19, 19, 19]
+      },
+      "B": {
+        "slice_ms": [404, 405, 394, 414, 398, 409, 403],
+        "preview_parse_ms": [116, 117, 114, 130, 114, 115, 118],
+        "mesh_slicing_ms": [5, 4, 5, 4, 4, 5, 4]
+      }
+    },
+    "jumbo": {
+      "slice_gcode_bytes": 76762271,
+      "preview_layer_count": 480,
+      "A": {
+        "slice_ms": [769, 867, 747, 875, 913, 919, 883],
+        "preview_parse_ms": [449, 483, 421, 512, 437, 468, 479],
+        "mesh_slicing_ms": [7, 7, 7, 7, 7, 7, 7]
+      },
+      "B": {
+        "slice_ms": [965, 833, 740, 813, 749, 914, 854],
+        "preview_parse_ms": [475, 456, 423, 467, 419, 623, 446],
+        "mesh_slicing_ms": [2, 3, 3, 3, 3, 3, 3]
+      }
+    },
+    "orca_real": {
+      "slice_gcode_bytes": 17068898,
+      "preview_layer_count": 276,
+      "A": {
+        "slice_ms": [945, 969, 972, 1138, 988, 958, 985],
+        "preview_parse_ms": [102, 106, 97, 115, 104, 100, 101],
+        "mesh_slicing_ms": [39, 37, 37, 44, 38, 38, 39]
+      },
+      "B": {
+        "slice_ms": [953, 943, 914, 941, 963, 990, 960],
+        "preview_parse_ms": [99, 97, 98, 98, 103, 100, 103],
+        "mesh_slicing_ms": [33, 34, 32, 36, 33, 43, 39]
+      }
+    },
+    "block": {
+      "slice_gcode_bytes": 318247,
+      "preview_layer_count": 100,
+      "A": {
+        "slice_ms": [13, 14, 13, 13, 16, 14, 14],
+        "preview_parse_ms": [2, 2, 2, 2, 2, 2, 2],
+        "mesh_slicing_ms": [0, 0, 0, 0, 0, 0, 0]
+      },
+      "B": {
+        "slice_ms": [13, 13, 13, 14, 14, 14, 14],
+        "preview_parse_ms": [2, 2, 2, 2, 2, 2, 2],
+        "mesh_slicing_ms": [0, 0, 0, 0, 0, 0, 0]
+      }
+    },
+    "multiplate": {
+      "slice_gcode_bytes": 73594657,
+      "preview_layer_count": 1372,
+      "A": {
+        "slice_ms": [3829, 3829, 3782, 3904, 3960, 3934, 3877],
+        "preview_parse_ms": [472, 428, 413, 467, 515, 440, 418],
+        "mesh_slicing_ms": [505, 508, 504, 505, 514, 518, 520]
+      },
+      "B": {
+        "slice_ms": [3558, 3501, 3448, 3457, 4006, 3635, 3638],
+        "preview_parse_ms": [451, 416, 421, 464, 456, 456, 464],
+        "mesh_slicing_ms": [158, 152, 150, 155, 194, 154, 154]
+      }
+    },
+    "total": {
+      "A": {
+        "slice_ms": [8429, 8529, 8361, 8772, 8843, 8747, 8615],
+        "mesh_slicing_ms": [1037, 1032, 1052, 1031, 1035, 1055, 1051],
+        "preview_parse_ms": [1334, 1339, 1241, 1409, 1391, 1325, 1327]
+      },
+      "B": {
+        "slice_ms": [8147, 7916, 7619, 7780, 8241, 8162, 7973],
+        "mesh_slicing_ms": [321, 339, 327, 314, 354, 338, 324],
+        "preview_parse_ms": [1344, 1287, 1252, 1365, 1291, 1497, 1344]
+      }
+    }
+  },
+  "process": {
+    "edge": {
+      "A": {
+        "wall_s": [3.28, 2.15, 2.05, 2.12, 2.07, 2.08, 2.05],
+        "peak_footprint_bytes": [853591504, 851543576, 856737232, 857048576, 858605056, 855737856, 852166168],
+        "max_rss_bytes": [985432064, 981811200, 992559104, 993738752, 989970432, 992837632, 989822976]
+      },
+      "B": {
+        "wall_s": [1.32, 0.7, 0.69, 0.68, 0.68, 0.66, 0.67],
+        "peak_footprint_bytes": [562480328, 560137416, 565019896, 567149816, 559793376, 565609768, 568067368],
+        "max_rss_bytes": [743342080, 741359616, 727498752, 743505920, 736051200, 736215040, 742490112]
+      }
+    },
+    "full": {
+      "A": {
+        "wall_s": [27.65, 24.1, 23.72, 24.41, 24.66, 24.37, 24.28],
+        "peak_footprint_bytes": [1965722072, 2794032224, 2167114152, 2549861280, 2407615296, 2854538360, 2733280208],
+        "max_rss_bytes": [2071478272, 2440069120, 2170568704, 2196078592, 2053767168, 2207694848, 2313977856]
+      },
+      "B": {
+        "wall_s": [23.61, 23.57, 23.01, 23.91, 24.27, 24.21, 23.69],
+        "peak_footprint_bytes": [2453637880, 2614840296, 2267302432, 2774928456, 2238401224, 2758954128, 2175732400],
+        "max_rss_bytes": [2099314688, 2228617216, 2151579648, 2116124672, 2400157696, 2222276608, 1988919296]
+      }
+    },
+    "cli": {
+      "A": {
+        "wall_s": [2.29, 2.07, 2.07, 2.07, 2.08, 2.14, 2.08],
+        "peak_footprint_bytes": [1126139560, 1123337848, 1132545680, 1126172304, 1124697744, 1120585312, 1122190992],
+        "max_rss_bytes": [1250263040, 1246003200, 1255899136, 1249525760, 1247297536, 1247264768, 1252458496]
+      },
+      "B": {
+        "wall_s": [1.97, 1.3, 1.31, 1.35, 1.29, 1.31, 1.33],
+        "peak_footprint_bytes": [1007863392, 1005078040, 1013548616, 1005127264, 1007404592, 1006732872, 1009829400],
+        "max_rss_bytes": [1132986368, 1132494848, 1138900992, 1129529344, 1130266624, 1133314048, 1136033792]
+      }
+    }
+  },
+  "gcode_check": "A0 vs B0 for all 10 PerfBench outputs, plus all 14 CLI outputs checked without the generated-on line. Commands include M73. All 14 full runs match preview sizes and counts. All full runs reported Orca Belly / Orca Head path conflict on plate 3.",
+  "gcode": {
+    "400k": {
+      "sha256_except_generated_line": "5fc408895333810400969ad5ff6174695babdd8a8b262b7139d8e51b967d2173",
+      "raw_sha256": [
+        "9d4c5661292b9b2b3f16fdf4e9bb998e136b0cb7808b1198cf6eb256645b1e67",
+        "3a7d75e05c0f1e20cbf4cc61c65ea042de7da1bd32749d0241ceb095badd5ff6"
+      ],
+      "preview_bytes_layers_moves_segments": [10530795, 250, 373036, 373036],
+      "instructions": 381519,
+      "m73": 689,
+      "commands_sha256": "2591f255d09a909a5cfdf56adb29b1e2550ceec37cbf77a5a70a080c6d0b48a8",
+      "config": {
+        "enable_support": "0",
+        "filament_type": "PLA",
+        "layer_height": "0.2",
+        "nozzle_diameter": "0.4",
+        "printer_model": "",
+        "sparse_infill_density": "20%",
+        "use_relative_e_distances": "1",
+        "wall_loops": "2"
+      },
+      "normalized_sha256": "570395bc6ce54b35362bc27b0b68c6cf7e9e37a9d4609baf88750ebaec395838"
+    },
+    "block": {
+      "sha256_except_generated_line": "5fc1d64cd1b14c6c00ed79ff644894d058179e25776eff842d10e9cb4ff033a0",
+      "raw_sha256": [
+        "cce3e5312e2db95cbd00a9efcd07c47f88c23d454c41175c41c530417356874d",
+        "febf8d096da0659b4cd31e4833d8e50197a57b6fc3319b1b51b87b209346e2d9"
+      ],
+      "preview_bytes_layers_moves_segments": [318247, 100, 9657, 9657],
+      "instructions": 10886,
+      "m73": 130,
+      "commands_sha256": "5a833724a043fb8b3b77039ad66b3ba5244eb4392cc115de8e9defed9ff3d876",
+      "config": {
+        "enable_support": "0",
+        "filament_type": "PLA",
+        "layer_height": "0.2",
+        "nozzle_diameter": "0.4",
+        "printer_model": "",
+        "sparse_infill_density": "20%",
+        "use_relative_e_distances": "1",
+        "wall_loops": "2"
+      },
+      "normalized_sha256": "9eae43ea106c5cb2080603e5795cefdbaf2a486d6ed1b82612b28ed2cea72245"
+    },
+    "grid": {
+      "sha256_except_generated_line": "502aebaa74ae0b7e7aba58a2c8ba56a599e729f19bf4795c98658825d305b053",
+      "raw_sha256": [
+        "14ba9b87a4c962ca61e259b3c568a8c9e4668828a25e9891a8acbd549c207d8d",
+        "560eb4efd18a90a97c54191e348c6814981b51182e1ef7e1318c58b4796e27a5"
+      ],
+      "preview_bytes_layers_moves_segments": [24530102, 90, 873193, 873193],
+      "instructions": 900979,
+      "m73": 928,
+      "commands_sha256": "9f0ee0f2135921ca3414a64831ebc87bc82673b4a07fe56635289a7e94ea7767",
+      "config": {
+        "enable_support": "0",
+        "filament_type": "PLA",
+        "layer_height": "0.2",
+        "nozzle_diameter": "0.4",
+        "printer_model": "",
+        "sparse_infill_density": "20%",
+        "use_relative_e_distances": "1",
+        "wall_loops": "2"
+      },
+      "normalized_sha256": "f18fddbed516f41dc664a72d63907649bdf744e09b0673e554c69cb10a03ee54"
+    },
+    "jumbo": {
+      "sha256_except_generated_line": "9fbd1bb293036b66b7e93e94dd12f35cc06e797d7b072cb070c643bf9fc16854",
+      "raw_sha256": [
+        "d742468aab797ba93b79f68899c69d2475d457fca95f1c6ad55debff23ca08b6",
+        "4c3a9528496208480ee0b8b8a85c31854a6a4dd7b88e171db8cd10bbd3eaf659"
+      ],
+      "preview_bytes_layers_moves_segments": [76762271, 480, 2725892, 2725892],
+      "instructions": 2871770,
+      "m73": 7078,
+      "commands_sha256": "06234a75fba0d2858100180078cad6470d1ee4b37220a033caa0ca852ee8a84c",
+      "config": {
+        "enable_support": "0",
+        "filament_type": "PLA",
+        "layer_height": "0.2",
+        "nozzle_diameter": "0.4",
+        "printer_model": "",
+        "sparse_infill_density": "20%",
+        "use_relative_e_distances": "1",
+        "wall_loops": "2"
+      },
+      "normalized_sha256": "35d9b57f7b5a4df10e80eeb30e10bd77e41c76a5901b19788cc6823bbbfc9514"
+    },
+    "orca_real": {
+      "sha256_except_generated_line": "7a30d86895dc1d0a3eb0ecf6368f0e5d01964275c3771750a467e7fe39c134b6",
+      "raw_sha256": [
+        "21b32963a2418c7f076d6bb8da9000285b65472cb7f2908279e03cb1f356b9a1",
+        "020881c9baf1b71b2cd90916b2d0919c89c52437f416ac2cd81c5581fad7020c"
+      ],
+      "preview_bytes_layers_moves_segments": [17068898, 276, 581715, 581715],
+      "instructions": 637614,
+      "m73": 919,
+      "commands_sha256": "3bd8c3ff5a9701ecbf15cdc257b449e1d02479c9499adbf54bf1576ffaf0ea75",
+      "config": {
+        "enable_support": "0",
+        "filament_type": "PLA",
+        "layer_height": "0.2",
+        "nozzle_diameter": "0.4",
+        "printer_model": "",
+        "sparse_infill_density": "20%",
+        "use_relative_e_distances": "1",
+        "wall_loops": "2"
+      },
+      "normalized_sha256": "a3d21f2ec894c81ae91396a8db109867e548adb770bf6d547a166b22e2817cff"
+    },
+    "plate1": {
+      "sha256_except_generated_line": "bcd368cce83eff95e91c6ba34e15b8529747bd7eea6f7cc9feb55d292b339082",
+      "raw_sha256": [
+        "2940a348dfaed3b0e90826c1f015b9c812d846b1f50823713aebd0f5f15c2647",
+        "ae3d9cb135718ba57b0923ee17f192fb8f441bcf311afd77e5e00b01c22b093a"
+      ],
+      "preview_bytes_layers_moves_segments": [10530839, 250, 373036, 373036],
+      "instructions": 381519,
+      "m73": 689,
+      "commands_sha256": "2591f255d09a909a5cfdf56adb29b1e2550ceec37cbf77a5a70a080c6d0b48a8",
+      "config": {
+        "enable_support": "1",
+        "filament_type": "PLA",
+        "layer_height": "0.2",
+        "nozzle_diameter": "0.4",
+        "printer_model": "",
+        "sparse_infill_density": "20%",
+        "use_relative_e_distances": "1",
+        "wall_loops": "2"
+      },
+      "normalized_sha256": "075ee78efc4e8d4563e7815543e5653d56405bfc7d0d9beafe6b82abda496413"
+    },
+    "plate2": {
+      "sha256_except_generated_line": "908c265a6e8df922b52a30af45570a505f3d636755439bd3d08114fe5db2bca1",
+      "raw_sha256": [
+        "e00107bf24ee429636f3afb020d70d07d093e05adc7f17a7316308fe18f6d92a",
+        "71bba20af18c16e493aa3d616aa7440b0e8474910255950adc005e251a0c3393"
+      ],
+      "preview_bytes_layers_moves_segments": [21137833, 697, 685419, 685419],
+      "instructions": 873828,
+      "m73": 4979,
+      "commands_sha256": "af595e829b51b0eae86e0187e28bd9c8a0e7b13be97355298c6d6fb6d65c1cd7",
+      "config": {
+        "enable_support": "1",
+        "filament_type": "PLA",
+        "layer_height": "0.2",
+        "nozzle_diameter": "0.4",
+        "printer_model": "",
+        "sparse_infill_density": "20%",
+        "use_relative_e_distances": "1",
+        "wall_loops": "2"
+      },
+      "normalized_sha256": "6193afe029f08b30e2b09742e123b0ced5d34a5dc3eec3f2ba2314f8a1d7ce9e"
+    },
+    "plate3": {
+      "sha256_except_generated_line": "d3a41efe79af9527570f67b72840768e82c8033dfdc3d8794900f45001e378be",
+      "raw_sha256": [
+        "3fa0401305cffc7dfccdb8925d79a7fafc9a7473b62ef94d2d9e02ea9d4d202a",
+        "fbf2490a325ce54b82812da9790c1bb860add2ca55d4eb7c6402ad8ec1901ad2"
+      ],
+      "preview_bytes_layers_moves_segments": [17395803, 335, 594391, 594391],
+      "instructions": 652099,
+      "m73": 929,
+      "commands_sha256": "e337f5ba1b04bdef80c1c3289fcd4f3c3422ce971313612f72ca0e62d5d06817",
+      "config": {
+        "enable_support": "1",
+        "filament_type": "PLA",
+        "layer_height": "0.2",
+        "nozzle_diameter": "0.4",
+        "printer_model": "",
+        "sparse_infill_density": "20%",
+        "use_relative_e_distances": "1",
+        "wall_loops": "2"
+      },
+      "normalized_sha256": "eba97f178321e4d6703d772eeaeac8ecab7314e72c29d5c9036a4f469517780c"
+    },
+    "plate4": {
+      "sha256_except_generated_line": "a6a150df927ecc1773ed68a85f03e4cc0d92681e7c36c5358153627b1c08956e",
+      "raw_sha256": [
+        "c925e72bbd8e9d80c993af4d414eb9ff878295cba7feee73805dd22de00c2a74",
+        "9bf3211b01d8cca50228b4b1f7c3dd9e88e1fb2cd2b5efe5c83c511cf1569667"
+      ],
+      "preview_bytes_layers_moves_segments": [24530182, 90, 873194, 873194],
+      "instructions": 900981,
+      "m73": 929,
+      "commands_sha256": "967347ac5a09bcbff53dab0d5bc2dd9970d3d190165e53ba5f37dc1a9e89ebc1",
+      "config": {
+        "enable_support": "1",
+        "filament_type": "PLA",
+        "layer_height": "0.2",
+        "nozzle_diameter": "0.4",
+        "printer_model": "",
+        "sparse_infill_density": "20%",
+        "use_relative_e_distances": "1",
+        "wall_loops": "2"
+      },
+      "normalized_sha256": "1840a7914fa6c67d2d3d47d36edbd7fcd0b55ca86f3ba485e7e8e53c81ad9142"
+    },
+    "tower": {
+      "sha256_except_generated_line": "728b673640b737c9017bb698fc4236c97e2572621530ab14f6feed958288825f",
+      "raw_sha256": [
+        "27b45f7f9d54ee339e279fcc9f7cad18f0b1fc7af264fc61c33dffed7a6e56a2",
+        "9b6e0028b4c2ec977d1f1e43fbcaacee33ea43014b214dc69665305b7371c9ff"
+      ],
+      "preview_bytes_layers_moves_segments": [21137896, 697, 685419, 685419],
+      "instructions": 873828,
+      "m73": 4979,
+      "commands_sha256": "aa826c736ad7c5f4f068ed65ff9399a39cd60c09e20642fdfbaecf93f5b20b91",
+      "config": {
+        "enable_support": "1",
+        "filament_type": "PLA",
+        "layer_height": "0.2",
+        "nozzle_diameter": "0.4",
+        "printer_model": "",
+        "sparse_infill_density": "20%",
+        "use_relative_e_distances": "1",
+        "wall_loops": "2"
+      },
+      "normalized_sha256": "b0bd6e2104d6ff1ba1ff1a24cae0ba4d7a146f6e63b53296bc32d5b24c2a4428"
+    },
+    "5m_cli": {
+      "sha256_except_generated_line": "15de2282d1f874ae810439db9069c743d4fbbbc607f547a827271dab7e865301",
+      "matching_outputs": 14,
+      "bytes": 5829068,
+      "instructions": 200514,
+      "m73": 184,
+      "commands_sha256": "110ac7cb2218e6266351e957ed907e356b2254e948cd97a62946d18f781fc2c8",
+      "config": {
+        "enable_support": "0",
+        "filament_type": "PLA",
+        "layer_height": "0.2",
+        "nozzle_diameter": "0.4",
+        "printer_model": "Creality K1C",
+        "sparse_infill_density": "15%",
+        "use_relative_e_distances": "1",
+        "wall_loops": "2"
+      },
+      "normalized_sha256": "98298dffb8dfeb81f277f5f52b7a6067b94a57dab8314f00a780f865e75bddb7"
+    }
+  }
+}
