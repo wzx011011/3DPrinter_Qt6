@@ -789,11 +789,11 @@ endif()
         endif()
     endif()
     # O3: vendored meshoptimizer (MIT, vendor/meshoptimizer/LICENSE.md)
-    # -- per-batch vertex-cache index reordering in the v3 parse
-    # (PrepareSceneData::parseIndexedMeshV3). Minimal set: allocator +
-    # vcacheoptimizer + vfetchoptimizer.
+    # -- per-batch vertex-cache/fetch optimization and error-bounded LOD1
+    # simplification (MeshLodBuilder).
     add_library(owzx_meshopt STATIC
         vendor/meshoptimizer/allocator.cpp
+        vendor/meshoptimizer/simplifier.cpp
         vendor/meshoptimizer/vcacheoptimizer.cpp
         vendor/meshoptimizer/vfetchoptimizer.cpp
     )

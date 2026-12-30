@@ -234,7 +234,7 @@ private slots:
   void smoothNormalsDegenerateFacePreservesManifoldPair();
   void smoothNormalsHighValencePointContactKeepsPatches();
   void meshChunkCreateProducesNormalsAndConsistentIndices();
-  void lod1PreservesSparseVertexOrderAcrossDisconnectedIslands();
+  void lod1PreservesSlitBorderNormalsAndCurvature();
   void meshChunkCreateClearsDataOnInvalidIndices();
   // ── Batch 4B: multi-plate bed texture + cached bed model ──
   void bedTextureQuadsCoverEveryPlateOrigin();
@@ -2787,30 +2787,181 @@ void PrepareSceneDataTests::meshChunkCreateProducesNormalsAndConsistentIndices()
     QVERIFY(idx < vertCount);
 }
 
-void PrepareSceneDataTests::lod1PreservesSparseVertexOrderAcrossDisconnectedIslands()
+void PrepareSceneDataTests::lod1PreservesSlitBorderNormalsAndCurvature()
 {
-  // The 48-wide grid at target 8192 has unit cells. Representatives are
-  // deliberately later than their first members and in a different order.
-  constexpr quint32 n = 32000;
-  std::vector<float> positions(size_t(n) * 3, 0.1f);
-  const std::array<quint32, 6> representative{20000, 17001, 13000, 318, 30103, 801};
-  for (size_t i = 0; i < representative.size(); ++i) {
-    const float x = float(i % 3) * 4.f + float(i / 3) * 16.f;
-    const float y = i % 3 == 1 ? 3.f : 0.f;
-    positions[i * 3] = x + 0.1f;
-    positions[i * 3 + 1] = y + 0.1f;
-    const size_t base = size_t(representative[i]) * 3;
-    positions[base] = x + 0.5f;
-    positions[base + 1] = y + 0.5f;
-    positions[base + 2] = 0.5f;
+  // 1. Threshold gate: a 200k-triangle mesh (above the old 150k grid threshold
+  //    but well below the new 1.2M threshold) must stay at full-precision LOD0
+  //    and report hasLod1() == false so the renderer never churns GPU cache state.
+  {
+    std::vector<float> pos;
+    std::vector<quint32> idx;
+    const int nx = 320, ny = 320; // 204,800 triangles
+    pos.reserve(size_t((nx + 1) * (ny + 1)) * 3);
+    for (int y = 0; y <= ny; ++y)
+      for (int x = 0; x <= nx; ++x) {
+        pos.push_back(float(x) * 0.2f);
+        pos.push_back(0.0f);
+        pos.push_back(float(y) * 0.2f);
+      }
+    idx.reserve(size_t(nx * ny) * 6);
+    for (int y = 0; y < ny; ++y)
+      for (int x = 0; x < nx; ++x) {
+        const quint32 a = quint32(y * (nx + 1) + x);
+        const quint32 b = a + 1;
+        const quint32 c = a + quint32(nx + 1);
+        const quint32 d = c + 1;
+        idx.push_back(a); idx.push_back(c); idx.push_back(b);
+        idx.push_back(b); idx.push_back(c); idx.push_back(d);
+      }
+    const PrepareSceneData::ModelBounds bounds{0.f, 0.f, 0.f, 64.f, 0.f, 64.f};
+    const auto lod = OWzx::buildInteractiveLod1(pos, {}, idx, bounds);
+    QVERIFY2(lod.empty(), "200k-tri mesh must remain at full LOD0 under default threshold");
   }
-  std::vector<quint32> indices{0, 1, 2, 3, 4, 5, n, 2, 3};
-  indices.resize(450000, 0); // invalid corner and collapsed faces disappear
-  std::vector<quint32> expected(representative.begin(), representative.end());
-  meshopt_optimizeVertexCacheFifo(expected.data(), expected.data(), expected.size(), n, 16);
-  const auto actual = OWzx::buildSpatialGridLod1(positions, indices, {0, 0, 0, 48, 48, 48}, 8192);
-  QCOMPARE(actual.size(), size_t(6));
-  QVERIFY(actual == expected);
+
+  // 2. Thin slit (0.4 mm gap) + locked open borders + 90-degree crease normals:
+  //    buildInteractiveLod1 must simplify interior flat grids without bridging
+  //    across the narrow slit, moving open-border vertices, or borrowing
+  //    perpendicular crease normals.
+  {
+    std::vector<float> pos;
+    std::vector<float> nrm;
+    std::vector<quint32> idx;
+    const int gx = 16, gz = 16; // 512 triangles per half-plate
+
+    auto appendPlate = [&](float xStart, float xEnd) {
+      const quint32 base = quint32(pos.size() / 3);
+      for (int iz = 0; iz <= gz; ++iz) {
+        for (int ix = 0; ix <= gx; ++ix) {
+          const float u = float(ix) / float(gx);
+          const float v = float(iz) / float(gz);
+          pos.push_back(xStart + (xEnd - xStart) * u);
+          pos.push_back(10.0f);
+          pos.push_back(100.0f * v);
+          nrm.push_back(0.0f);
+          nrm.push_back(1.0f);
+          nrm.push_back(0.0f);
+        }
+      }
+      for (int iz = 0; iz < gz; ++iz) {
+        for (int ix = 0; ix < gx; ++ix) {
+          const quint32 a = base + quint32(iz * (gx + 1) + ix);
+          const quint32 b = a + 1;
+          const quint32 c = a + quint32(gx + 1);
+          const quint32 d = c + 1;
+          idx.push_back(a); idx.push_back(c); idx.push_back(b);
+          idx.push_back(b); idx.push_back(c); idx.push_back(d);
+        }
+      }
+    };
+
+    // Left plate: X in [0, 49.8], Right plate: X in [50.2, 100.0] -> 0.4 mm slit
+    appendPlate(0.0f, 49.8f);
+    appendPlate(50.2f, 100.0f);
+
+    // Add a vertical crease wall along X = 49.8 with perpendicular normal (+1,0,0)
+    // using split vertices (matching SmoothNormals::computeCreaseAwareNormals).
+    const quint32 wallBase = quint32(pos.size() / 3);
+    for (int iz = 0; iz <= gz; ++iz) {
+      const float z = 100.0f * float(iz) / float(gz);
+      for (int iy = 0; iy <= 4; ++iy) {
+        const float y = 10.0f - 2.0f * float(iy) / 4.0f;
+        pos.push_back(49.8f); pos.push_back(y); pos.push_back(z);
+        nrm.push_back(1.0f);  nrm.push_back(0.0f); nrm.push_back(0.0f);
+      }
+    }
+    for (int iz = 0; iz < gz; ++iz) {
+      for (int iy = 0; iy < 4; ++iy) {
+        const quint32 a = wallBase + quint32(iz * 5 + iy);
+        const quint32 b = a + 1;
+        const quint32 c = a + 5;
+        const quint32 d = c + 1;
+        idx.push_back(a); idx.push_back(b); idx.push_back(c);
+        idx.push_back(b); idx.push_back(d); idx.push_back(c);
+      }
+    }
+
+    const PrepareSceneData::ModelBounds bounds{0.f, 8.f, 0.f, 100.f, 10.f, 100.f};
+    const auto lod = OWzx::buildInteractiveLod1(pos, nrm, idx, bounds, 80, 300, 0.0025f);
+    QVERIFY2(!lod.empty() && lod.size() < (idx.size() * 7) / 10,
+             qPrintable(QString("expected >=30%% reduction, got %1/%2").arg(lod.size()).arg(idx.size())));
+    QCOMPARE(lod.size() % 3, size_t(0));
+
+    const size_t vcount = pos.size() / 3;
+    for (size_t i = 0; i < lod.size(); i += 3) {
+      const quint32 a = lod[i], b = lod[i + 1], c = lod[i + 2];
+      QVERIFY(a < vcount && b < vcount && c < vcount);
+      const float xa = pos[size_t(a) * 3], xb = pos[size_t(b) * 3], xc = pos[size_t(c) * 3];
+      const bool anyLeft = (xa < 50.0f) || (xb < 50.0f) || (xc < 50.0f);
+      const bool anyRight = (xa > 50.0f) || (xb > 50.0f) || (xc > 50.0f);
+      QVERIFY2(!(anyLeft && anyRight), "LOD1 must never bridge triangles across the 0.4 mm slit");
+
+      // Every triangle must keep consistent corner normals (never mix top-face
+      // normal (0,1,0) with vertical crease-wall normal (1,0,0)).
+      const float naY = nrm[size_t(a) * 3 + 1];
+      const float nbY = nrm[size_t(b) * 3 + 1];
+      const float ncY = nrm[size_t(c) * 3 + 1];
+      QVERIFY2((naY > 0.9f && nbY > 0.9f && ncY > 0.9f)
+                   || (naY < 0.1f && nbY < 0.1f && ncY < 0.1f),
+               "LOD1 must not mix perpendicular crease normals across vertices");
+    }
+  }
+
+  // 3. Dense curved sphere simplifies cleanly within geometric error tolerance
+  //    with outward winding preserved.
+  {
+    const int rings = 48, sectors = 96; // ~9,000 triangles
+    constexpr float kRadius = 50.0f;
+    std::vector<float> pos;
+    std::vector<float> nrm;
+    std::vector<quint32> idx;
+    for (int r = 0; r <= rings; ++r) {
+      const float phi = float(M_PI) * float(r) / float(rings);
+      const float y = std::cos(phi);
+      const float sinPhi = std::sin(phi);
+      for (int s = 0; s <= sectors; ++s) {
+        const float theta = 2.0f * float(M_PI) * float(s) / float(sectors);
+        const float x = sinPhi * std::cos(theta);
+        const float z = sinPhi * std::sin(theta);
+        pos.push_back(x * kRadius); pos.push_back(y * kRadius); pos.push_back(z * kRadius);
+        nrm.push_back(x); nrm.push_back(y); nrm.push_back(z);
+      }
+    }
+    for (int r = 0; r < rings; ++r) {
+      for (int s = 0; s < sectors; ++s) {
+        const quint32 a = quint32(r * (sectors + 1) + s);
+        const quint32 b = a + 1;
+        const quint32 c = a + quint32(sectors + 1);
+        const quint32 d = c + 1;
+        if (r > 0) { idx.push_back(a); idx.push_back(b); idx.push_back(c); }
+        if (r < rings - 1) { idx.push_back(b); idx.push_back(d); idx.push_back(c); }
+      }
+    }
+    const PrepareSceneData::ModelBounds bounds{-kRadius, -kRadius, -kRadius, kRadius, kRadius, kRadius};
+    const auto lod = OWzx::buildInteractiveLod1(pos, nrm, idx, bounds, 1500, 3000, 0.0025f);
+    QVERIFY2(!lod.empty() && lod.size() < (idx.size() * 7) / 10, "dense sphere should simplify by >=30%");
+    float maxRadialError = 0.0f;
+    for (size_t i = 0; i < lod.size(); i += 3) {
+      const auto v = [&](quint32 vi) {
+        return QVector3D(pos[size_t(vi) * 3], pos[size_t(vi) * 3 + 1], pos[size_t(vi) * 3 + 2]);
+      };
+      const QVector3D a = v(lod[i]), b = v(lod[i + 1]), c = v(lod[i + 2]);
+      const QVector3D centroid = (a + b + c) / 3.0f;
+      const QVector3D faceN = QVector3D::crossProduct(b - a, c - a);
+      QVERIFY2(QVector3D::dotProduct(faceN, centroid) > -1e-3f, "simplified sphere must not invert triangles");
+      maxRadialError = std::max(maxRadialError, std::abs(centroid.length() - kRadius));
+    }
+    QVERIFY2(maxRadialError < 0.5f, qPrintable(QString("radial error too high: %1 mm").arg(maxRadialError)));
+  }
+
+  // 4. Out-of-range index returns empty safely.
+  {
+    std::vector<float> pos(60, 0.0f);
+    for (size_t i = 0; i < 20; ++i) pos[i * 3] = float(i);
+    std::vector<quint32> bad(300, 0u);
+    bad[0] = 999u;
+    const auto lod = OWzx::buildInteractiveLod1(pos, {}, bad, {0.f, 0.f, 0.f, 20.f, 1.f, 1.f}, 20, 30);
+    QVERIFY(lod.empty());
+  }
 }
 
 void PrepareSceneDataTests::meshChunkCreateClearsDataOnInvalidIndices()

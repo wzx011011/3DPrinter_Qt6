@@ -1,4 +1,5 @@
 #include "SceneRenderStore.h"
+#include "MeshLodBuilder.h"
 
 #include "PickingPrimitives.h"
 #include "PickingRaycaster.h"
@@ -302,7 +303,7 @@ void SceneRenderStore::publishSceneSnapshot(std::shared_ptr<SceneSnapshot> snaps
         continue;
       if (batch.chunk->indexCount() >= 30000)
         MeshChunk::prewarmRaycasterAsync(batch.chunk);
-      if (batch.chunk->indexCount() >= 450000)
+      if (size_t(batch.chunk->indexCount()) >= kInteractiveLodMinIndexCount)
         MeshChunk::prewarmLod1Async(batch.chunk);
     }
   }

@@ -62,8 +62,8 @@ void MeshChunk::prewarmRaycasterAsync(const std::shared_ptr<const MeshChunk> &se
 const std::vector<quint32> *MeshChunk::lod1Indices() const
 {
   std::call_once(lod1Once_, [this]() {
-    if (!isEmpty())
-      lod1Indices_ = buildSpatialGridLod1(positions, indices, localBounds);
+    if (!isEmpty() && indices.size() >= kInteractiveLodMinIndexCount)
+      lod1Indices_ = buildInteractiveLod1(positions, normals, indices, localBounds);
     lod1Ready_.store(true, std::memory_order_release);
   });
   return &lod1Indices_;
@@ -71,12 +71,13 @@ const std::vector<quint32> *MeshChunk::lod1Indices() const
 
 bool MeshChunk::hasLod1() const
 {
-  return lod1Ready_.load(std::memory_order_acquire);
+  return lod1Ready_.load(std::memory_order_acquire) && !lod1Indices_.empty();
 }
 
 void MeshChunk::prewarmLod1Async(const std::shared_ptr<const MeshChunk> &self)
 {
-  if (!self || self->isEmpty() || self->hasLod1())
+  if (!self || self->isEmpty() || self->indices.size() < kInteractiveLodMinIndexCount
+      || self->lod1Ready_.load(std::memory_order_acquire))
     return;
   if (self->lod1PrewarmScheduled_.exchange(true, std::memory_order_acq_rel))
     return;
