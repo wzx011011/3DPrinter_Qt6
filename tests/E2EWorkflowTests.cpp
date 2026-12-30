@@ -354,6 +354,7 @@ private slots:
   void paintedRegionErrorsTranslated();
   void randomInfillRotationReplaysLayerOrder();
   void meshEdgeIdsMatchOriginalPairing();
+  void denseObliqueCutSealsBothHalvesAndKeepsHole();
   void sliceIntersectionRoundsHalfUnitAfterSeparateMultiply();
   void mixedSublayerFailureAndRecovery();
   void mixedSublayerPlateIsolation();
@@ -7292,6 +7293,25 @@ void E2EWorkflowTests::meshEdgeIdsMatchOriginalPairing()
 
   indexed_triangle_set mesh;
   check(mesh);
+  // Cross the small-mesh cutoff and the first source stripe boundary.
+  // All spokes share vertex zero, concentrating the work in one row.
+  for (int sides : {2047, 2048, 2049, 8192, 8193}) {
+    indexed_triangle_set fan;
+    fan.vertices.emplace_back(0.f, 0.f, 0.f);
+    for (int i = 0; i < sides; ++i) {
+      const double angle = 2. * PI * i / sides;
+      fan.vertices.emplace_back(float(std::cos(angle)), float(std::sin(angle)), 0.f);
+      fan.indices.emplace_back(0, i + 1, (i + 1) % sides + 1);
+    }
+    check(fan);
+    if (sides == 8193) {
+      // Give every spoke four incident faces with mixed orientations.
+      for (int i = 0; i < sides; ++i)
+        fan.indices.emplace_back(0, (i + 1) % sides + 1, i + 1);
+      check(fan);
+    }
+  }
+
   // Scramble the vertex order, leave an unused tile, punch holes and put
   // the two halves of each quad far apart, sometimes with equal winding.
   constexpr int width = 163, height = 135;
@@ -7323,6 +7343,49 @@ void E2EWorkflowTests::meshEdgeIdsMatchOriginalPairing()
   mesh.indices.pop_back();
   mesh.indices.back() = Vec3i32(-1, 0, int(mesh.vertices.size()));
   check(mesh); // Invalid indices must never index the histogram.
+#endif
+}
+
+void E2EWorkflowTests::denseObliqueCutSealsBothHalvesAndKeepsHole()
+{
+#ifndef HAS_LIBSLIC3R
+  QSKIP("Requires libslic3r");
+#else
+  using namespace Slic3r;
+  // As in CutUtils, rotate into the cutting plane's frame first.
+  auto ring = its_make_torus(24., 6., PI / 80., PI / 32.);
+  const Eigen::AngleAxisf tilt(0.12f, Vec3f::UnitX());
+  for (auto &v : ring.vertices)
+    v = tilt * v;
+  QCOMPARE(its_num_open_edges(ring), size_t(0));
+  const double original = its_volume(ring);
+  QVERIFY(original > 0.);
+  constexpr float z = 0.4f;
+  indexed_triangle_set upper, lower;
+  cut_mesh(ring, z, &upper, &lower);
+  for (const auto *part : {&upper, &lower}) {
+    QVERIFY(its_volume(*part) > 0.);
+    QCOMPARE(its_num_open_edges(*part), size_t(0));
+    size_t caps = 0;
+    for (const auto &f : part->indices) {
+      const auto &a = part->vertices[f[0]];
+      const auto &b = part->vertices[f[1]];
+      const auto &c = part->vertices[f[2]];
+      if (a.z() != z || b.z() != z || c.z() != z)
+        continue;
+      ++caps;
+      // If the origin is inside a cap triangle, the three signed areas
+      // have the same sign. The bore must remain open through both caps.
+      const auto cross = [](const Vec3f &u, const Vec3f &v) {
+        return double(u.x()) * v.y() - double(u.y()) * v.x();
+      };
+      const double ab = cross(a, b), bc = cross(b, c), ca = cross(c, a);
+      QVERIFY(std::min({ab, bc, ca}) < 0. && std::max({ab, bc, ca}) > 0.);
+    }
+    QVERIFY(caps > 0);
+  }
+  const double sum = double(its_volume(upper)) + its_volume(lower);
+  QVERIFY(std::abs(sum - original) < 1e-5 * original);
 #endif
 }
 

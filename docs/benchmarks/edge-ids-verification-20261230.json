@@ -1,0 +1,206 @@
+{
+  "product_commit": "819b1841e6e9a4a53b4d6ddc97d8c5b68e64f4cb",
+  "base": "6dc117c27c2710c2f2e569ca0f28b43ca57e9b05",
+  "host": "Apple M6 (12 logical CPUs), 16 GiB, macOS 27.0, arm64 Release -O3, Apple Clang 21, Qt 6.12, TBB default",
+  "binary_reference": "edge-ids-20261230.json",
+  "gcode_comparison": "Omit only the verified generator timestamp on line 2. A and B byte streams match for both cuts and each of the four warm-up plates.",
+  "cuts": {
+    "tilted5m": {
+      "cut_z_mm": 3.125,
+      "input_sha256": "c4f033f4c7f5cce59cec8be6b83b668e300a8b368db49802de9adc7087d8672d",
+      "faces": 4995224,
+      "volume": 523597.05196106166,
+      "pieces": [
+        {
+          "triangles": 2404628,
+          "open_or_nonmanifold": 0,
+          "volume": 237286.87543606767
+        },
+        {
+          "triangles": 2610128,
+          "open_or_nonmanifold": 0,
+          "volume": 286310.19534910936
+        }
+      ],
+      "relative_volume_delta": 3.595153052341069e-08,
+      "layers": 266,
+      "commands": 367639,
+      "stl_sha256": "2c8632022d654a3dcc0164fe31fa5910ca5c171e4346b87a40f53d225d778bed",
+      "gcode_sha256": "9e4c0c48bb06c5e04c83c44f30606a70a11743075a62024fb36dc112af6659ec"
+    },
+    "ring": {
+      "cut_z_mm": 0.4,
+      "input_sha256": "491dc08352eaa4eec985722e4321f442d462417f5a4f55ba73a15bfe0696e7e0",
+      "faces": 98304,
+      "volume": 17047.067447188543,
+      "pieces": [
+        {
+          "triangles": 50132,
+          "open_or_nonmanifold": 0,
+          "volume": 7846.375398570709
+        },
+        {
+          "triangles": 54592,
+          "open_or_nonmanifold": 0,
+          "volume": 9200.691138280263
+        }
+      ],
+      "relative_volume_delta": 5.340141777176836e-08,
+      "layers": 46,
+      "commands": 92926,
+      "stl_sha256": "998f22156d8628ddc761eaa99b34097456e4ddbd4d1129e412c5ed39071f8bc3",
+      "gcode_sha256": "1b8be22a8d3a835792f3b9b5bf65b19d6cdaea1389c9fb8904b172af7fbdc5db"
+    }
+  },
+  "heavy_multiplate": {
+    "plates": [
+      "bench_sphere_5m",
+      "tilted5m",
+      "OrcaSliced.3mf",
+      "bench_grid_20x100k"
+    ],
+    "warmup_index": 0,
+    "order": [
+      "AB",
+      "AB",
+      "BA",
+      "AB",
+      "BA"
+    ],
+    "samples": {
+      "A0": {
+        "slice_ms": 7298,
+        "footprint_MiB": 1652.033,
+        "rss_MiB": 1590.328,
+        "mesh_ms": 2252
+      },
+      "B0": {
+        "slice_ms": 5392,
+        "footprint_MiB": 1515.955,
+        "rss_MiB": 1491.672,
+        "mesh_ms": 496
+      },
+      "A1": {
+        "slice_ms": 7025,
+        "footprint_MiB": 1429.971,
+        "rss_MiB": 1521.828,
+        "mesh_ms": 2225
+      },
+      "B1": {
+        "slice_ms": 5385,
+        "footprint_MiB": 1366.799,
+        "rss_MiB": 1472.875,
+        "mesh_ms": 469
+      },
+      "B2": {
+        "slice_ms": 5278,
+        "footprint_MiB": 1554.658,
+        "rss_MiB": 1337.547,
+        "mesh_ms": 411
+      },
+      "A2": {
+        "slice_ms": 6946,
+        "footprint_MiB": 1341.111,
+        "rss_MiB": 1528.297,
+        "mesh_ms": 2202
+      },
+      "A3": {
+        "slice_ms": 6941,
+        "footprint_MiB": 1397.299,
+        "rss_MiB": 1551.406,
+        "mesh_ms": 2212
+      },
+      "B3": {
+        "slice_ms": 5219,
+        "footprint_MiB": 1369.44,
+        "rss_MiB": 1431.156,
+        "mesh_ms": 414
+      },
+      "B4": {
+        "slice_ms": 5256,
+        "footprint_MiB": 1471.439,
+        "rss_MiB": 1576.469,
+        "mesh_ms": 395
+      },
+      "A4": {
+        "slice_ms": 7023,
+        "footprint_MiB": 1386.283,
+        "rss_MiB": 1484.094,
+        "mesh_ms": 2227
+      }
+    },
+    "median": {
+      "A": {
+        "slice_ms": 6984.5,
+        "footprint_MiB": 1391.791,
+        "rss_MiB": 1525.0625,
+        "mesh_ms": 2218.5
+      },
+      "B": {
+        "slice_ms": 5267.0,
+        "footprint_MiB": 1420.4395,
+        "rss_MiB": 1452.0155,
+        "mesh_ms": 412.5
+      }
+    },
+    "preview_layers_each_run": 925,
+    "gcode_bytes_each_run": 63506737,
+    "warmup_gcode_sha256": [
+      "e68781b99b13087692df54b013d974509b3c98e3714ef0b06d8e8e529952532b",
+      "f20b2a673a6baaa3b6ffdd0a69cfd827f15f967ea19e6690109eb426108ba3c9",
+      "d3a41efe79af9527570f67b72840768e82c8033dfdc3d8794900f45001e378be",
+      "a6a150df927ecc1773ed68a85f03e4cc0d92681e7c36c5358153627b1c08956e"
+    ],
+    "conflict_each_run": "Orca Belly and Orca Head on plate 3"
+  },
+  "edge_id_capacity": {
+    "order": "BA",
+    "trials_per_case": 1,
+    "cases": [
+      {
+        "faces": 44739242,
+        "slots": 134217726,
+        "input_sha256": "08d9f61711b8575e17c377645187a42e08e797b5c316f66e9f3c4b822033fe3a",
+        "edge_ids_sha256": "5766181ed729451f58b622ad840399143d8f143c33cafa9b84846fea63734ea6",
+        "A_ms": 8978.352042,
+        "B_ms": 202.906709
+      },
+      {
+        "faces": 44739244,
+        "slots": 134217732,
+        "input_sha256": "aa0112f475c4da399f71f4aae569f333e9345f7043d2cfb6a4c052c2357eb077",
+        "edge_ids_sha256": "d89ffa623c8b2edfa3c45c66c680f25281bba9d2084d3458b152d09fb49a3c31",
+        "A_ms": 7514.953541,
+        "B_ms": 7769.537334
+      }
+    ]
+  },
+  "installed_macos": {
+    "adhoc_dmg_sha256": "7ac44022f43862677f3de699c77e93104d1740d53aace8f23579b2a1cee8713c",
+    "renderer": "Metal",
+    "profile": "Creality K1C 0.4 nozzle, Generic PLA @K1C-all, 0.20mm Standard @Creality K1C",
+    "gui_export_and_reopen": {
+      "input": {
+        "layers": 100,
+        "moves": 5412,
+        "time_s": 1209,
+        "final_z_mm": 20.0,
+        "gcode_bytes": 289880
+      },
+      "ring": {
+        "layers": 44,
+        "moves": 40098,
+        "time_s": 826,
+        "final_z_mm": 8.8,
+        "gcode_bytes": 1506431
+      },
+      "seated": {
+        "layers": 89,
+        "moves": 73602,
+        "time_s": 1320,
+        "final_z_mm": 17.8,
+        "gcode_bytes": 2627687
+      }
+    }
+  }
+}
