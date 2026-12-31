@@ -112,6 +112,48 @@ private slots:
     OWzx::initializeEnginePaths();
   }
 
+  void moveBoundsAndWipesAcrossPartitions()
+  {
+    using namespace Slic3r;
+    for (size_t n : {65535u, 65536u, 131075u}) {
+      GCodeProcessor processor;
+      processor.initialize("move-partitions.gcode");
+      processor.apply_config(FullPrintConfig{});
+      auto &moves = processor.result().moves;
+      moves.resize(n);
+      auto extrude = [&](size_t i, int object, int tool, float x, float z) {
+        auto &move = moves[i];
+        move.type = EMoveType::Extrude;
+        move.object_label_id = object;
+        move.extruder_id = tool;
+        move.position = Vec3f(x, 10.f, z);
+        move.print_z = z;
+      };
+      extrude(0, 7, 0, 10, 1);
+      extrude(3, 9, 1, 300, 300);
+      moves[3].extrusion_role = erCustom;
+      extrude(n / 2 - 2, 9, 1, 10, 1);
+      extrude(n / 2, 7, 0, 11, 250);
+      extrude(n - 2, 7, 0, -10, 1);
+      extrude(n - 1, 2, 1, 250, 1);
+      moves[n / 2 - 1].type = EMoveType::Wipe;
+      moves[n / 2 + 1].type = EMoveType::Wipe;
+      QVERIFY(!processor.check_multi_extruder_gcode_valid(
+          1, {{0, 0}, {200, 0}, {200, 200}, {0, 200}}, 200., {}, {}, {}, {1, 1}, {}));
+      const auto &errors = processor.get_result().gcode_check_result;
+      QCOMPARE(errors.error_code, 12);
+      using Errors = std::vector<std::pair<int, int>>;
+      QVERIFY(errors.print_area_error_infos.at(0) == Errors({{1, 2}, {0, 7}}));
+      QVERIFY(errors.print_height_error_infos.at(0) == Errors({{0, 7}}));
+      processor.finalize(false);
+      for (size_t i : {n / 2 - 1, n / 2 + 1}) {
+        QCOMPARE(moves[i].width, 0.05f);
+        QCOMPARE(moves[i].height, 0.05f);
+      }
+      QCOMPARE(moves[n / 2].width, 0.f);
+    }
+  }
+
   void layerEvents_data()
   {
     QTest::addColumn<QByteArray>("second");

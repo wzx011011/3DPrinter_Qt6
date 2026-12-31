@@ -1,0 +1,156 @@
+diff --git a/src/libslic3r/GCode/GCodeProcessor.cpp b/src/libslic3r/GCode/GCodeProcessor.cpp
+--- a/src/libslic3r/GCode/GCodeProcessor.cpp
++++ b/src/libslic3r/GCode/GCodeProcessor.cpp
+@@ -25,6 +25,7 @@
+ #include "GCodeProcessor.hpp"
+ 
+ #include <algorithm>
++#include <tbb/parallel_for.h>
+ #include <array>
+ #include <fast_float/fast_float.h>
+ #include <boost/algorithm/string/case_conv.hpp>
+@@ -3125,44 +3126,77 @@
+         float       max_print_z{ 0.0f };
+         float       max_print_z_custom{ 0.0f };
+     };
+-    std::map<int, std::map<int, GCodePosInfo>> gcode_path_pos; // object_id, filament_id, bbox+max_z
+-    int last_obj_id = std::numeric_limits<int>::min();
+-    int last_ext_id = std::numeric_limits<int>::min();
+-    GCodePosInfo *last_info = nullptr;
+-    for (const GCodeProcessorResult::MoveVertex &move : m_result.moves) {
+-        // sometimes, the start line extrude was outside the edge of plate a little, this is allowed, so do not include into the gcode_path_pos
+-        if (move.type == EMoveType::Extrude /* && move.extrusion_role != ExtrusionRole::erFlush || move.type == EMoveType::Travel*/) {
+-            const Vec3d cp = compare_pos(move);
+-            // For belt printers we read Z from the inverse-transformed position
+-            // (post-origin-snap, pre-machine-frame).  Otherwise keep the
+-            // original print_z source (the slicer's layer-Z comment) so
+-            // non-belt behaviour is bit-for-bit unchanged.
+-            const float z_for_height = machine_frame_active ? float(cp.z()) : move.print_z;
+-            const int obj_id = move.object_label_id;
+-            const int ext_id = int(move.extruder_id);
+-            if (obj_id != last_obj_id || ext_id != last_ext_id || last_info == nullptr) {
+-                last_obj_id = obj_id;
+-                last_ext_id = ext_id;
+-                last_info = &gcode_path_pos[obj_id][ext_id];
++    using PathBounds = std::map<int, std::map<int, GCodePosInfo>>;
++    // Each range owns its last-object cache and bounds. Keep diagnostics in
++    // the original map order regardless of how TBB schedules the ranges.
++    auto collect = [&](size_t begin, size_t end, PathBounds &paths) {
++        int last_obj_id = std::numeric_limits<int>::min();
++        int last_ext_id = std::numeric_limits<int>::min();
++        GCodePosInfo *last_info = nullptr;
++        for (size_t idx = begin; idx < end; ++idx) {
++            const auto &move = m_result.moves[idx];
++            // sometimes, the start line extrude was outside the edge of plate a little, this is allowed, so do not include into the gcode_path_pos
++            if (move.type == EMoveType::Extrude /* && move.extrusion_role != ExtrusionRole::erFlush || move.type == EMoveType::Travel*/) {
++                const Vec3d cp = compare_pos(move);
++                // For belt printers we read Z from the inverse-transformed position
++                // (post-origin-snap, pre-machine-frame).  Otherwise keep the
++                // original print_z source (the slicer's layer-Z comment) so
++                // non-belt behaviour is bit-for-bit unchanged.
++                const float z_for_height = machine_frame_active ? float(cp.z()) : move.print_z;
++                const int obj_id = move.object_label_id;
++                const int ext_id = int(move.extruder_id);
++                if (obj_id != last_obj_id || ext_id != last_ext_id || last_info == nullptr) {
++                    last_obj_id = obj_id;
++                    last_ext_id = ext_id;
++                    last_info = &paths[obj_id][ext_id];
++                }
++                if (move.extrusion_role == ExtrusionRole::erCustom) {
++                    last_info->max_print_z_custom = std::max(last_info->max_print_z_custom, z_for_height);
++                } else {
++                    const Point pt = to_2d(cp);
++                    if (!last_info->has_pos) {
++                        last_info->bbox.min = pt;
++                        last_info->bbox.max = pt;
++                        last_info->bbox.defined = true;
++                        last_info->has_pos = true;
++                    } else {
++                        if (pt.x() < last_info->bbox.min.x()) last_info->bbox.min.x() = pt.x();
++                        if (pt.y() < last_info->bbox.min.y()) last_info->bbox.min.y() = pt.y();
++                        if (pt.x() > last_info->bbox.max.x()) last_info->bbox.max.x() = pt.x();
++                        if (pt.y() > last_info->bbox.max.y()) last_info->bbox.max.y() = pt.y();
++                    }
++                    last_info->max_print_z = std::max(last_info->max_print_z, z_for_height);
++                }
+             }
+-            if (move.extrusion_role == ExtrusionRole::erCustom) {
+-                last_info->max_print_z_custom = std::max(last_info->max_print_z_custom, z_for_height);
+-            } else {
+-                const Point pt = to_2d(cp);
+-                if (!last_info->has_pos) {
+-                    last_info->bbox.min = pt;
+-                    last_info->bbox.max = pt;
+-                    last_info->bbox.defined = true;
+-                    last_info->has_pos = true;
+-                } else {
+-                    if (pt.x() < last_info->bbox.min.x()) last_info->bbox.min.x() = pt.x();
+-                    if (pt.y() < last_info->bbox.min.y()) last_info->bbox.min.y() = pt.y();
+-                    if (pt.x() > last_info->bbox.max.x()) last_info->bbox.max.x() = pt.x();
+-                    if (pt.y() > last_info->bbox.max.y()) last_info->bbox.max.y() = pt.y();
++        }
++    };
++    const size_t n = m_result.moves.size();
++    const size_t chunks = std::min<size_t>(32, n / 32768);
++    PathBounds gcode_path_pos;
++    if (chunks < 2) {
++        collect(0, n, gcode_path_pos);
++    } else {
++        std::vector<PathBounds> partial(chunks);
++        tbb::parallel_for(size_t(0), chunks, [&](size_t i) {
++            collect(n * i / chunks, n * (i + 1) / chunks, partial[i]);
++        });
++        gcode_path_pos.swap(partial.front());
++        for (const auto &chunk : partial)
++            for (const auto &[object, filaments] : chunk)
++                for (const auto &[filament, src] : filaments) {
++                    auto &dst = gcode_path_pos[object][filament];
++                    if (src.has_pos) {
++                        if (dst.has_pos) {
++                            dst.bbox.merge(src.bbox.min);
++                            dst.bbox.merge(src.bbox.max);
++                        } else {
++                            dst.bbox = src.bbox;
++                            dst.has_pos = true;
++                        }
++                    }
++                    dst.max_print_z = std::max(dst.max_print_z, src.max_print_z);
++                    dst.max_print_z_custom = std::max(dst.max_print_z_custom, src.max_print_z_custom);
+                 }
+-                last_info->max_print_z = std::max(last_info->max_print_z, z_for_height);
+-            }
+-        }
+     }
+ 
+     bool valid = true;
+@@ -4284,13 +4318,23 @@
+     m_result.z_offset = m_z_offset;
+     finalize_object_masses();
+ 
+-    // update width/height of wipe moves
+-    for (GCodeProcessorResult::MoveVertex& move : m_result.moves) {
+-        if (move.type == EMoveType::Wipe) {
+-            move.width = Wipe_Width;
+-            move.height = Wipe_Height;
+-        }
+-    }
++    // Interpolated speed moves have been inserted. Each block updates
++    // disjoint records and must complete before the final planner drain.
++    const size_t n = m_result.moves.size();
++    auto update_wipes = [&](size_t begin, size_t end) {
++        for (size_t i = begin; i < end; ++i) {
++            auto &move = m_result.moves[i];
++            if (move.type == EMoveType::Wipe) {
++                move.width = Wipe_Width;
++                move.height = Wipe_Height;
++            }
++        }
++    };
++    if (n < 65536)
++        update_wipes(0, n);
++    else
++        tbb::parallel_for(tbb::blocked_range<size_t>(0, n, 32768),
++                          [&](const auto &r) { update_wipes(r.begin(), r.end()); });
+ 
+     // Orca: final pass -- also drains any filament-change delay still buffered because
+     // calculate_time early-returns with fewer than two queued blocks (see calculate_time).

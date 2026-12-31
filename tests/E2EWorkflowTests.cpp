@@ -270,6 +270,7 @@ private slots:
   void test_import_invalidates_slice_output_and_preview_payload();
   void test_previous_gcode_reuse_marks_reused_result_and_refreshes_preview();
   void crowdedTreeSupportIsIndependentOfWorkerCount();
+  void classicWallsAndFillPreserveSteppedHoles();
   void equalGridAnchorsKeepCompatibleOrder();
   void nozzleAssignmentReplaysLargeFlushSearch();
   void seamVisibilityFaceOrder();
@@ -4516,6 +4517,68 @@ void E2EWorkflowTests::seamVisibilityBvhPreservesNearDegenerateHits()
   const auto reverseHit = seam_visibility_first_hit(mesh, reverseOrigin, reverse);
   QVERIFY2(reverseHit.has_value(), "Production BVH4 dropped the hit with an uncertain signed t numerator");
   QCOMPARE(*reverseHit, 0);
+}
+
+void E2EWorkflowTests::classicWallsAndFillPreserveSteppedHoles()
+{
+  using namespace Slic3r;
+  // A single object with 36 separate islands and concentric holes. The
+  // narrower upper bore needs a sacrificial bridge at the change of size.
+  TriangleMesh mesh;
+  for (int i = 0; i < 36; ++i) {
+    auto island = make_cube(16., 16., 2.);
+    for (int level : {0, 1}) {
+      const double w = level ? 4. : 10.;
+      auto bore = make_cube(w, w, 1.);
+      bore.translate(float(8. - w / 2.), float(8. - w / 2.), float(level));
+      its_flip_triangles(bore.its);
+      island.merge(bore);
+    }
+    island.translate(20.f * (i % 6), 20.f * (i / 6), 0.f);
+    mesh.merge(island);
+  }
+  Model model;
+  model.add_object("Stepped holes", "", std::move(mesh))->add_instance()->set_offset(Vec3d(30., 30., 0.));
+  auto config = DynamicPrintConfig::full_print_config();
+  config.set_key_value("wall_generator", new ConfigOptionEnum<PerimeterGeneratorType>(PerimeterGeneratorType::Classic));
+  config.set_key_value("detect_thin_wall", new ConfigOptionBool(false));
+  config.set_key_value("counterbore_hole_bridging", new ConfigOptionEnum<CounterboreHoleBridgingOption>(chbFilled));
+  config.set_key_value("layer_height", new ConfigOptionFloat(0.2));
+  config.set_key_value("initial_layer_print_height", new ConfigOptionFloat(0.2));
+  config.set_key_value("wall_loops", new ConfigOptionInt(2));
+  Print print;
+  print.apply(model, config);
+  print.process();
+  QCOMPARE(print.objects().size(), size_t(1));
+  const auto *object = print.get_object(0);
+  QCOMPARE(object->layer_count(), size_t(10));
+  for (int index : {0, 5, 9}) {
+    const Layer *layer = object->get_layer(index);
+    QCOMPARE(layer->lslices.size(), size_t(36));
+    Polylines walls, fills;
+    for (const auto *region : layer->regions()) {
+      region->perimeters.collect_polylines(walls);
+      region->fills.collect_polylines(fills);
+    }
+    for (const auto &island : layer->lslices) {
+      QCOMPARE(island.holes.size(), size_t(1));
+      const auto box = get_extents(island);
+      const auto hasPath = [&](const Polylines &paths) {
+        return std::any_of(paths.begin(), paths.end(), [&](const Polyline &path) {
+          return !path.points.empty() && box.contains(path.points.front());
+        });
+      };
+      QVERIFY(hasPath(walls));
+      QVERIFY(hasPath(fills));
+      // The bottom and top solid fill must leave the bore open.
+      if (index != 5) {
+        const auto hole = get_extents(island.holes.front()).inflated(-scale_(0.1));
+        for (const auto &path : fills)
+          for (const auto &point : path.points)
+            QVERIFY(!hole.contains(point));
+      }
+    }
+  }
 }
 
 void E2EWorkflowTests::crowdedTreeSupportIsIndependentOfWorkerCount()

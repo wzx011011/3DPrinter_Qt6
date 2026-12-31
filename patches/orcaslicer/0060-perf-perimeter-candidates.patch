@@ -1,0 +1,182 @@
+diff --git a/src/libslic3r/PerimeterGenerator.cpp b/src/libslic3r/PerimeterGenerator.cpp
+index fae9019c..fa12e276 100644
+--- a/src/libslic3r/PerimeterGenerator.cpp
++++ b/src/libslic3r/PerimeterGenerator.cpp
+@@ -1581,24 +1581,17 @@ void PerimeterGenerator::process_classic()
+                             ex.medial_axis(min_width, ext_perimeter_width + ext_perimeter_spacing2, &thin_walls);
+                     } else {
+                         coord_t ext_perimeter_smaller_width = this->smaller_ext_perimeter_flow.scaled_width();
++                        const double narrow_area_limit = double(ext_perimeter_width + ext_min_spacing_smaller) *
++                            scale_(narrow_loop_length_threshold);
+                         for (const ExPolygon& expolygon : last) {
+-                            // BBS: judge whether it's narrow but not too long island which is hard to place two line
+-                            ExPolygons expolys;
+-                            expolys.push_back(expolygon);
+-                            ExPolygons offset_result = offset2_ex(expolys,
+-                                -float(ext_perimeter_width / 2. + ext_min_spacing_smaller / 2.),
+-                                +float(ext_min_spacing_smaller / 2.));
+-                            if (offset_result.empty() &&
+-                                expolygon.area() < (double)(ext_perimeter_width + ext_min_spacing_smaller) * scale_(narrow_loop_length_threshold)) {
+-                                // BBS: for narrow external loop, use smaller line width
+-                                ExPolygons temp_result = offset_ex(expolygon, -float(ext_perimeter_smaller_width / 2.));
+-                                offsets_with_smaller_width.insert(offsets_with_smaller_width.end(), temp_result.begin(), temp_result.end());
+-                            }
+-                            else {
+-                                //BBS: for not narrow loop, use normal external perimeter line width
+-                                ExPolygons temp_result = offset_ex(expolygon, -float(ext_perimeter_width / 2.));
+-                                offsets.insert(offsets.end(), temp_result.begin(), temp_result.end());
+-                            }
++                            // The two-stage offset only decides the width for small islands.
++                            const bool smaller_width = expolygon.area() < narrow_area_limit &&
++                                offset2_ex(ExPolygons{ expolygon },
++                                    -float(ext_perimeter_width / 2. + ext_min_spacing_smaller / 2.),
++                                    +float(ext_min_spacing_smaller / 2.)).empty();
++                            const coord_t width = smaller_width ? ext_perimeter_smaller_width : ext_perimeter_width;
++                            append(smaller_width ? offsets_with_smaller_width : offsets,
++                                offset_ex(expolygon, -float(width / 2.)));
+                         }
+                     }
+                     if (m_spiral_vase && (offsets.size() > 1 || offsets_with_smaller_width.size() > 1)) {
+@@ -1780,13 +1773,13 @@ void PerimeterGenerator::process_classic()
+                 PerimeterGeneratorLoops &holes_d = holes[d];
+                 // loop through all holes having depth == d
+                 for (int i = 0; i < (int)holes_d.size(); ++ i) {
+-                    const PerimeterGeneratorLoop &loop = holes_d[i];
++                    PerimeterGeneratorLoop &loop = holes_d[i];
+                     // find the hole loop that contains this one, if any
+                     for (int t = d + 1; t <= loop_number; ++ t) {
+                         for (int j = 0; j < (int)holes[t].size(); ++ j) {
+                             PerimeterGeneratorLoop &candidate_parent = holes[t][j];
+                             if (candidate_parent.polygon.contains(loop.polygon.first_point())) {
+-                                candidate_parent.children.push_back(loop);
++                                candidate_parent.children.push_back(std::move(loop));
+                                 holes_d.erase(holes_d.begin() + i);
+                                 -- i;
+                                 goto NEXT_LOOP;
+@@ -1798,7 +1791,7 @@ void PerimeterGenerator::process_classic()
+                         for (int j = 0; j < (int)contours[t].size(); ++ j) {
+                             PerimeterGeneratorLoop &candidate_parent = contours[t][j];
+                             if (candidate_parent.polygon.contains(loop.polygon.first_point())) {
+-                                candidate_parent.children.push_back(loop);
++                                candidate_parent.children.push_back(std::move(loop));
+                                 holes_d.erase(holes_d.begin() + i);
+                                 -- i;
+                                 goto NEXT_LOOP;
+@@ -1813,13 +1806,13 @@ void PerimeterGenerator::process_classic()
+                 PerimeterGeneratorLoops &contours_d = contours[d];
+                 // loop through all contours having depth == d
+                 for (int i = 0; i < (int)contours_d.size(); ++ i) {
+-                    const PerimeterGeneratorLoop &loop = contours_d[i];
++                    PerimeterGeneratorLoop &loop = contours_d[i];
+                     // find the contour loop that contains it
+                     for (int t = d - 1; t >= 0; -- t) {
+                         for (size_t j = 0; j < contours[t].size(); ++ j) {
+                             PerimeterGeneratorLoop &candidate_parent = contours[t][j];
+                             if (candidate_parent.polygon.contains(loop.polygon.first_point())) {
+-                                candidate_parent.children.push_back(loop);
++                                candidate_parent.children.push_back(std::move(loop));
+                                 contours_d.erase(contours_d.begin() + i);
+                                 -- i;
+                                 goto NEXT_CONTOUR;
+@@ -2137,9 +2130,16 @@ void PerimeterGenerator::process_no_bridge(Surfaces& all_surfaces, coord_t perim
+     if (this->lower_slices != NULL && !this->lower_slices->empty()) {
+         const coordf_t bridged_infill_margin = scale_(BRIDGE_INFILL_MARGIN);
+ 
++        // Clipper receives every path, including holes added during the candidate scan.
++        const auto clipping_bounds = [](const ExPolygon &expolygon) {
++            BoundingBox bounds = get_extents(expolygon.contour);
++            for (const Polygon &hole : expolygon.holes)
++                bounds.merge(get_extents(hole));
++            return bounds;
++        };
++
+         for (size_t surface_idx = 0; surface_idx < all_surfaces.size(); surface_idx++) {
+-            Surface* surface = &all_surfaces[surface_idx];
+-            ExPolygons last = { surface->expolygon };
++            ExPolygons last = { all_surfaces[surface_idx].expolygon };
+             //compute our unsupported surface
+             ExPolygons unsupported = diff_ex(last, *this->lower_slices, ApplySafetyOffset::Yes);
+             if (!unsupported.empty()) {
+@@ -2172,7 +2172,7 @@ void PerimeterGenerator::process_no_bridge(Surfaces& all_surfaces, coord_t perim
+                             if (detector.detect_angle(detect_angle_rad))
+                                 expolygons_append(bridgeable, union_ex(detector.coverage(-1, true)));
+                         }
+-                        if (!bridgeable.empty() && !surface->expolygon.holes.empty()) { // keep out if cannot be bridged or no holes to bridge
++                        if (!bridgeable.empty() && !all_surfaces[surface_idx].expolygon.holes.empty()) { // keep out if cannot be bridged or no holes to bridge
+                             const coordf_t bridge_anchor_offset = std::min({bridged_infill_margin, coordf_t(perimeter_spacing), coordf_t(ext_perimeter_width)});
+ 
+                             // Handle filled vs partial counterbore bridging modes.
+@@ -2225,32 +2225,34 @@ void PerimeterGenerator::process_no_bridge(Surfaces& all_surfaces, coord_t perim
+                                             ++hole_idx; // keep this hole, it won't be bridged, so we need to keep it as a hole
+                                     }
+ 
+-                                    //detect inside volume
+-                                    for (size_t surface_idx_other = 0; surface_idx_other < all_surfaces.size(); surface_idx_other++) {
+-                                        if (surface_idx == surface_idx_other) continue;
+-                                        if (intersection_ex(ExPolygons() = { expol }, ExPolygons() = { all_surfaces[surface_idx_other].expolygon }).size() > 0) {
+-                                            //this means that other_surf was inside an expol holes
+-                                            //as we removed them, we need to add a new one
+-                                            ExPolygons new_poly = offset2_ex(ExPolygons{ all_surfaces[surface_idx_other].expolygon }, double(-bridged_infill_margin - perimeter_spacing), double(perimeter_spacing));
+-                                            if (new_poly.size() == 1) {
+-                                                all_surfaces[surface_idx_other].expolygon = new_poly[0];
+-                                                expol.holes.push_back(new_poly[0].contour);
+-                                                expol.holes.back().make_clockwise();
+-                                            } else {
+-                                                for (size_t idx = 0; idx < new_poly.size(); idx++) {
+-                                                    Surface new_surf = all_surfaces[surface_idx_other];
+-                                                    new_surf.expolygon = new_poly[idx];
+-                                                    all_surfaces.push_back(new_surf);
+-                                                    expol.holes.push_back(new_poly[idx].contour);
+-                                                    expol.holes.back().make_clockwise();
+-                                                }
+-                                                all_surfaces.erase(all_surfaces.begin() + surface_idx_other);
+-                                                if (surface_idx_other < surface_idx) {
+-                                                    surface_idx--;
+-                                                    surface = &all_surfaces[surface_idx];
+-                                                }
+-                                                surface_idx_other--;
++                                    BoundingBox expol_bounds = clipping_bounds(expol);
++                                    for (size_t surface_idx_other = 0; surface_idx_other < all_surfaces.size(); ++surface_idx_other) {
++                                        if (surface_idx == surface_idx_other)
++                                            continue;
++                                        const ExPolygon &other = all_surfaces[surface_idx_other].expolygon;
++                                        if (!expol_bounds.overlap(clipping_bounds(other)) || intersection_ex(expol, other).empty())
++                                            continue;
++
++                                        // Restore holes around islands exposed by removing the original holes.
++                                        ExPolygons new_poly = offset2_ex(ExPolygons{ other },
++                                            double(-bridged_infill_margin - perimeter_spacing), double(perimeter_spacing));
++                                        for (const ExPolygon &piece : new_poly) {
++                                            expol.holes.push_back(piece.contour);
++                                            expol.holes.back().make_clockwise();
++                                            expol_bounds.merge(get_extents(piece.contour));
++                                        }
++
++                                        if (new_poly.size() == 1) {
++                                            all_surfaces[surface_idx_other].expolygon = std::move(new_poly.front());
++                                        } else {
++                                            for (ExPolygon &piece : new_poly) {
++                                                Surface new_surf(all_surfaces[surface_idx_other], std::move(piece));
++                                                all_surfaces.push_back(std::move(new_surf));
+                                             }
++                                            all_surfaces.erase(all_surfaces.begin() + surface_idx_other);
++                                            if (surface_idx_other < surface_idx)
++                                                --surface_idx;
++                                            --surface_idx_other;
+                                         }
+                                     }
+                                 }
+@@ -2326,9 +2328,10 @@ void PerimeterGenerator::process_no_bridge(Surfaces& all_surfaces, coord_t perim
+                 all_surfaces.erase(all_surfaces.begin() + surface_idx);
+                 surface_idx--;
+             } else {
+-                surface->expolygon = last[0];
+-                for (size_t idx = 1; idx < last.size(); idx++) {
+-                    all_surfaces.emplace_back(*surface, last[idx]);
++                all_surfaces[surface_idx].expolygon = std::move(last.front());
++                for (size_t idx = 1; idx < last.size(); ++idx) {
++                    Surface extra_surface(all_surfaces[surface_idx], std::move(last[idx]));
++                    all_surfaces.push_back(std::move(extra_surface));
+                 }
+             }
+         }

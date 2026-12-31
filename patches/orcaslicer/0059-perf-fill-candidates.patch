@@ -1,0 +1,116 @@
+--- a/src/libslic3r/Fill/Fill.cpp
++++ b/src/libslic3r/Fill/Fill.cpp
+@@ -25,6 +25,7 @@
+ 
+ #include <tbb/parallel_for.h>
+ 
++#include "../AABBTreeIndirect.hpp"
+ #include "AABBTreeLines.hpp"
+ #include "libslic3r/Config.hpp"
+ #include "libslic3r/ExPolygon.hpp"
+@@ -1357,7 +1358,76 @@
+     svg.Close();
+ }
+ #endif
++
++namespace {
++
++class FillNoOverlapIndex
++{
++    using Tree = AABBTreeIndirect::Tree<2, coord_t>;
++
++public:
++    FillNoOverlapIndex(const ExPolygons &source, size_t query_count) : m_source(source)
++    {
++        // Amortize a tree build only when there are several fill islands and enough rings.
++        if (query_count < 4)
++            return;
++        const size_t ring_count = number_polygons(source);
++        if (ring_count < 32)
++            return;
++
++        std::vector<AABBTreeIndirect::BoundingBoxWrapper> boxes;
++        boxes.reserve(ring_count);
++        m_rings.reserve(ring_count);
++        auto add_ring = [&](const Polygon &ring) {
++            if (ring.points.size() >= 3) {
++                boxes.emplace_back(m_rings.size(), get_extents(ring));
++                m_rings.emplace_back(&ring);
++            }
++        };
++        for (const ExPolygon &expolygon : source) {
++            add_ring(expolygon.contour);
++            for (const Polygon &hole : expolygon.holes)
++                add_ring(hole);
++        }
++        m_tree.build_modify_input(boxes);
++    }
+ 
++    ExPolygons intersect(const ExPolygon &expolygon)
++    {
++        if (m_source.empty())
++            return {};
++        const BoundingBox bbox = get_extents(expolygon).inflated(SCALED_EPSILON);
++        if (m_tree.empty())
++            return intersection_ex(ClipperUtils::clip_clipper_polygons_with_subject_bbox(m_source, bbox),
++                                   ExPolygons{expolygon}, ApplySafetyOffset::Yes);
++
++        m_candidates.clear();
++        const Tree::BoundingBox query(bbox.min, bbox.max);
++        AABBTreeIndirect::traverse(m_tree, AABBTreeIndirect::intersecting(query), [&](const Tree::Node &node) {
++            m_candidates.emplace_back(node.idx);
++            return true;
++        });
++
++        // A ring strictly outside any side of the padded box is dropped by the original
++        // bbox clipper. Run the same clipper on candidates, in contour/hole input order.
++        std::sort(m_candidates.begin(), m_candidates.end());
++        Polygons clipped;
++        for (size_t i : m_candidates)
++            if (Polygon ring = ClipperUtils::clip_clipper_polygon_with_subject_bbox(*m_rings[i], bbox); ! ring.empty())
++                clipped.emplace_back(std::move(ring));
++
++        return intersection_ex(clipped, ExPolygons{expolygon}, ApplySafetyOffset::Yes);
++    }
++
++private:
++    const ExPolygons            &m_source;
++    Tree                         m_tree;
++    std::vector<const Polygon *> m_rings;
++    std::vector<size_t>          m_candidates;
++};
++
++} // namespace
++
+ // friend to Layer
+ void Layer::make_fills(const FillAdaptive::RegionOctrees* fill_octrees, FillLightning::Generator* lightning_generator)
+ {
+@@ -1486,6 +1556,7 @@
+         }
+ 		if (surface_fill.params.pattern == ipGrid)
+ 			params.can_reverse = false;
++        FillNoOverlapIndex no_overlap(surface_fill.no_overlap_expolygons, surface_fill.expolygons.size());
+ 		for (ExPolygon& expoly : surface_fill.expolygons) {
+ 
+             // Orca: Reuse the body box and octree used for bridge anchoring, resetting them for each surface.
+@@ -1493,19 +1564,7 @@
+             f->set_bounding_box(body >= 0 ? this->object()->separated_body_bboxes()[body] : bbox);
+             f->adapt_fill_octree = octrees ? octrees->get(body) : nullptr;
+ 
+-            // Only the part of the layer-wide no-overlap area under this expolygon matters, so clip it to the
+-            // expolygon's box first (padded past the safety offset, which grows the clip side). The result is
+-            // identical; the cost is not: a layer split into many small fills, e.g. by colour painting,
+-            // otherwise intersects every one of them with the whole layer.
+-            if (surface_fill.no_overlap_expolygons.empty()) {
+-                f->no_overlap_expolygons.clear();
+-            } else {
+-                BoundingBox no_overlap_bbox = get_extents(expoly);
+-                no_overlap_bbox.offset(SCALED_EPSILON);
+-                f->no_overlap_expolygons = intersection_ex(
+-                    ClipperUtils::clip_clipper_polygons_with_subject_bbox(surface_fill.no_overlap_expolygons, no_overlap_bbox),
+-                    ExPolygons() = {expoly}, ApplySafetyOffset::Yes);
+-            }
++            f->no_overlap_expolygons = no_overlap.intersect(expoly);
+             if (params.symmetric_infill_y_axis) {
+                 params.symmetric_y_axis = f->extended_object_bounding_box().center().x();
+                 expoly.symmetric_y(params.symmetric_y_axis);

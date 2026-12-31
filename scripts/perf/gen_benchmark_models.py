@@ -14,6 +14,7 @@ Outputs (default build/perf_models/):
                           step-profile tier, 2026-10-10 dev plan §6d)
 
 Usage:  python scripts/perf/gen_benchmark_models.py [output_dir]
+Add --fill-fixtures-only to emit just the Classic wall and fill fixtures.
 Binary STL: 80-byte header, uint32 count, then per triangle
 50 bytes (3 float32 normal + 9 float32 vertices + uint16 attribute).
 """
@@ -191,11 +192,54 @@ def jumbo_ribbed_block(path: str, cx: float = 110.0, cy: float = 110.0):
     return len(tris)
 
 
+def stepped_holes(count):
+    """One mesh of disjoint islands with a square counterbore on the underside."""
+    triangles = []
+    for i in range(count):
+        x, y = 8 + 14 * (i % 14), 8 + 14 * (i // 14)
+
+        def square(r, z):
+            return [(x + a * r, y + b * r, z)
+                    for a, b in [(-1, -1), (1, -1), (1, 1), (-1, 1)]]
+
+        # Walk up the outside, across the top and down the two bore walls.
+        rings = [square(6, 0), square(6, 3.2), square(1.5, 3.2),
+                 square(1.5, 1.6), square(3.5, 1.6), square(3.5, 0)]
+        for a, b in zip(rings, rings[1:] + rings[:1]):
+            for j in range(4):
+                k = (j + 1) % 4
+                triangles.extend([(a[j], a[k], b[k]), (a[j], b[k], b[j])])
+    return triangles
+
+
+def fill_islands():
+    """Stress candidate selection with 1,600 disjoint 4 mm pads on one plate."""
+    triangles = []
+    for i in range(40 * 40):
+        x, y = 5 * (i % 40), 5 * (i // 40)
+        corners = [(x + dx, y + dy, z) for z in (0, 1.6)
+                   for dx, dy in [(0, 0), (4, 0), (4, 4), (0, 4)]]
+        for a, b, c, d in [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4),
+                           (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]:
+            triangles.extend([(corners[a], corners[b], corners[c]),
+                              (corners[a], corners[c], corners[d])])
+    return triangles
+
+
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     only_missing = "--only-missing" in sys.argv[1:]
     out_dir = args[0] if args else "build/perf_models"
     os.makedirs(out_dir, exist_ok=True)
+    if "--fill-fixtures-only" in sys.argv[1:]:
+        path = os.path.join(out_dir, "islands1600.stl")
+        if not (only_missing and os.path.exists(path)):
+            write_stl(path, fill_islands())
+        for count in (1, 15, 16, 17, 36, 196):
+            path = os.path.join(out_dir, f"steps{count}.stl")
+            if not (only_missing and os.path.exists(path)):
+                write_stl(path, stepped_holes(count))
+        return
     for name, target in TARGETS.items():
         path = os.path.join(out_dir, name)
         if only_missing and os.path.exists(path):
