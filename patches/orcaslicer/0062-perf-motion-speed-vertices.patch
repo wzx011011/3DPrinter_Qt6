@@ -1,0 +1,330 @@
+diff --git a/src/libslic3r/GCode/GCodeProcessor.hpp b/src/libslic3r/GCode/GCodeProcessor.hpp
+--- a/src/libslic3r/GCode/GCodeProcessor.hpp
++++ b/src/libslic3r/GCode/GCodeProcessor.hpp
+@@ -809,16 +809,14 @@
+             };
+ 
+-            struct ActualSpeedMove
+-            {
+-                unsigned int move_id{ 0 };
+-                std::optional<Vec3f> position;
+-                float actual_feedrate{ 0.0f };
+-                std::optional<float> delta_extruder;
+-                std::optional<float> feedrate;
+-                std::optional<float> width;
+-                std::optional<float> height;
+-                std::optional<float> mm3_per_mm;
+-                std::optional<float> fan_speed;
+-                std::optional<float> temperature;
++            // Prefix counts also map the original move IDs to their final indices.
++            struct SpeedBlock {
++                unsigned int move_id;
++                float actual_feedrate;
++                size_t point_end;
++            };
++            struct SpeedPoint {
++                Vec3f position;
++                float fraction;
++                float cruise;
+             };
+ 
+@@ -856,5 +854,6 @@
+             std::vector<G1LinesCacheItem> g1_times_cache;
+             float first_layer_time;
+-            std::vector<ActualSpeedMove> actual_speed_moves;
++            std::vector<SpeedBlock> speed_blocks;
++            std::vector<SpeedPoint> speed_points;
+             //BBS: prepare stage time before print model, including start gcode time and mostly same with start gcode time
+             float prepare_time;
+@@ -1124,13 +1123,11 @@
+             // The time pass inserts actual speed moves in front of the moves of its blocks, and the stored
+             // vertex has no block of its own, so it shifts with every insertion made before it.
+-            void on_moves_inserted(const std::vector<std::pair<unsigned int, unsigned int>>& id_map) {
++            void on_moves_inserted(const std::vector<TimeMachine::SpeedBlock>& blocks) {
+                 if (!m_move_id.has_value())
+                     return;
+-                auto it = std::lower_bound(id_map.begin(), id_map.end(), *m_move_id,
+-                                           [](const std::pair<unsigned int, unsigned int>& entry, size_t id) { return entry.first < id; });
+-                if (it != id_map.begin()) {
+-                    --it;
+-                    *m_move_id += it->second - it->first;
+-                }
++                auto it = std::lower_bound(blocks.begin(), blocks.end(), *m_move_id,
++                                           [](const auto& block, size_t id) { return block.move_id < id; });
++                if (it != blocks.begin())
++                    *m_move_id += std::prev(it)->point_end;
+             }
+ 
+@@ -1409,7 +1406,4 @@
+ 
+         TimeProcessor m_time_processor;
+-        // calculate_time()'s map from each block's move id to its index after the actual speed moves are inserted,
+-        // a member to reuse its capacity.
+-        std::vector<std::pair<unsigned int, unsigned int>> m_actual_speed_id_map;
+         UsedFilaments m_used_filaments;
+ 
+diff --git a/src/libslic3r/GCode/GCodeProcessor.cpp b/src/libslic3r/GCode/GCodeProcessor.cpp
+--- a/src/libslic3r/GCode/GCodeProcessor.cpp
++++ b/src/libslic3r/GCode/GCodeProcessor.cpp
+@@ -398,5 +398,6 @@
+     blocks = std::vector<TimeBlock>();
+     g1_times_cache = std::vector<G1LinesCacheItem>();
+-    actual_speed_moves = std::vector<ActualSpeedMove>();
++    speed_blocks = std::vector<SpeedBlock>();
++    speed_points = std::vector<SpeedPoint>();
+     first_layer_time = 0.0f;
+     prepare_time = 0.0f;
+@@ -686,78 +687,24 @@
+                 prev_move.actual_feedrate = block.feedrate_profile.entry;
+ 
+-            if (EPSILON < block.trapezoid.accelerate_until && block.trapezoid.accelerate_until < block.distance - EPSILON) {
+-                const float t = block.trapezoid.accelerate_until / block.distance;
+-                const Vec3f position = lerp(prev_move.position, curr_move.position, t);
+-                if ((position - prev_move.position).norm() > EPSILON &&
+-                    (position - curr_move.position).norm() > EPSILON) {
+-                    const float delta_extruder = interpolate ? lerp(prev_move.delta_extruder, curr_move.delta_extruder, t) : curr_move.delta_extruder;
+-                    const float feedrate = curr_move.feedrate; //  ORCA: set feedrate to the gcode feed rate to prevent visualiser from
+-                                                                // displaying erroneous speed transition when actual speed/actual flow views are NOT selected.
+-                                                                // interpolate ? lerp(prev_move.feedrate, curr_move.feedrate, t) : curr_move.feedrate;
+-                    const float width = interpolate ? lerp(prev_move.width, curr_move.width, t) : curr_move.width;
+-                    const float height = interpolate ? lerp(prev_move.height, curr_move.height, t) : curr_move.height;
+-                    // ORCA: Fix issue with flow rate changes being visualized incorrectly
+-                    const float mm3_per_mm = curr_move.mm3_per_mm;
+-                    const float fan_speed = curr_move.fan_speed;
+-                    const float temperature = interpolate ? lerp(prev_move.temperature, curr_move.temperature, t) : curr_move.temperature;
+-                    actual_speed_moves.push_back({
+-                        block.move_id,
+-                        position,
+-                        block.trapezoid.cruise_feedrate,
+-                        delta_extruder,
+-                        feedrate,
+-                        width,
+-                        height,
+-                        mm3_per_mm,
+-                        fan_speed,
+-                        temperature
+-                    });
+-                }
++            // VG1 can refer back to an earlier move. Keep the first strictly
++            // increasing IDs, without dropping the timing cache entry below.
++            if (speed_blocks.empty() || block.move_id > speed_blocks.back().move_id) {
++                auto add_point = [&](float distance) {
++                    const float t = distance / block.distance;
++                    const Vec3f position = lerp(prev_move.position, curr_move.position, t);
++                    if ((position - prev_move.position).norm() > EPSILON &&
++                        (position - curr_move.position).norm() > EPSILON)
++                        speed_points.push_back({position, t, block.trapezoid.cruise_feedrate});
++                };
++                const auto& ramp = block.trapezoid;
++                if (EPSILON < ramp.accelerate_until && ramp.accelerate_until < block.distance - EPSILON)
++                    add_point(ramp.accelerate_until);
++                const bool decelerates = ramp.deceleration_distance(block.distance) > EPSILON;
++                if (decelerates && ramp.decelerate_after > ramp.accelerate_until + EPSILON)
++                    add_point(ramp.decelerate_after);
++                const float speed = (ramp.is_cruise_only(block.distance) || !decelerates) ?
++                    ramp.cruise_feedrate : block.feedrate_profile.exit;
++                speed_blocks.push_back({block.move_id, speed, speed_points.size()});
+             }
+-
+-            const bool has_deceleration = block.trapezoid.deceleration_distance(block.distance) > EPSILON;
+-            if (has_deceleration && block.trapezoid.decelerate_after > block.trapezoid.accelerate_until + EPSILON) {
+-                const float t = block.trapezoid.decelerate_after / block.distance;
+-                const Vec3f position = lerp(prev_move.position, curr_move.position, t);
+-                if ((position - prev_move.position).norm() > EPSILON &&
+-                    (position - curr_move.position).norm() > EPSILON) {
+-                    const float delta_extruder = interpolate ? lerp(prev_move.delta_extruder, curr_move.delta_extruder, t) : curr_move.delta_extruder;
+-                    const float feedrate = curr_move.feedrate; //  ORCA: set feedrate to the gcode feed rate to prevent visualiser from
+-                                                                // displaying erroneous speed transition when actual speed/actual flow views are NOT selected.
+-                                                                // interpolate ? lerp(prev_move.feedrate, curr_move.feedrate, t) : curr_move.feedrate;
+-                    const float width = interpolate ? lerp(prev_move.width, curr_move.width, t) : curr_move.width;
+-                    const float height = interpolate ? lerp(prev_move.height, curr_move.height, t) : curr_move.height;
+-                    // ORCA: Fix issue with flow rate changes being visualized incorrectly
+-                    const float mm3_per_mm = curr_move.mm3_per_mm;
+-                    const float fan_speed = curr_move.fan_speed;
+-                    const float temperature = interpolate ? lerp(prev_move.temperature, curr_move.temperature, t) : curr_move.temperature;
+-                    actual_speed_moves.push_back({
+-                        block.move_id,
+-                        position,
+-                        block.trapezoid.cruise_feedrate,
+-                        delta_extruder,
+-                        feedrate,
+-                        width,
+-                        height,
+-                        mm3_per_mm,
+-                        fan_speed,
+-                        temperature
+-                    });
+-                }
+-            }
+-
+-            const bool is_cruise_only = block.trapezoid.is_cruise_only(block.distance);
+-            actual_speed_moves.push_back({
+-                block.move_id,
+-                std::nullopt,
+-                (is_cruise_only || !has_deceleration) ? block.trapezoid.cruise_feedrate : block.feedrate_profile.exit,
+-                std::nullopt,
+-                std::nullopt,
+-                std::nullopt,
+-                std::nullopt,
+-                std::nullopt,
+-                std::nullopt,
+-                std::nullopt
+-            });
+         }
+         g1_times_cache.push_back({ block.g1_line_id, block.remaining_internal_g1_lines, float(time) });
+@@ -8577,92 +8524,69 @@
+     }
+ 
+-    // Keep the normal mode's scratch allocation across planner batches.
+-    auto& actual_speed_moves = m_time_processor.machines[static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Normal)].actual_speed_moves;
+-    // actual_speed_moves holds, per block in move order, the moves to insert before the block's move and then an
+-    // entry without a position for that move; positioned entries after the last such entry are dropped.
+-    std::vector<GCodeProcessorResult::MoveVertex>& moves = result.moves;
+-    size_t inserted_actual_speed_moves_count = 0;
+-    size_t kept                              = 0;
+-    size_t group_start                       = 0;
+-    for (size_t i = 0; i < actual_speed_moves.size(); ++i) {
+-        if (actual_speed_moves[i].position.has_value())
++    // Both time modes have now finished reading the original indices.
++    auto& normal = m_time_processor.machines[static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Normal)];
++    auto& blocks = normal.speed_blocks;
++    auto& points = normal.speed_points;
++    auto& moves = result.moves;
++    for (const auto& block : blocks) {
++        moves[block.move_id].actual_feedrate = block.actual_feedrate;
++        if (block.move_id + 1 < moves.size() && moves[block.move_id + 1].type == EMoveType::Seam)
++            moves[block.move_id + 1].actual_feedrate = block.actual_feedrate;
++    }
++    if (points.empty()) {
++        blocks.clear();
++        return;
++    }
++
++    // Move each contiguous run just once. Source vertices to the left of
++    // the current block are still intact when we interpolate from them.
++    size_t read = moves.size();
++    moves.resize(read + points.size());
++    for (size_t i = blocks.size(); i > 0; --i) {
++        const auto& block = blocks[i - 1];
++        const size_t first = i > 1 ? blocks[i - 2].point_end : 0;
++        if (block.point_end == first)
+             continue;
+-        const unsigned int move_id = actual_speed_moves[i].move_id;
+-        // A VG1 block has no move of its own, so its id can fall behind the previous block's or point past the list.
+-        if (move_id < moves.size() && (kept == 0 || move_id > actual_speed_moves[kept - 1].move_id)) {
+-            inserted_actual_speed_moves_count += i - group_start;
+-            moves[move_id].actual_feedrate = actual_speed_moves[i].actual_feedrate;
+-            // A seam vertex right after a block's move shares its actual speed.
+-            if (move_id + 1 < moves.size() && moves[move_id + 1].type == EMoveType::Seam)
+-                moves[move_id + 1].actual_feedrate = actual_speed_moves[i].actual_feedrate;
+-            for (size_t j = group_start; j <= i; ++j, ++kept)
+-                if (kept != j)
+-                    actual_speed_moves[kept] = std::move(actual_speed_moves[j]);
+-        }
+-        group_start = i + 1;
+-    }
+-    // With no insertions the ID map is the identity, including the Z
+-    // corrector's offset. Feedrates (including seams) are already assigned.
+-    if (inserted_actual_speed_moves_count == 0) {
+-        actual_speed_moves.clear();
+-        return;
+-    }
+-    actual_speed_moves.erase(actual_speed_moves.begin() + kept, actual_speed_moves.end());
+-
+-    // Walks the blocks back to front, so each shifted move is moved once, into its final slot.
+-    size_t read  = moves.size(); // one past the last move not yet placed
+-    moves.resize(moves.size() + inserted_actual_speed_moves_count);
+-    size_t write = moves.size(); // one past the last free slot
+-    m_actual_speed_id_map.clear();
+-    size_t entry = actual_speed_moves.size();
+-    while (entry > 0) {
+-        const unsigned int block_id = actual_speed_moves[--entry].move_id;
+-        assert(block_id < read);
+-        // When the cursors meet, this range already occupies its final slots.
+-        if (read != write)
+-            std::move_backward(moves.begin() + block_id + 1, moves.begin() + read, moves.begin() + write);
+-        write -= read - block_id;
+-        read = block_id;
+-        if (read != write)
+-            moves[write] = std::move(moves[read]);
+-        const GCodeProcessorResult::MoveVertex& block_move = moves[write];
+-        m_actual_speed_id_map.emplace_back(block_id, (unsigned int)write);
+-        for (; entry > 0 && actual_speed_moves[entry - 1].position.has_value(); --entry) {
+-            const TimeMachine::ActualSpeedMove& it = actual_speed_moves[entry - 1];
+-            GCodeProcessorResult::MoveVertex& new_move = moves[--write];
+-            new_move = block_move;
+-            new_move.time = { 0.0f, 0.0f };
+-            new_move.position = *it.position;
+-            new_move.actual_feedrate = it.actual_feedrate;
+-            new_move.delta_extruder = *it.delta_extruder;
+-            new_move.feedrate = *it.feedrate;
+-            new_move.width = *it.width;
+-            new_move.height = *it.height;
+-            new_move.mm3_per_mm = *it.mm3_per_mm;
+-            new_move.fan_speed = *it.fan_speed;
+-            new_move.temperature = *it.temperature;
+-            new_move.internal_only = true;
+-        }
+-    }
+-    assert(read == write);
+-    actual_speed_moves.clear();
+-
+-    // synchronize blocks' move_ids with after moves for actual speed insertion
+-    std::reverse(m_actual_speed_id_map.begin(), m_actual_speed_id_map.end());
+-    for (size_t i = 0; i < static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Count); ++i) {
+-        for (GCodeProcessor::TimeBlock& block : m_time_processor.machines[i].blocks) {
+-            // Normally the planner retains only blocks after this batch.
+-            // VG1 and the second time mode can also retain earlier IDs.
+-            if (block.move_id > m_actual_speed_id_map.back().first) {
+-                block.move_id += static_cast<unsigned int>(inserted_actual_speed_moves_count);
+-                continue;
++        const size_t id = block.move_id;
++        assert(id > 0 && id < read);
++        std::move_backward(moves.begin() + id, moves.begin() + read, moves.begin() + read + block.point_end);
++        read = id;
++        const auto& prev = moves[id - 1];
++        const auto& curr = moves[id + block.point_end];
++        for (size_t j = first; j < block.point_end; ++j) {
++            const auto& p = points[j];
++            auto& v = moves[id + j];
++            v = curr;
++            v.time = {0.f, 0.f};
++            v.position = p.position;
++            v.actual_feedrate = p.cruise;
++            v.internal_only = true;
++            // Feedrate, flow and fan speed always belong to the target move.
++            if (prev.type == curr.type) {
++                v.delta_extruder = lerp(prev.delta_extruder, curr.delta_extruder, p.fraction);
++                v.width = lerp(prev.width, curr.width, p.fraction);
++                v.height = lerp(prev.height, curr.height, p.fraction);
++                v.temperature = lerp(prev.temperature, curr.temperature, p.fraction);
+             }
+-            auto it = std::lower_bound(m_actual_speed_id_map.begin(), m_actual_speed_id_map.end(), block.move_id,
+-                                       [](const std::pair<unsigned int, unsigned int>& entry, unsigned int id) { return entry.first < id; });
+-            block.move_id = (it != m_actual_speed_id_map.end() && it->first == block.move_id) ?
+-                                it->second : block.move_id + (unsigned int)inserted_actual_speed_moves_count;
+-        }
+-    }
+-    m_options_z_corrector.on_moves_inserted(m_actual_speed_id_map);
++        }
++    }
++
++    // Retained VG1 and secondary-mode blocks can precede the flush boundary.
++    // As before, unmatched IDs shift by the entire batch.
++    for (auto& machine : m_time_processor.machines) {
++        for (auto& pending : machine.blocks) {
++            size_t shift = points.size();
++            if (pending.move_id <= blocks.back().move_id) {
++                auto it = std::lower_bound(blocks.begin(), blocks.end(), pending.move_id,
++                    [](const auto& b, unsigned int id) { return b.move_id < id; });
++                if (it != blocks.end() && it->move_id == pending.move_id)
++                    shift = it->point_end;
++            }
++            pending.move_id += static_cast<unsigned int>(shift);
++        }
++    }
++    m_options_z_corrector.on_moves_inserted(blocks);
++    points.clear();
++    blocks.clear();
+ }
+ 

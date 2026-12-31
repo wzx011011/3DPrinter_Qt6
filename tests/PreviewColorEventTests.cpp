@@ -112,6 +112,75 @@ private slots:
     OWzx::initializeEnginePaths();
   }
 
+  void plannerSpeedVertices()
+  {
+    using namespace Slic3r;
+    CNumericLocalesSetter locale;
+    QScopedValueRollback<bool> tags(GCodeProcessor::s_IsBBLPrinter, false);
+    // Mix long runs (two ramp vertices), short strokes and direction changes
+    // across multiple lookahead flushes, with an option at a batch boundary.
+    std::string text = "G90\nM83\nG1 X10 Y10 Z.2 F1200\nM204 S700\n";
+    for (int i = 0; i < 700; ++i) {
+      text += "G1 X120 E3 F3600\nG1 Y10.02 E.001\nG1 X10 E2 F2400\nG1 Y10 E.002\n";
+      if (i == 63)
+        text += ";PAUSE_PRINT\nG1 Z.4 F600\n";
+      if (i == 301)
+        text += "M400\nM104 S212\nM106 S160\n";
+    }
+    for (auto flavor : {gcfMarlinFirmware, gcfMarlinLegacy, gcfKlipper}) {
+      FullPrintConfig config;
+      config.gcode_flavor.value = flavor;
+      GCodeProcessor processor;
+      processor.initialize("planner.gcode");
+      processor.initialize_result_moves();
+      processor.apply_config(config);
+      processor.process_buffer(text);
+      processor.finalize(false);
+      const auto &moves = processor.get_result().moves;
+      size_t ramps = 0, pairs = 0, pauses = 0, interpolated = 0;
+      for (size_t i = 1; i < moves.size(); ++i) {
+        const auto &v = moves[i];
+        if (v.type == EMoveType::Pause_Print)
+          ++pauses;
+        if (!v.internal_only || v.type != EMoveType::Extrude)
+          continue;
+        ++ramps;
+        size_t end = i + 1;
+        while (end < moves.size() && moves[end].internal_only)
+          ++end;
+        QVERIFY(end < moves.size() && end - i <= 2);
+        pairs += end - i == 2;
+        const auto &target = moves[end];
+        QCOMPARE(v.gcode_id, target.gcode_id);
+        QCOMPARE(v.layer_id, target.layer_id);
+        QCOMPARE(v.feedrate, target.feedrate);
+        QCOMPARE(v.fan_speed, target.fan_speed);
+        QCOMPARE(v.mm3_per_mm, target.mm3_per_mm);
+        QCOMPARE(v.time[0], 0.f);
+        QCOMPARE(v.time[1], 0.f);
+        QVERIFY(v.actual_feedrate > 0.f);
+        const auto &prev = moves[i - 1];
+        QVERIFY((v.position - prev.position).dot(target.position - v.position) > 0.f);
+        // Recover the interpolation fraction independently on long strokes.
+        size_t begin = i - 1;
+        while (begin > 0 && moves[begin].internal_only)
+          --begin;
+        const auto &start = moves[begin];
+        const float dx = target.position.x() - start.position.x();
+        if (start.type == target.type && std::abs(dx) > 100.f) {
+          const float t = (v.position.x() - start.position.x()) / dx;
+          const float expected = start.delta_extruder + t * (target.delta_extruder - start.delta_extruder);
+          QVERIFY(std::abs(v.delta_extruder - expected) < 1e-5f);
+          ++interpolated;
+        }
+      }
+      QCOMPARE(pauses, size_t(1));
+      QVERIFY(interpolated > 1000);
+      QVERIFY(ramps > 1000);
+      QVERIFY(pairs > 500);
+    }
+  }
+
   void decodedLayersMatchStreamingMotion()
   {
     using namespace Slic3r;
