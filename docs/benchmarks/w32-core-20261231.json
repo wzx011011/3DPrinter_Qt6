@@ -1,0 +1,351 @@
+{
+  "base": "2b3df1bc0a465183581ce3e75a02afa7798e388a",
+  "orca_pin": "40c05129f566f3aef354ef4f9a6b3761fc678365",
+  "host": "Apple M6 (12 logical CPUs), 16 GiB, macOS 27.0, arm64 Release -O3, Apple Clang 21, Qt 6.12, TBB default",
+  "unit": "ms unless noted; warmup excluded from PerfBench arrays",
+  "order": [
+    "AB",
+    "BA",
+    "AB",
+    "BA",
+    "AB",
+    "BA"
+  ],
+  "patches": {
+    "0061-perf-gcode-layer-decode.patch": "f46adbd1d0e45331f608b67dc0e3cdd480b0a9e1997fb4eb471f778a87ac51fe"
+  },
+  "standard_inputs": {
+    "bench_grid_20x100k.stl": "382ec5a5dea6b1e877e54176eeb085fc94b00b2f37a92e270fd116b3f4679768",
+    "bench_sphere_400k.stl": "9dc3156bbd19c0e74808a0115c6351e0171f7a31c48c9464ba5d100f15857f43",
+    "bench_overhang_tower.stl": "033358c26fc89e9111c594385f8c6ce5c01f0b2febc237d2de12f5ad451144c6",
+    "bench_multiplate_4x.3mf": "f5a299ff86967bccbee75e0d9e6f3f79dd7b2f1cc68c21d857e9c85b83645a58",
+    "bench_jumbo_200mm.stl": "7678665a4210e3f30e980c6d66383a51b8c9d1d42c02997e4398dd827ffb0de8",
+    "bench_sphere_5m.stl": "4ceeabbdf02bb6a7e079856b77ab6045077d9fe8287133c45aa43bf343980484",
+    "bench_sphere_2m.stl": "c7cd523a0f206f42be99233f10338c5b6a1daeab21991f16bc1a4ba65ccc9698",
+    "Block20XY.stl": "63df15bcb97cc1506a28e5b21abead3904be1726e2bb54b0a6ad76aaf8d213ef",
+    "OrcaSliced.3mf": "b72e8c68d84d3996759ee9d9315e4eb017646614541e709a1744cb0aef90ad60"
+  },
+  "A": {
+    "PerfBench": "528380c43531e82464a5ef2219cef57b355a1242940fc8d9d6bb66cdf23048cf",
+    "owzx-cli": "a670d6be1ed627ddd0dce6d2344ba8ec5301e6aed19d4db44d7817fdea73287b",
+    "slice_ms": [
+      7866,
+      7871,
+      7872,
+      8018,
+      7866,
+      7955
+    ],
+    "gcode_export": [
+      3517,
+      3517,
+      3503,
+      3549,
+      3503,
+      3544
+    ],
+    "jumbo_slice_ms": [
+      781,
+      785,
+      775,
+      788,
+      787,
+      782
+    ],
+    "block_slice_ms": [
+      14,
+      14,
+      17,
+      14,
+      17,
+      13
+    ],
+    "block_gcode_export": [
+      11,
+      10,
+      14,
+      11,
+      14,
+      10
+    ],
+    "preview_parse_ms": [
+      1246,
+      1276,
+      1251,
+      1256,
+      1283,
+      1274
+    ],
+    "perimeters": [
+      1101,
+      1095,
+      1102,
+      1112,
+      1101,
+      1123
+    ],
+    "infill_toolpath": [
+      1352,
+      1395,
+      1404,
+      1464,
+      1392,
+      1394
+    ],
+    "infill_regions": [
+      720,
+      694,
+      710,
+      688,
+      693,
+      704
+    ],
+    "jumbo_gcode_export": [
+      591,
+      585,
+      587,
+      588,
+      592,
+      586
+    ],
+    "peak_mib": [
+      1938.41,
+      2361.6,
+      1865.06,
+      2977.35,
+      3216.35,
+      3218.93
+    ],
+    "multiplate_slice_ms": [
+      3549,
+      3564,
+      3586,
+      3647,
+      3590,
+      3609
+    ],
+    "orca_real_slice_ms": [
+      980,
+      941,
+      946,
+      963,
+      971,
+      964
+    ]
+  },
+  "B": {
+    "PerfBench": "90304636f8baa2ca5e70bbba931db8c36ae19a5c17b0a626a8df109dd18b0785",
+    "owzx-cli": "a728c49f1b27c4b7ed7369a4d321ddc6807a6c2a9f847c22cd7e685239792724",
+    "slice_ms": [
+      7737,
+      7718,
+      7734,
+      7783,
+      7683,
+      7648
+    ],
+    "gcode_export": [
+      3396,
+      3362,
+      3403,
+      3426,
+      3392,
+      3395
+    ],
+    "jumbo_slice_ms": [
+      741,
+      729,
+      724,
+      744,
+      729,
+      737
+    ],
+    "block_slice_ms": [
+      14,
+      16,
+      14,
+      17,
+      14,
+      18
+    ],
+    "block_gcode_export": [
+      10,
+      12,
+      10,
+      13,
+      10,
+      15
+    ],
+    "preview_parse_ms": [
+      1288,
+      1243,
+      1246,
+      1266,
+      1222,
+      1244
+    ],
+    "perimeters": [
+      1095,
+      1095,
+      1093,
+      1108,
+      1087,
+      1079
+    ],
+    "infill_toolpath": [
+      1390,
+      1415,
+      1374,
+      1386,
+      1337,
+      1369
+    ],
+    "infill_regions": [
+      689,
+      702,
+      693,
+      693,
+      712,
+      679
+    ],
+    "jumbo_gcode_export": [
+      550,
+      539,
+      538,
+      554,
+      541,
+      553
+    ],
+    "peak_mib": [
+      2525.89,
+      2305.49,
+      2691.02,
+      2699.8,
+      2679.46,
+      2698.5
+    ],
+    "multiplate_slice_ms": [
+      3502,
+      3516,
+      3516,
+      3542,
+      3481,
+      3488
+    ],
+    "orca_real_slice_ms": [
+      964,
+      968,
+      951,
+      953,
+      943,
+      935
+    ]
+  },
+  "standard_outputs_sha256_except_generated_line": {
+    "400k": "5fc408895333810400969ad5ff6174695babdd8a8b262b7139d8e51b967d2173",
+    "block": "5fc1d64cd1b14c6c00ed79ff644894d058179e25776eff842d10e9cb4ff033a0",
+    "grid": "502aebaa74ae0b7e7aba58a2c8ba56a599e729f19bf4795c98658825d305b053",
+    "jumbo": "9fbd1bb293036b66b7e93e94dd12f35cc06e797d7b072cb070c643bf9fc16854",
+    "orca_real": "7a30d86895dc1d0a3eb0ecf6368f0e5d01964275c3771750a467e7fe39c134b6",
+    "tower": "728b673640b737c9017bb698fc4236c97e2572621530ab14f6feed958288825f",
+    "plate1": "bcd368cce83eff95e91c6ba34e15b8529747bd7eea6f7cc9feb55d292b339082",
+    "plate4": "a6a150df927ecc1773ed68a85f03e4cc0d92681e7c36c5358153627b1c08956e",
+    "plate2": "908c265a6e8df922b52a30af45570a505f3d636755439bd3d08114fe5db2bca1",
+    "plate3": "d3a41efe79af9527570f67b72840768e82c8033dfdc3d8794900f45001e378be"
+  },
+  "standard_payload_bytes_layers_moves_segments": [
+    [
+      "10530795",
+      "250",
+      "373036",
+      "373036"
+    ],
+    [
+      "10530839",
+      "250",
+      "373036",
+      "373036"
+    ],
+    [
+      "17068898",
+      "276",
+      "581715",
+      "581715"
+    ],
+    [
+      "17395803",
+      "335",
+      "594391",
+      "594391"
+    ],
+    [
+      "21137833",
+      "697",
+      "685419",
+      "685419"
+    ],
+    [
+      "21137896",
+      "697",
+      "685419",
+      "685419"
+    ],
+    [
+      "24530102",
+      "90",
+      "873193",
+      "873193"
+    ],
+    [
+      "24530182",
+      "90",
+      "873194",
+      "873194"
+    ],
+    [
+      "318247",
+      "100",
+      "9657",
+      "9657"
+    ],
+    [
+      "76762271",
+      "480",
+      "2725892",
+      "2725892"
+    ]
+  ],
+  "cli_sphere_400k_layer_height_0.2": {
+    "klipper": {
+      "options": {
+        "gcode_flavor": "klipper",
+        "print_sequence": "by object"
+      },
+      "bytes": 5512490,
+      "arcs": 0,
+      "sha256_except_generated_line": "f679a3eb453719145083f9c9530287e208d65bd0a3492af18da7c28446c4f66e"
+    },
+    "arc": {
+      "options": {
+        "gcode_flavor": "marlin2",
+        "enable_arc_fitting": "1",
+        "fan_speedup_time": "1"
+      },
+      "bytes": 1373960,
+      "arcs": 10022,
+      "sha256_except_generated_line": "87bce0f52bf1fc26998ad8b95bd0518ef65dbd05044928a49c7e507c2d015975"
+    },
+    "spiral": {
+      "options": {
+        "spiral_mode": "1",
+        "wall_loops": "1",
+        "top_shell_layers": "0",
+        "sparse_infill_density": "0%",
+        "enable_support": "0"
+      },
+      "bytes": 1984474,
+      "arcs": 0,
+      "sha256_except_generated_line": "31d38ccd43d4d7946042f63439d7c43fe822d990ff6eb0df1643fd844f466f64"
+    }
+  }
+}

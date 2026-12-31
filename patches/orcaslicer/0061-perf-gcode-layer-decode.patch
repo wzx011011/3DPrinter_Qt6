@@ -1,0 +1,272 @@
+diff --git a/src/libslic3r/GCode/GCodeProcessor.hpp b/src/libslic3r/GCode/GCodeProcessor.hpp
+--- a/src/libslic3r/GCode/GCodeProcessor.hpp
++++ b/src/libslic3r/GCode/GCodeProcessor.hpp
+@@ -1489,4 +1489,21 @@
+                 m_result.moves.reserve(count);
+         }
++        // Carries only lexical information. The ordered consumer owns all
++        // machine state, including firmware-specific coordinate rounding.
++        class ParsedLayer {
++        public:
++            explicit ParsedLayer(std::string text);
++            const std::string &text() const { return m_text; }
++        private:
++            friend class GCodeProcessor;
++            struct Move {
++                uint32_t begin, end;
++                unsigned mask;
++                std::array<double, 5> values;
++            };
++            std::string m_text;
++            std::vector<Move> m_moves;
++        };
++        void process_layer(const ParsedLayer &layer);
+         void process_buffer(const char *ptr, size_t len);
+         void process_buffer(const std::string& buffer);
+@@ -1508,4 +1525,5 @@
+ 
+     private:
++        void process_buffer_impl(const char *ptr, size_t len, const std::vector<ParsedLayer::Move> *moves);
+         void register_commands();
+         void apply_config(const DynamicPrintConfig& config);
+diff --git a/src/libslic3r/GCode.hpp b/src/libslic3r/GCode.hpp
+--- a/src/libslic3r/GCode.hpp
++++ b/src/libslic3r/GCode.hpp
+@@ -431,4 +431,5 @@
+         // Write a string into a file.
+         void write(const std::string& what);
++        void write(const GCodeProcessor::ParsedLayer &layer);
+         void write(const char* what);
+ 
+diff --git a/src/libslic3r/GCode.cpp b/src/libslic3r/GCode.cpp
+--- a/src/libslic3r/GCode.cpp
++++ b/src/libslic3r/GCode.cpp
+@@ -5401,4 +5401,15 @@
+ }
+ 
++// Decode only the final text, after cooling, fan and pressure adjustments.
++template<class Stream>
++static auto layer_output_filter(Stream &stream)
++{
++    using Layer = GCodeProcessor::ParsedLayer;
++    return tbb::make_filter<std::string, Layer>(slic3r_tbb_filtermode::parallel,
++               [](std::string text) { return Layer(std::move(text)); }) &
++           tbb::make_filter<Layer, void>(slic3r_tbb_filtermode::serial_in_order,
++               [&stream](const Layer &layer) { stream.write(layer); });
++}
++
+ // Process all layers of all objects (non-sequential mode) with a parallel pipeline:
+ // Generate G-code, run the filters (vase mode, cooling buffer), run the G-code analyser
+@@ -5466,7 +5477,5 @@
+         );
+     
+-    const auto output = tbb::make_filter<std::string, void>(slic3r_tbb_filtermode::serial_in_order,
+-        [&output_stream](std::string s) { output_stream.write(s); }
+-    );
++    const auto output = layer_output_filter(output_stream);
+ 
+     const auto fan_mover = tbb::make_filter<std::string, std::string>(slic3r_tbb_filtermode::serial_in_order,
+@@ -5561,7 +5570,5 @@
+     );
+     
+-    const auto output = tbb::make_filter<std::string, void>(slic3r_tbb_filtermode::serial_in_order,
+-        [&output_stream](std::string s) { output_stream.write(s); }
+-    );
++    const auto output = layer_output_filter(output_stream);
+ 
+     const auto fan_mover = tbb::make_filter<std::string, std::string>(slic3r_tbb_filtermode::serial_in_order,
+@@ -9317,4 +9324,13 @@
+ }
+ 
++void GCode::GCodeOutputStream::write(const GCodeProcessor::ParsedLayer &layer)
++{
++    const auto &text = layer.text();
++    if (!text.empty()) {
++        fwrite(text.data(), 1, text.size(), this->f);
++        m_processor.process_layer(layer);
++    }
++}
++
+ void GCode::GCodeOutputStream::write(const std::string &what)
+ {
+diff --git a/src/libslic3r/GCode/GCodeProcessor.cpp b/src/libslic3r/GCode/GCodeProcessor.cpp
+--- a/src/libslic3r/GCode/GCodeProcessor.cpp
++++ b/src/libslic3r/GCode/GCodeProcessor.cpp
+@@ -4197,8 +4197,93 @@
+     return pend;
+ }
++inline bool linear_move(const char *cur, const char *end)
++{
++    return end - cur >= 3 && cur[0] == 'G' && (cur[1] == '1' || cur[1] == '0') && cur[2] == ' ';
++}
++
++template<class Store>
++inline const char *decode_linear_move(const char *cur, const char *end, Store store)
++{
++    const char *c = cur + 3;
++    while (c < end) {
++        while (c < end && (*c == ' ' || *c == '\t'))
++            ++c;
++        if (c >= end || *c == '\n' || *c == '\r' || *c == ';' || *c == '\0')
++            break;
++        const char ch = *c;
++        int axis = -1;
++        if (ch == 'X') axis = X;
++        else if (ch == 'Y') axis = Y;
++        else if (ch == 'Z') axis = Z;
++        else if (ch == 'E') axis = E;
++        else if (ch == 'F') axis = 4;
++        if (axis >= 0) {
++            ++c;
++            double v = 0.0;
++            const char *pend = fast_parse_gcode_double(c, end, v);
++            if (pend != c && (pend == end || *pend == ' ' || *pend == '\t' || *pend == '\r' || *pend == '\n' || *pend == ';' || *pend == '\0')) {
++                store(axis, v);
++                c = pend;
++            } else {
++                while (c < end && *c != ' ' && *c != '\t' && *c != '\r' && *c != '\n' && *c != ';' && *c != '\0')
++                    ++c;
++            }
++        } else {
++            while (c < end && *c != ' ' && *c != '\t' && *c != '\r' && *c != '\n' && *c != ';' && *c != '\0')
++                ++c;
++        }
++    }
++    // Advance past end of line.
++    if (c < end && *c != '\n' && *c != '\r' && *c != '\0') {
++        const char *nl = static_cast<const char *>(std::memchr(c, '\n', size_t(end - c)));
++        c = nl ? (nl + 1) : end;
++    } else {
++        if (c < end && *c == '\r') ++c;
++        if (c < end && *c == '\n') ++c;
++    }
++    return c;
++}
+ } // namespace
+ 
++GCodeProcessor::ParsedLayer::ParsedLayer(std::string text) : m_text(std::move(text))
++{
++    // Bound scratch even for very large layers and scripts full of short moves.
++    // Leave small buffers and the tail beyond the budget to the streaming reader.
++    if (m_text.size() < 4096 || m_text.size() > UINT32_MAX)
++        return;
++    constexpr size_t max_moves = 16384;
++    const char *base = m_text.data(), *end = base + m_text.size();
++    m_moves.reserve(std::min(max_moves, m_text.size() / 20));
++    for (const char *p = base; p < end && *p && m_moves.size() < max_moves;) {
++        if (linear_move(p, end)) {
++            auto &move = m_moves.emplace_back();
++            move.begin = uint32_t(p - base);
++            p = decode_linear_move(p, end, [&](int axis, double value) {
++                move.mask |= 1u << axis;
++                move.values[axis] = value;
++            });
++            move.end = uint32_t(p - base);
++        } else {
++            const auto *nl = static_cast<const char *>(std::memchr(p, '\n', size_t(end - p)));
++            if (!nl)
++                break;
++            p = nl + 1;
++        }
++    }
++}
++
++void GCodeProcessor::process_layer(const ParsedLayer &layer)
++{
++    process_buffer_impl(layer.m_text.data(), layer.m_text.size(), &layer.m_moves);
++}
++
+ void GCodeProcessor::process_buffer(const char *ptr, size_t len)
+ {
++    process_buffer_impl(ptr, len, nullptr);
++}
++
++void GCodeProcessor::process_buffer_impl(const char *ptr, size_t len, const std::vector<ParsedLayer::Move> *moves)
++{
++    size_t index = 0;
+     if (ptr == nullptr || len == 0)
+         return;
+@@ -4216,49 +4301,21 @@
+         // Fast path for standard "G1 ..." / "G0 ..." lines (~99% of emitted G-code):
+         // bypass GCodeLine::m_raw string copy, cmd() scanning, and update_coordinates().
+-        if (cur + 3 <= end && cur[0] == 'G' && (cur[1] == '1' || cur[1] == '0') && cur[2] == ' ') {
+-            const char *c = cur + 3;
+-            std::array<std::optional<double>, 4> g1_axes = { std::nullopt, std::nullopt, std::nullopt, std::nullopt };
+-            std::optional<double> g1_feedrate = std::nullopt;
+-            while (c < end) {
+-                while (c < end && (*c == ' ' || *c == '\t'))
+-                    ++c;
+-                if (c >= end || *c == '\n' || *c == '\r' || *c == ';' || *c == '\0')
+-                    break;
+-                const char ch = *c;
+-                int axis = -1;
+-                if (ch == 'X') axis = X;
+-                else if (ch == 'Y') axis = Y;
+-                else if (ch == 'Z') axis = Z;
+-                else if (ch == 'E') axis = E;
+-                else if (ch == 'F') axis = 4;
+-                if (axis >= 0) {
+-                    ++c;
+-                    double v = 0.0;
+-                    const char *pend = fast_parse_gcode_double(c, end, v);
+-                    if (pend != c && (pend == end || *pend == ' ' || *pend == '\t' || *pend == '\r' || *pend == '\n' || *pend == ';' || *pend == '\0')) {
+-                        const double stored = klipper_precise ? v : double(float(v));
+-                        if (axis < 4)
+-                            g1_axes[axis] = stored;
+-                        else
+-                            g1_feedrate = stored;
+-                        c = pend;
+-                    } else {
+-                        while (c < end && *c != ' ' && *c != '\t' && *c != '\r' && *c != '\n' && *c != ';' && *c != '\0')
+-                            ++c;
+-                    }
+-                } else {
+-                    while (c < end && *c != ' ' && *c != '\t' && *c != '\r' && *c != '\n' && *c != ';' && *c != '\0')
+-                        ++c;
+-                }
++        if (linear_move(cur, end)) {
++            std::array<std::optional<double>, 4> g1_axes{};
++            std::optional<double> g1_feedrate;
++            auto store = [&](int axis, double value) {
++                (axis == 4 ? g1_feedrate : g1_axes[axis]) = klipper_precise ? value : double(float(value));
++            };
++            // CR-only lines and unusual comments may cause the general reader
++            // to resume elsewhere. Only consume a record at the exact byte offset.
++            if (moves && index < moves->size() && (*moves)[index].begin == size_t(cur - ptr)) {
++                const auto &move = (*moves)[index++];
++                for (int axis = 0; axis < 5; ++axis)
++                    if (move.mask & (1u << axis))
++                        store(axis, move.values[axis]);
++                cur = ptr + move.end;
++            } else {
++                cur = decode_linear_move(cur, end, store);
+             }
+-            // Advance past end of line.
+-            if (c < end && *c != '\n' && *c != '\r' && *c != '\0') {
+-                const char *nl = static_cast<const char *>(std::memchr(c, '\n', size_t(end - c)));
+-                c = nl ? (nl + 1) : end;
+-            } else {
+-                if (c < end && *c == '\r') ++c;
+-                if (c < end && *c == '\n') ++c;
+-            }
+-            cur = c;
+             ++m_line_id;
+             m_start_position = m_end_position;
+@@ -6060,6 +6117,6 @@
+         block.safe_feedrate = curr.safe_feedrate;
+ 
+-        // calculates block trapezoid
+-        block.calculate_trapezoid();
++        // The planner calculates the final trapezoid after lookahead:
++        // recalculate is set above, and Klipper overwrites every committed profile.
+ 
+         // updates previous
+@@ -6442,6 +6499,6 @@
+         block.safe_feedrate = curr.safe_feedrate;
+ 
+-        // calculates block trapezoid
+-        block.calculate_trapezoid();
++        // The planner calculates the final trapezoid after lookahead:
++        // recalculate is set above, and Klipper overwrites every committed profile.
+ 
+         // updates previous

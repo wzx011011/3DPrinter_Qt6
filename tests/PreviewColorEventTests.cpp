@@ -112,6 +112,60 @@ private slots:
     OWzx::initializeEnginePaths();
   }
 
+  void decodedLayersMatchStreamingMotion()
+  {
+    using namespace Slic3r;
+    CNumericLocalesSetter locale;
+    QScopedValueRollback<bool> tags(GCodeProcessor::s_IsBBLPrinter, false);
+    // Keep each buffer boundary identical. Include a small layer, a layer
+    // longer than the decode budget, and an unterminated final move.
+    std::string dense;
+    for (int i = 0; i < 8500; ++i) {
+      dense += "G1 X.003456789 Y-.000019 E.0002 F1500 ; travel text G1 X50\r\n";
+      dense += "G1 Y.000019 X1 X-.003456789 E.0002\n";
+      if (i == 8190)
+        dense += "M204 S700\nG92 E0\n;LAYER_CHANGE\nG1 Z.2\n";
+    }
+    const std::vector<std::string> layers = {
+      "G90\nM83\nG1 X10 Y10 Z.2 F1200\nG91\n",
+      dense,
+      std::string(4096, ';') + "\r\nG90\nG0 X12 Y12\nG1\tX13 Y14\nG1 X1e1 Y14 E.125\n"
+        "G1 X15.5 F600\rG1 Y11.75\r\nG92 E0\nG1 X16 Y12 E.2",
+    };
+    for (auto flavor : {gcfMarlinFirmware, gcfMarlinLegacy, gcfKlipper}) {
+      FullPrintConfig config;
+      config.gcode_flavor.value = flavor;
+      GCodeProcessor stream, decoded;
+      for (auto *processor : {&stream, &decoded}) {
+        processor->initialize("decoded-layers.gcode");
+        processor->initialize_result_moves();
+        processor->apply_config(config);
+      }
+      for (const auto &layer : layers) {
+        GCodeProcessor::ParsedLayer prepared(layer);
+        QVERIFY(prepared.text() == layer);
+        stream.process_buffer(layer);
+        decoded.process_layer(prepared);
+      }
+      stream.finalize(false);
+      decoded.finalize(false);
+      const auto &expected = stream.get_result().moves;
+      const auto &actual = decoded.get_result().moves;
+      QVERIFY(expected.size() > 17000);
+      QCOMPARE(actual.size(), expected.size());
+      for (size_t i = 0; i < actual.size(); ++i) {
+        const auto &a = actual[i], &b = expected[i];
+        QVERIFY2(a.gcode_id == b.gcode_id && a.type == b.type && a.position == b.position &&
+                     a.delta_extruder == b.delta_extruder && a.feedrate == b.feedrate &&
+                     a.actual_feedrate == b.actual_feedrate && a.time == b.time &&
+                     a.layer_id == b.layer_id && a.internal_only == b.internal_only,
+                 qPrintable(QStringLiteral("Move %1 differs").arg(i)));
+      }
+      for (auto mode : {PrintEstimatedStatistics::ETimeMode::Normal, PrintEstimatedStatistics::ETimeMode::Stealth})
+        QCOMPARE(decoded.get_time(mode), stream.get_time(mode));
+    }
+  }
+
   void moveBoundsAndWipesAcrossPartitions()
   {
     using namespace Slic3r;
