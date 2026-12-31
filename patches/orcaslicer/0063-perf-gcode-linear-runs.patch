@@ -1,0 +1,266 @@
+diff --git a/src/libslic3r/GCode/GCodeProcessor.hpp b/src/libslic3r/GCode/GCodeProcessor.hpp
+--- a/src/libslic3r/GCode/GCodeProcessor.hpp
++++ b/src/libslic3r/GCode/GCodeProcessor.hpp
+@@ -848,6 +848,8 @@
+             std::string line_m73_main_mask;
+             std::string line_m73_stop_mask;
+-            State curr;
+-            State prev;
++            // Every motion fills the next state completely before it becomes
++            // the previous state. Keep both slots in place across planner flushes.
++            std::array<State, 2> states;
++            unsigned int next_state{0};
+             CustomGCodeTime gcode_time;
+             std::vector<TimeBlock> blocks;
+@@ -1545,5 +1547,17 @@
+             G2G3,
+         };
+-        void process_G1(const std::array<std::optional<double>, 4>& axes = { std::nullopt, std::nullopt, std::nullopt, std::nullopt },
++        // Scoped to consecutive G0/G1 lines or to the chords of one arc.
++        // Other commands can change the tool, limits or firmware settings.
++        struct LinearRun {
++            struct Limits {
++                std::array<float, 4> feedrate, acceleration, jerk;
++            };
++            std::array<Limits, static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Count)> modes;
++            int filament_id;
++            float filament_area, perimeter_area, bead_area;
++            bool preview_jd;
++            explicit LinearRun(const GCodeProcessor& processor);
++        };
++        void process_G1(const LinearRun& run, const std::array<std::optional<double>, 4>& axes,
+             const std::optional<double>& feedrate = std::nullopt, G1DiscretizationOrigin origin = G1DiscretizationOrigin::G1,
+             const std::optional<unsigned int>& remaining_internal_g1_lines = std::nullopt);
+@@ -1728,5 +1742,6 @@
+ 
+         //BBS: different path_type is only used for arc move
+-        void store_move_vertex(EMoveType type, EMovePathType path_type = EMovePathType::Noop_move, bool internal_only = false);
++        void store_move_vertex(EMoveType type, EMovePathType path_type = EMovePathType::Noop_move,
++                               bool internal_only = false, const LinearRun* run = nullptr);
+         void add_object_mass(int filament_id, float volume);
+         void finalize_object_masses();
+diff --git a/src/libslic3r/GCode/GCodeProcessor.cpp b/src/libslic3r/GCode/GCodeProcessor.cpp
+--- a/src/libslic3r/GCode/GCodeProcessor.cpp
++++ b/src/libslic3r/GCode/GCodeProcessor.cpp
+@@ -393,6 +393,7 @@
+     time = 0.0f;
+     stop_times = std::vector<StopTime>();
+-    curr.reset();
+-    prev.reset();
++    next_state = 0;
++    for (auto& state : states)
++        state.reset();
+     gcode_time.reset();
+     blocks = std::vector<TimeBlock>();
+@@ -4240,4 +4241,5 @@
+     const char *cur = ptr;
+     const char *const end = ptr + len;
++    std::optional<LinearRun> run;
+     const bool klipper_precise = (m_flavor == gcfKlipper);
+     auto line_cb = [this](GCodeReader&, const GCodeReader::GCodeLine& line) {
+@@ -4267,8 +4269,12 @@
+             ++m_line_id;
+             m_start_position = m_end_position;
+-            process_G1(g1_axes, g1_feedrate);
++            if (!run)
++                run.emplace(*this);
++            process_G1(*run, g1_axes, g1_feedrate);
+             continue;
+         }
+ 
++        // Do not carry cached settings across any general-reader command.
++        run.reset();
+         // Fallback to full GCodeReader for comments, M-codes, G2/G3, G92, T, etc.
+         const char *nl = static_cast<const char *>(std::memchr(cur, '\n', size_t(end - cur)));
+@@ -5582,16 +5588,40 @@
+             g1_feedrate = line.precise_value(F);
+     }
+-    process_G1(g1_axes, g1_feedrate);
+-}
+-
+-void GCodeProcessor::process_G1(const std::array<std::optional<double>, 4>& axes, const std::optional<double>& feedrate,
++    process_G1(LinearRun(*this), g1_axes, g1_feedrate);
++}
++
++GCodeProcessor::LinearRun::LinearRun(const GCodeProcessor& p)
++    : filament_id(p.get_filament_id())
++{
++    const auto& diameters = p.m_result.filament_diameters;
++    const float diameter = size_t(filament_id) < diameters.size() ? diameters[filament_id] : diameters.back();
++    const float radius = 0.5f * diameter;
++    // Preserve the original rounding: volume uses float pi, widths use double pi.
++    filament_area = static_cast<float>(M_PI) * sqr(radius);
++    perimeter_area = static_cast<float>(M_PI * sqr(1.05f * radius));
++    bead_area = static_cast<float>(M_PI * sqr(radius));
++
++    using Mode = PrintEstimatedStatistics::ETimeMode;
++    preview_jd = p.m_flavor == gcfMarlinFirmware &&
++        get_option_value(p.m_time_processor.machine_limits.machine_max_junction_deviation, size_t(Mode::Normal)) > 0.f;
++    for (size_t i = 0; i < modes.size(); ++i) {
++        const auto mode = static_cast<Mode>(i);
++        if (mode != Mode::Normal && !p.m_time_processor.machines[i].enabled)
++            continue;
++        for (unsigned char a = X; a <= E; ++a) {
++            const auto axis = static_cast<Axis>(a);
++            modes[i].feedrate[a] = p.get_axis_max_feedrate(mode, axis, p.m_machine_config_idx);
++            modes[i].acceleration[a] = p.get_axis_max_acceleration(mode, axis, p.m_machine_config_idx);
++            modes[i].jerk[a] = p.get_axis_max_jerk(mode, axis);
++        }
++    }
++}
++
++void GCodeProcessor::process_G1(const LinearRun& run, const std::array<std::optional<double>, 4>& axes, const std::optional<double>& feedrate,
+     G1DiscretizationOrigin origin, const std::optional<unsigned int>& remaining_internal_g1_lines)
+ {
+     const std::array<bool, 3> start_axis_known = m_axis_position_known;
+-    int filament_id = get_filament_id();
+-    int last_filament_id = get_last_filament_id();
+-    float filament_diameter = (static_cast<size_t>(filament_id) < m_result.filament_diameters.size()) ? m_result.filament_diameters[filament_id] : m_result.filament_diameters.back();
+-    float filament_radius = 0.5f * filament_diameter;
+-    float area_filament_cross_section = static_cast<float>(M_PI) * sqr(filament_radius);
++    const int filament_id = run.filament_id;
++    const float area_filament_cross_section = run.filament_area;
+ 
+     auto move_type = [this](const AxisCoords& delta_pos) {
+@@ -5740,5 +5770,5 @@
+         else if (m_extrusion_role == erExternalPerimeter)
+             // cross section: rectangle
+-            m_width = delta_pos[E] * static_cast<float>(M_PI * sqr(1.05f * filament_radius)) / (delta_xyz * m_height);
++            m_width = delta_pos[E] * run.perimeter_area / (delta_xyz * m_height);
+         else if (m_extrusion_role == erBridgeInfill || m_extrusion_role == erInternalBridgeInfill || m_extrusion_role == erNone)
+             // cross section: circle
+@@ -5746,5 +5776,5 @@
+         else
+             // cross section: rectangle + 2 semicircles
+-            m_width = delta_pos[E] * static_cast<float>(M_PI * sqr(filament_radius)) / (delta_xyz * m_height) + static_cast<float>(1.0 - 0.25 * M_PI) * m_height;
++            m_width = delta_pos[E] * run.bead_area / (delta_xyz * m_height) + static_cast<float>(1.0 - 0.25 * M_PI) * m_height;
+ 
+         if (m_width == 0.0f)
+@@ -5756,4 +5786,5 @@
+     else if (type == EMoveType::Unretract && m_flushing) {
+         int extruder_id = get_extruder_id();
++        const int last_filament_id = get_last_filament_id();
+         float volume_flushed_filament = area_filament_cross_section * delta_pos[E];
+         if (m_remaining_volume[extruder_id] > volume_flushed_filament)
+@@ -5794,6 +5825,6 @@
+             continue;
+ 
+-        TimeMachine::State& curr = machine.curr;
+-        TimeMachine::State& prev = machine.prev;
++        auto& curr = machine.states[machine.next_state];
++        const auto& prev = machine.states[machine.next_state ^ 1u];
+         std::vector<TimeBlock>& blocks = machine.blocks;
+ 
+@@ -5866,5 +5897,5 @@
+ 
+         if (m_flavor == gcfKlipper && !extrusion_only) {
+-            const float max_velocity = get_axis_max_feedrate(static_cast<PrintEstimatedStatistics::ETimeMode>(i), X, m_machine_config_idx);
++            const float max_velocity = run.modes[i].feedrate[X];
+             if (max_velocity > 0.0f)
+                 curr.feedrate = std::min(curr.feedrate, max_velocity);
+@@ -5884,5 +5915,5 @@
+             if (curr.abs_axis_feedrate[a] != 0.0f && (a != E || limit_extruder) &&
+                 (m_flavor != gcfKlipper || a == Z || a == E)) {
+-                float axis_max_feedrate = get_axis_max_feedrate(static_cast<PrintEstimatedStatistics::ETimeMode>(i), static_cast<Axis>(a), m_machine_config_idx);
++                float axis_max_feedrate = run.modes[i].feedrate[a];
+                 if (axis_max_feedrate != 0.0f) min_feedrate_factor = std::min<float>(min_feedrate_factor, axis_max_feedrate / curr.abs_axis_feedrate[a]);
+             }
+@@ -5904,5 +5935,5 @@
+             // Klipper's max_extrude_only_accel. machine_max_acceleration_e is optional and some
+             // shipped profiles leave it at 0, so keep the non-zero retract fallback.
+-            acceleration = get_axis_max_acceleration(static_cast<PrintEstimatedStatistics::ETimeMode>(i), E, m_machine_config_idx);
++            acceleration = run.modes[i].acceleration[E];
+             if (acceleration <= 0.0f)
+                 acceleration = get_retract_acceleration(static_cast<PrintEstimatedStatistics::ETimeMode>(i));
+@@ -5919,5 +5950,5 @@
+             if ((a == E && !limit_extruder) || (m_flavor == gcfKlipper && (a == X || a == Y)))
+                 continue;
+-            float axis_max_acceleration = get_axis_max_acceleration(static_cast<PrintEstimatedStatistics::ETimeMode>(i), static_cast<Axis>(a), m_machine_config_idx);
++            float axis_max_acceleration = run.modes[i].acceleration[a];
+             // An unset (0) limit means "no limit", as in the feedrate loop above. Only the Klipper
+             // planner divides by the block acceleration, so leave the Marlin path as it was.
+@@ -5950,11 +5981,6 @@
+         curr.safe_feedrate = use_junction_deviation ? 0.0f : block.feedrate_profile.cruise;
+ 
+-        // The limits can change at the next command (e.g. M205). Within
+-        // this block the safe-speed and junction passes use the same limits.
+-        std::array<float, 4> jerk_limits;
++        const auto& jerk_limits = run.modes[i].jerk;
+         if (!use_junction_deviation) {
+-            const auto mode = static_cast<PrintEstimatedStatistics::ETimeMode>(i);
+-            jerk_limits = { get_axis_max_jerk(mode, X), get_axis_max_jerk(mode, Y),
+-                            get_axis_max_jerk(mode, Z), get_axis_max_jerk(mode, E) };
+             for (unsigned char a = X; a <= E; ++a) {
+                 const float axis_max_jerk = jerk_limits[a];
+@@ -6067,6 +6093,5 @@
+         // recalculate is set above, and Klipper overwrites every committed profile.
+ 
+-        // updates previous
+-        prev = curr;
++        machine.next_state ^= 1u;
+ 
+         blocks.push_back(block);
+@@ -6126,5 +6151,5 @@
+ 
+     // store move
+-    store_move_vertex(type);
++    store_move_vertex(type, EMovePathType::Noop_move, false, &run);
+ }
+ 
+@@ -6235,6 +6260,6 @@
+             continue;
+ 
+-        TimeMachine::State& curr = machine.curr;
+-        TimeMachine::State& prev = machine.prev;
++        auto& curr = machine.states[machine.next_state];
++        const auto& prev = machine.states[machine.next_state ^ 1u];
+         std::vector<TimeBlock>& blocks = machine.blocks;
+ 
+@@ -6449,6 +6474,5 @@
+         // recalculate is set above, and Klipper overwrites every committed profile.
+ 
+-        // updates previous
+-        prev = curr;
++        machine.next_state ^= 1u;
+ 
+         blocks.push_back(block);
+@@ -6616,5 +6640,6 @@
+     }
+ 
+-    auto internal_only_g1_line = [this](const AxisCoords& target, bool has_z, const std::optional<float>& feedrate,
++    const LinearRun run(*this);
++    auto internal_only_g1_line = [this, &run](const AxisCoords& target, bool has_z, const std::optional<float>& feedrate,
+         const std::optional<float>& extrusion, const std::optional<unsigned int>& remaining_internal_g1_lines = std::nullopt) {
+           std::array<std::optional<double>, 4> g1_axes = { target[X], target[Y], std::nullopt, std::nullopt };
+@@ -6628,5 +6653,5 @@
+           if (m_smooth_arc)
+               m_smooth_arc->last_chord = !remaining_internal_g1_lines.has_value();
+-          process_G1(g1_axes, g1_feedrate, G1DiscretizationOrigin::G2G3, remaining_internal_g1_lines);
++          process_G1(run, g1_axes, g1_feedrate, G1DiscretizationOrigin::G2G3, remaining_internal_g1_lines);
+           if (m_smooth_arc)
+               m_smooth_arc->first_chord = false;
+@@ -7927,7 +7952,7 @@
+ }
+ 
+-void GCodeProcessor::store_move_vertex(EMoveType type, EMovePathType path_type, bool internal_only)
+-{
+-    int filament_id = get_filament_id();
++void GCodeProcessor::store_move_vertex(EMoveType type, EMovePathType path_type, bool internal_only, const LinearRun* run)
++{
++    const int filament_id = run ? run->filament_id : get_filament_id();
+     const auto normal_mode = PrintEstimatedStatistics::ETimeMode::Normal;
+     const size_t normal_mode_id = static_cast<size_t>(normal_mode);
+@@ -7944,7 +7969,10 @@
+         ((type == EMoveType::Retract || type == EMoveType::Unretract) ? get_retract_acceleration(normal_mode) :
+                                                                     get_acceleration(normal_mode));
+-    const bool use_jd_jerk = m_flavor == gcfMarlinFirmware &&
+-        get_option_value(m_time_processor.machine_limits.machine_max_junction_deviation, normal_mode_id) > 0.0f;
+-    const auto axis_jerk_for_preview = [this, use_jd_jerk, move_acceleration, normal_mode](Axis axis) {
++    const bool use_jd_jerk = run ? run->preview_jd : (m_flavor == gcfMarlinFirmware &&
++        get_option_value(m_time_processor.machine_limits.machine_max_junction_deviation, normal_mode_id) > 0.0f);
++    const auto axis_jerk_for_preview = [this, run, use_jd_jerk, move_acceleration, normal_mode, normal_mode_id](Axis axis) {
++        // Travel and retraction may have their own JD acceleration.
++        if (run && (!use_jd_jerk || move_acceleration == get_acceleration(normal_mode)))
++            return run->modes[normal_mode_id].jerk[axis];
+         return use_jd_jerk ? get_axis_max_jerk_with_jd(normal_mode, axis, move_acceleration) : get_axis_max_jerk(normal_mode, axis);
+     };

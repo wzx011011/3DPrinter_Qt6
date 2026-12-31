@@ -112,6 +112,62 @@ private slots:
     OWzx::initializeEnginePaths();
   }
 
+  void linearRunsRespectLiveLimits()
+  {
+    using namespace Slic3r;
+    CNumericLocalesSetter locale;
+    QScopedValueRollback<bool> tags(GCodeProcessor::s_IsBBLPrinter, false);
+    for (auto flavor : {gcfMarlinFirmware, gcfMarlinLegacy, gcfKlipper}) {
+      FullPrintConfig config;
+      config.gcode_flavor.value = flavor;
+      GCodeProcessor batch, split;
+      for (auto *p : {&batch, &split}) {
+        p->initialize("limits.gcode");
+        p->initialize_result_moves();
+        p->apply_config(config);
+      }
+      std::string text = "G90\nM83\nG1 X10 Y10 Z.2 F1200\n";
+      for (int n = 0; n < 8; ++n) {
+        text += n % 2 == 0 ?
+          "M201 X300 Y450\nM203 X15 Y20\nM204 S250\nM205 X2 Y3 J0\n" :
+          "M201 X3000 Y4000\nM203 X180 Y200\nM204 S1800\nM205 X12 Y15 J0.02\n";
+        if (flavor == gcfKlipper)
+          text += n % 2 == 0 ? "SET_VELOCITY_LIMIT VELOCITY=15 ACCEL=250 SQUARE_CORNER_VELOCITY=2\n" :
+                               "SET_VELOCITY_LIMIT VELOCITY=180 ACCEL=1800 SQUARE_CORNER_VELOCITY=12\n";
+        for (int i = 0; i < 24; ++i)
+          text += "G1 X110 E2 F7200\nG1 Y50 E1\nG1 X10 E2\nG0 Y10\nG1 E-.2\nG1 E.2\n";
+      }
+      batch.process_buffer(text);
+      // A new input buffer on every line must produce the same machine state.
+      for (size_t pos = 0; pos < text.size();) {
+        const size_t newline = text.find('\n', pos);
+        QVERIFY(newline != std::string::npos);
+        const size_t end = newline + 1;
+        split.process_buffer(text.data() + pos, end - pos);
+        pos = end;
+      }
+      batch.finalize(false);
+      split.finalize(false);
+      const auto &moves = batch.get_result().moves;
+      const auto &expected = split.get_result().moves;
+      QCOMPARE(moves.size(), expected.size());
+      size_t slow = 0, fast = 0;
+      for (size_t i = 0; i < moves.size(); ++i) {
+        const auto &v = moves[i], &ref = expected[i];
+        QVERIFY(v.gcode_id == ref.gcode_id && v.position == ref.position && v.time == ref.time &&
+                v.actual_feedrate == ref.actual_feedrate && v.jerk == ref.jerk &&
+                v.acceleration == ref.acceleration && v.type == ref.type);
+        if (v.type == EMoveType::Extrude && v.internal_only) {
+          slow += v.actual_feedrate > 0 && v.actual_feedrate <= 20.f;
+          fast += v.actual_feedrate > 50.f;
+        }
+      }
+      QVERIFY(slow > 100 && fast > 100);
+      for (auto mode : {PrintEstimatedStatistics::ETimeMode::Normal, PrintEstimatedStatistics::ETimeMode::Stealth})
+        QCOMPARE(batch.get_time(mode), split.get_time(mode));
+    }
+  }
+
   void plannerSpeedVertices()
   {
     using namespace Slic3r;
