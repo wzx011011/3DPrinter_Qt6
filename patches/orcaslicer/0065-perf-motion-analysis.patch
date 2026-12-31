@@ -1,0 +1,42 @@
+diff --git a/src/libslic3r/GCode/GCodeProcessor.cpp b/src/libslic3r/GCode/GCodeProcessor.cpp
+--- a/src/libslic3r/GCode/GCodeProcessor.cpp
++++ b/src/libslic3r/GCode/GCodeProcessor.cpp
+@@ -8059,7 +8059,8 @@
+ void GCodeProcessorResult::ObjectMass::add(const Sum &sum, const BoundingBoxf3 &extent, const BoundingBoxf3 &belt_extent, size_t layer)
+ {
+     box.merge(extent);
+-    belt_box.merge(belt_extent);
++    if (belt_extent.defined)
++        belt_box.merge(belt_extent);
+     if (printed_up_to_layer.size() <= layer)
+         printed_up_to_layer.resize(layer + 1);
+     printed_up_to_layer[layer].add(sum);
+@@ -8103,17 +8104,22 @@
+         mass / 3. * (start.cwiseProduct(start) + start.cwiseProduct(end) + end.cwiseProduct(end)),
+         mass / 6. * (2. * lhs(start).cwiseProduct(rhs(start)) + lhs(start).cwiseProduct(rhs(end)) + lhs(end).cwiseProduct(rhs(start)) +
+                      2. * lhs(end).cwiseProduct(rhs(end))) };
+-    // Of the bead's center line and its height, as its width is only estimated. Merged, as a wall along an axis is flat.
+-    BoundingBoxf3 extent;
+-    extent.merge(start.cwiseMin(end) - half_height);
+-    extent.merge(start.cwiseMax(end) + half_height);
++    // Match merging two points into an empty box, including for a flat wall along an axis.
++    const auto bead_extent = [](const Vec3d &first, const Vec3d &second) {
++        BoundingBoxf3 box;
++        box.min = first.cwiseMin(second);
++        box.max = first.cwiseMax(second);
++        box.defined = true;
++        return box;
++    };
++    const BoundingBoxf3 extent = bead_extent(start.cwiseMin(end) - half_height, start.cwiseMax(end) + half_height);
+     BoundingBoxf3 belt_extent;
+     if (m_belt_linear) {
+         const Vec3d belt_start       = *m_belt_linear * start;
+         const Vec3d belt_end         = *m_belt_linear * end;
+         const Vec3d belt_half_height = (*m_belt_linear * half_height).cwiseAbs();
+-        belt_extent.merge(belt_start.cwiseMin(belt_end) - belt_half_height);
+-        belt_extent.merge(belt_start.cwiseMax(belt_end) + belt_half_height);
++        belt_extent = bead_extent(belt_start.cwiseMin(belt_end) - belt_half_height,
++                                  belt_start.cwiseMax(belt_end) + belt_half_height);
+     }
+     const bool   part  = role != erBrim && !is_support(role);
+     const size_t layer = std::max<unsigned int>(1, m_layer_id) - 1;

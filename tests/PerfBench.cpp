@@ -12,6 +12,8 @@
 // PERF_BENCH_SCENE_PICK=1 adds an independent prepared-scene ray sweep.
 // Use it separately from whole-process memory and slicing measurements.
 // PERF_BENCH_EDGE_IDS=1 measures only mesh edge numbering after load.
+// PERF_BENCH_SOURCE_INDEX=1 also measures opening the source window for
+// a cached single-plate slice. Use separately from peak-memory measurements.
 //
 // AUTOMOC caveat (see ViewModelSmokeTests CMake comment): single-file QtTest
 // with cpp-internal Q_OBJECT — re-run cmake configure after adding slots.
@@ -31,6 +33,9 @@
 #include <QMatrix4x4>
 #include <QSignalSpy>
 #include <QtTest>
+#include <QtEndian>
+
+#include <array>
 
 #include <algorithm>
 #include <cmath>
@@ -40,6 +45,7 @@
 #include "core/rendering/PickingRaycaster.h"
 #include "core/rendering/SceneRenderStore.h"
 #include "core/services/PresetService.h"
+#include "core/services/PreviewRenderPackage.h"
 #include "core/services/ProjectService.h"
 #include "core/services/SliceService.h"
 #include "core/util/PerfLog.h"
@@ -516,6 +522,34 @@ void PerfBench::benchModel(const QString &modelPath, bool includeSlice,
         qInfo("[BENCH] %-24s %8.2f ms | avg of 3 mode switches",
               "preview_recolor", recolorMs);
       }
+    }
+
+    if (qEnvironmentVariableIntValue("PERF_BENCH_SOURCE_INDEX") == 1) {
+      const auto package = sliceService.cachedPreviewPackage(gcodePath).package;
+      QVERIFY2(package && !package->directMoveLineIndex.isEmpty(),
+               "source-index measurement requires a cached direct preview");
+      timer.start();
+      const auto index = OWzx::PreviewGeometryBuilder::buildSourceIndex(
+          gcodePath, package->directMoveLineIndex);
+      const auto elapsed = double(timer.nsecsElapsed()) / 1.0e6;
+      QVERIFY(index && index->lineCount() > 0);
+      // Hash the entire ordered source-to-move mapping outside the timer.
+      QCryptographicHash hash(QCryptographicHash::Sha256);
+      std::array<quint32, 2048> chunk;
+      size_t used = 0;
+      for (int i = 0; i < index->lineCount(); ++i) {
+        chunk[used++] = qToBigEndian(quint32(index->lineNumberAt(i)));
+        chunk[used++] = qToBigEndian(quint32(index->moveIndexAt(i)));
+        if (used == chunk.size() || i + 1 == index->lineCount()) {
+          hash.addData(QByteArrayView(reinterpret_cast<const char *>(chunk.data()),
+                                      qsizetype(used * sizeof(quint32))));
+          used = 0;
+        }
+      }
+      modelReport[QStringLiteral("source_index_ms")] = elapsed;
+      modelReport[QStringLiteral("source_index_rows")] = index->lineCount();
+      modelReport[QStringLiteral("source_index_sha256")] = QString::fromLatin1(hash.result().toHex());
+      qInfo("[BENCH] source_index %.3f ms | rows=%d", elapsed, index->lineCount());
     }
 
     // ── Slice cancel latency: request -> Cancelled state -> idle

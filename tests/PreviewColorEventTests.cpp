@@ -333,6 +333,53 @@ private slots:
     }
   }
 
+  void objectMassBoundsIncludeAxisAlignedBeads()
+  {
+    using namespace Slic3r;
+    CNumericLocalesSetter locale;
+    QScopedValueRollback<bool> tags(GCodeProcessor::s_IsBBLPrinter, false);
+    for (bool belt : {false, true}) {
+      FullPrintConfig config;
+      config.gcode_flavor.value = gcfMarlinFirmware;
+      config.belt_printer.value = belt;
+      config.belt_slice_rotation_angle.value = 45.;
+      GCodeProcessor processor;
+      processor.initialize("mass-bounds.gcode");
+      processor.initialize_result_moves();
+      processor.apply_config(config);
+      processor.set_mass_locator([](const Vec3d &, bool support) {
+        return GCodeProcessor::MassLocation{0, support ? -1 : 0};
+      }, std::vector<GCodeProcessorResult::ObjectMass>(1));
+      processor.process_buffer(
+          "G90\nM83\nG1 X1 Y2 Z1 F1200\n"
+          ";LAYER_CHANGE\n;HEIGHT:0.25\n;TYPE:Inner wall\nG1 X5 E1\n"
+          ";LAYER_CHANGE\n;TYPE:Support\nG1 Y6 E1\n"
+          ";TYPE:Brim\nG1 X9 E1\n"
+          ";TYPE:Custom\nG1 X11 E1\n");
+      processor.finalize(false);
+
+      const auto &result = processor.get_result();
+      const auto &plate = result.plate_mass;
+      const auto &object = result.object_masses.at(0);
+      const auto &body = result.body_masses.at(0);
+      const auto &support = result.support_masses.at(0);
+      QVERIFY(plate.box.defined && object.box.defined && body.box.defined && support.box.defined);
+      QVERIFY(plate.box.min == Vec3d(1, 2, 0.75) && plate.box.max == Vec3d(9, 6, 1));
+      QVERIFY(object.box.min == Vec3d(1, 2, 0.75) && object.box.max == Vec3d(5, 2, 1));
+      QVERIFY(body.box.min == object.box.min && body.box.max == object.box.max);
+      QVERIFY(support.box.min == Vec3d(5, 2, 0.75) && support.box.max == Vec3d(5, 6, 1));
+      QCOMPARE(plate.belt_box.defined, belt);
+      QCOMPARE(object.belt_box.defined, belt);
+      QCOMPARE(body.belt_box.defined, belt);
+      QCOMPARE(support.belt_box.defined, belt);
+      QCOMPARE(plate.printed_up_to_layer.size(), size_t(2));
+      QCOMPARE(plate.printed_up_to_layer.front().mass, object.total().mass);
+      QCOMPARE(plate.total().mass, 3 * object.total().mass);
+      QCOMPARE(body.total().mass, object.total().mass);
+      QCOMPARE(support.total().mass, object.total().mass);
+    }
+  }
+
   void layerEvents_data()
   {
     QTest::addColumn<QByteArray>("second");

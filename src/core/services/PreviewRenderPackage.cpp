@@ -8,6 +8,7 @@
 #include <libslic3r/LocalesUtils.hpp>
 #include <libslic3r/PrintConfig.hpp>
 #include <tbb/blocked_range.h>
+#include <tbb/parallel_for.h>
 #include <tbb/parallel_reduce.h>
 
 #include "PreviewRenderPackage.h"
@@ -38,6 +39,7 @@
 #include <iterator>
 #include <functional>
 #include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -376,56 +378,24 @@ int kindForMoveType(Slic3r::EMoveType type)
   }
 }
 
-// Speed interpolation can more than double the raw move count. These
-// internal vertices are never emitted, but reserving them in the immutable
-// package used to charge the plate cache for every one. Any synthetic tool
-// ticks are bounded by the number of tool transitions in the full sequence.
-size_t previewMoveCapacity(const Slic3r::GCodeProcessorResult &result)
-{
-  const auto &moves = result.moves;
-  constexpr size_t grain = 16384;
-  if (moves.size() < grain)
-    return moves.size();
+using ProcessorMove = Slic3r::GCodeProcessorResult::MoveVertex;
 
-  tbb::task_group_context context(tbb::task_group_context::isolated);
-  return tbb::parallel_reduce(tbb::blocked_range<size_t>(0, moves.size(), grain), size_t(0),
-      [&](const tbb::blocked_range<size_t> &range, size_t count) {
-        int tool = range.begin() ? moves[range.begin() - 1].extruder_id : 0;
-        for (size_t i = range.begin(); i != range.end(); ++i) {
-          const auto &mv = moves[i];
-          count += !mv.internal_only;
-          count += tool != mv.extruder_id;
-          tool = mv.extruder_id;
-        }
-        return count;
-      }, std::plus<size_t>{}, context);
+bool isBedPathMove(const ProcessorMove &move)
+{
+  return move.type == Slic3r::EMoveType::Extrude
+      && move.extrusion_role != Slic3r::erCustom
+      && move.width != 0.f && move.height != 0.f;
 }
 
-} // namespace
+constexpr double kBedEpsilon = 3e-4; // upstream BedEpsilon = 3 * EPSILON (mm)
 
-// Upstream BuildVolume::all_paths_inside (BuildVolume.cpp:532) for the Qt
-// package: a valid extrusion move (Extrude, role != erCustom, non-zero
-// width/height -- the same move_valid predicate) must lie inside the build
-// volume. Axis-aligned rectangular beds short-circuit on the extrusion
-// bounding box (upstream Rectangle branch, ignore_bottom = true); any other
-// bed shape tests each valid move's endpoint against the bed polygon
-// (upstream Circle/Convex/Custom branches). maxPrintHeightMm == 0 keeps the
-// z bound unbounded, matching upstream m_max_print_height == 0. No valid
-// moves -> contained (upstream !m_paths_bounding_box.defined short-circuit,
-// GCodeViewer.cpp:1688).
-bool toolpathsContainedInBed(const Slic3r::GCodeProcessorResult &result,
-                             const PreviewBedContext &bed)
+struct RectangularBed
 {
-  if (bed.polygonMm.isEmpty())
-    return true;
-  constexpr double kBedEpsilon = 3e-4; // upstream BedEpsilon = 3 * EPSILON (mm)
+  double minX = 0, minY = 0, maxX = 0, maxY = 0;
+};
 
-  const auto moveValid = [](const Slic3r::GCodeProcessorResult::MoveVertex &m) {
-    return m.type == Slic3r::EMoveType::Extrude
-        && m.extrusion_role != Slic3r::erCustom
-        && m.width != 0.f && m.height != 0.f;
-  };
-
+std::optional<RectangularBed> rectangularBed(const PreviewBedContext &bed)
+{
   // Rectangle fast path: every polygon vertex sits on the bbox border pair
   // for both axes.
   double polyMinX = 0, polyMinY = 0, polyMaxX = 0, polyMaxY = 0;
@@ -444,7 +414,6 @@ bool toolpathsContainedInBed(const Slic3r::GCodeProcessorResult &result,
     polyMinY = std::min(polyMinY, double(p.y()));
     polyMaxY = std::max(polyMaxY, double(p.y()));
   }
-  bool isRectangle = true;
   for (const QPointF &p : bed.polygonMm)
   {
     const bool onX = std::abs(double(p.x()) - polyMinX) <= kBedEpsilon
@@ -452,41 +421,53 @@ bool toolpathsContainedInBed(const Slic3r::GCodeProcessorResult &result,
     const bool onY = std::abs(double(p.y()) - polyMinY) <= kBedEpsilon
                   || std::abs(double(p.y()) - polyMaxY) <= kBedEpsilon;
     if (!(onX && onY))
-    {
-      isRectangle = false;
-      break;
-    }
+      return std::nullopt;
   }
+  return RectangularBed{polyMinX, polyMinY, polyMaxX, polyMaxY};
+}
 
-  if (isRectangle)
+// Upstream BuildVolume::all_paths_inside (BuildVolume.cpp:532). Include
+// internal interpolation vertices in the extrusion bounds, and ignore min Z.
+struct ExtrusionBounds
+{
+  float minX = FLT_MAX, minY = FLT_MAX, maxX = -FLT_MAX, maxY = -FLT_MAX;
+  float maxZ = -FLT_MAX;
+  bool hasValid = false;
+
+  void include(const ProcessorMove &move)
   {
-    // Rectangle branch: bbox corners vs the inflated build volume. The
-    // bottom (min z) is never a rejection reason (ignore_bottom = true).
-    float bMinX = FLT_MAX, bMinY = FLT_MAX, bMaxX = -FLT_MAX, bMaxY = -FLT_MAX;
-    float bMaxZ = -FLT_MAX;
-    bool hasValid = false;
-    for (const Slic3r::GCodeProcessorResult::MoveVertex &mv : result.moves)
-    {
-      if (!moveValid(mv))
-        continue;
-      hasValid = true;
-      bMinX = std::min(bMinX, mv.position.x());
-      bMinY = std::min(bMinY, mv.position.y());
-      bMaxX = std::max(bMaxX, mv.position.x());
-      bMaxY = std::max(bMaxY, mv.position.y());
-      bMaxZ = std::max(bMaxZ, mv.position.z());
-    }
-    if (!hasValid)
-      return true;
-    if (bMinX < polyMinX - kBedEpsilon || bMaxX > polyMaxX + kBedEpsilon
-        || bMinY < polyMinY - kBedEpsilon || bMaxY > polyMaxY + kBedEpsilon)
-      return false;
-    if (bed.maxPrintHeightMm > 0.0
-        && double(bMaxZ) > bed.maxPrintHeightMm + kBedEpsilon)
-      return false;
-    return true;
+    if (!isBedPathMove(move))
+      return;
+    hasValid = true;
+    minX = std::min(minX, move.position.x());
+    minY = std::min(minY, move.position.y());
+    maxX = std::max(maxX, move.position.x());
+    maxY = std::max(maxY, move.position.y());
+    maxZ = std::max(maxZ, move.position.z());
   }
 
+  void merge(const ExtrusionBounds &other)
+  {
+    minX = std::min(minX, other.minX);
+    minY = std::min(minY, other.minY);
+    maxX = std::max(maxX, other.maxX);
+    maxY = std::max(maxY, other.maxY);
+    maxZ = std::max(maxZ, other.maxZ);
+    hasValid |= other.hasValid;
+  }
+
+  bool inside(const RectangularBed &bed, double maxHeight) const
+  {
+    return !hasValid
+        || !(minX < bed.minX - kBedEpsilon || maxX > bed.maxX + kBedEpsilon
+             || minY < bed.minY - kBedEpsilon || maxY > bed.maxY + kBedEpsilon
+             || (maxHeight > 0.0 && double(maxZ) > maxHeight + kBedEpsilon));
+  }
+};
+
+bool toolpathsContainedInPolygon(const Slic3r::GCodeProcessorResult &result,
+                                 const PreviewBedContext &bed)
+{
   // General polygon branch: even-odd containment per valid move endpoint,
   // plus the printable-height cap when one is configured.
   const auto insidePolygon = [&](double px, double py) {
@@ -509,7 +490,7 @@ bool toolpathsContainedInBed(const Slic3r::GCodeProcessorResult &result,
                             : std::numeric_limits<double>::max();
   for (const Slic3r::GCodeProcessorResult::MoveVertex &mv : result.moves)
   {
-    if (!moveValid(mv))
+    if (!isBedPathMove(mv))
       continue;
     if (!insidePolygon(double(mv.position.x()), double(mv.position.y()))
         || double(mv.position.z()) > zLimit)
@@ -518,6 +499,55 @@ bool toolpathsContainedInBed(const Slic3r::GCodeProcessorResult &result,
   // Every valid move is inside (or there were none): contained, matching the
   // upstream !m_paths_bounding_box.defined short-circuit for the empty case.
   return true;
+}
+
+struct PreviewMoveScan
+{
+  size_t capacity = 0;
+  ExtrusionBounds bounds;
+};
+
+// The capacity scan already visits every move. Compute rectangular bed bounds
+// in that scan to avoid a second read of the raw MoveVertex array.
+template<bool CheckBounds>
+PreviewMoveScan scanPreviewMoves(const Slic3r::GCodeProcessorResult &result, size_t grain)
+{
+  const auto &moves = result.moves;
+  tbb::task_group_context context(tbb::task_group_context::isolated);
+  return tbb::parallel_reduce(tbb::blocked_range<size_t>(0, moves.size(), grain), PreviewMoveScan{},
+      [&](const tbb::blocked_range<size_t> &range, PreviewMoveScan scan) {
+        int tool = range.begin() ? moves[range.begin() - 1].extruder_id : 0;
+        for (size_t i = range.begin(); i != range.end(); ++i) {
+          const auto &move = moves[i];
+          scan.capacity += !move.internal_only;
+          scan.capacity += tool != move.extruder_id;
+          tool = move.extruder_id;
+          if constexpr (CheckBounds)
+            scan.bounds.include(move);
+        }
+        return scan;
+      }, [](PreviewMoveScan left, const PreviewMoveScan &right) {
+        left.capacity += right.capacity;
+        if constexpr (CheckBounds)
+          left.bounds.merge(right.bounds);
+        return left;
+      }, context);
+}
+
+} // namespace
+
+bool toolpathsContainedInBed(const Slic3r::GCodeProcessorResult &result,
+                             const PreviewBedContext &bed)
+{
+  if (bed.polygonMm.isEmpty())
+    return true;
+  const auto rectangle = rectangularBed(bed);
+  if (!rectangle)
+    return toolpathsContainedInPolygon(result, bed);
+  ExtrusionBounds bounds;
+  for (const ProcessorMove &move : result.moves)
+    bounds.include(move);
+  return bounds.inside(*rectangle, bed.maxPrintHeightMm);
 }
 
 namespace
@@ -1852,16 +1882,29 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromProcessor
   PerToolTotal<double> extruderUsedLength{pkg->extruderUsedLength};
   PerToolTotal<std::array<double, 4>> filamentSplitLengthByExtruder{pkg->filamentSplitLengthByExtruder};
   pkg->sourceGcodePath = gcodePath;
-  // Upstream contained_in_bed (BuildVolume::all_paths_inside -> GCodeViewer
-  // m_contained_in_bed): computed here off the raw moves while the package
-  // is built off-thread; the VM exposes it for the conflict banner gate.
-  pkg->toolpathsContainedInBed = toolpathsContainedInBed(result, bed);
   // Ghost-shell raft offset (upstream load_shells "adjust shells' z if raft
   // is present", GCodeViewer.cpp:3146-3155): carried on the package so the
   // renderer never touches slice-engine types.
   pkg->shellZOffsetMm = float(bed.shellZOffsetMm);
 
-  const size_t capacity = previewMoveCapacity(result);
+  // Internal speed-interpolation vertices do not produce segments. For
+  // large inputs, reserve only for emitted records and possible tool ticks.
+  constexpr size_t scanGrain = 16384;
+  size_t capacity = result.moves.size();
+  if (capacity < scanGrain) {
+    pkg->toolpathsContainedInBed = toolpathsContainedInBed(result, bed);
+  } else {
+    const auto rectangle = bed.polygonMm.isEmpty() ? std::nullopt : rectangularBed(bed);
+    if (rectangle) {
+      const auto scan = scanPreviewMoves<true>(result, scanGrain);
+      capacity = scan.capacity;
+      pkg->toolpathsContainedInBed = scan.bounds.inside(*rectangle, bed.maxPrintHeightMm);
+    } else {
+      if (!bed.polygonMm.isEmpty())
+        pkg->toolpathsContainedInBed = toolpathsContainedInPolygon(result, bed);
+      capacity = scanPreviewMoves<false>(result, scanGrain).capacity;
+    }
+  }
   pkg->segments.reserve(capacity);
   pkg->moveAccumulatedTime.reserve(capacity);
   pkg->directMoveLineIndex.reserve(capacity);
@@ -2390,18 +2433,20 @@ std::shared_ptr<PreviewSourceIndex> readPreviewText(
   return index;
 }
 
-// Count nonblank rows and candidate commands without interpreting them.
-// This avoids copying hundreds of MiB when short G1 lines outgrow a
-// bytes-per-move estimate. Arcs and synthetic markers can still grow normally.
-bool reservePreviewRows(PreviewSourceIndex &index, PreviewRenderPackage *package,
-                        const std::shared_ptr<std::atomic_bool> &cancelFlag)
+// The fallback text parser also reserves space for candidate commands.
+struct SourceCounts
 {
-  const auto &text = index.textArena;
-  size_t rows = 0, commands = 0, lines = 0;
-  const char *p = text.constData(), *end = p + text.size();
+  size_t lines = 0;
+  size_t rows = 0;
+  size_t commands = 0;
+};
+
+bool countSourceRows(const char *p, const char *end, SourceCounts &counts,
+                     const std::shared_ptr<std::atomic_bool> &cancelFlag)
+{
   while (p < end)
   {
-    if ((lines++ & 4095) == 0 && cancelFlag && cancelFlag->load(std::memory_order_relaxed))
+    if ((counts.lines++ & 4095) == 0 && cancelFlag && cancelFlag->load(std::memory_order_relaxed))
       return false;
     const auto *lf = static_cast<const char *>(std::memchr(p, '\n', size_t(end - p)));
     const char *stop = lf ? lf : end;
@@ -2409,72 +2454,133 @@ bool reservePreviewRows(PreviewSourceIndex &index, PreviewRenderPackage *package
       ++p;
     if (p < stop)
     {
-      ++rows;
-      commands += stop - p >= 2 && *p != ';';
+      ++counts.rows;
+      counts.commands += stop - p >= 2 && *p != ';';
     }
     p = lf ? lf + 1 : end;
   }
-  index.reserveRows(rows);
-  if (package)
-  {
-    package->segments.reserve(commands);
-    package->moveAccumulatedTime.reserve(commands);
-  }
   return true;
 }
 
-bool populateSourceIndexFromArena(
-    PreviewSourceIndex &out,
+} // namespace
+
+bool PreviewSourceIndex::indexDirectMoves(
     const QVector<quint32> &directMoveLineIndex,
     const std::shared_ptr<std::atomic_bool> &cancelFlag)
 {
-  const char *dataPtr = out.textArena.constData();
-  const size_t dataLen = size_t(out.textArena.size());
-  if (!reservePreviewRows(out, nullptr, cancelFlag))
-    return false;
-  qsizetype moveCursor = 0;
-  int moveIndexAtLine = 0;
-  int sourceLineNumber = 0;
-  size_t cursor = 0;
-  while (cursor < dataLen)
+  struct Part
   {
-    if (cancelFlag && (sourceLineNumber & 0x3FF) == 0 && cancelFlag->load(std::memory_order_acquire))
+    Part(const char *start, const char *stop) : begin(start), end(stop) {}
+    const char *begin, *end;
+    SourceCounts counts;
+    size_t rowBase = 0;
+    int lineBase = 0;
+    qsizetype moveBase = 0;
+    QVariantMap config;
+    bool complete = false;
+  };
+
+  if (directMoveLineIndex.size() > INT_MAX)
+    return false;
+  const char *data = textArena.constData(), *end = data + textArena.size();
+  constexpr size_t chunkBytes = 512 * 1024;
+  std::vector<Part> parts;
+  // Cut only after LF, including when one comment spans several chunks.
+  for (const char *p = data; p < end;)
+  {
+    if (cancelFlag && cancelFlag->load(std::memory_order_relaxed))
       return false;
-
-    const void *nlPtr = std::memchr(dataPtr + cursor, '\n', dataLen - cursor);
-    const size_t lineEnd = nlPtr ? size_t(static_cast<const char *>(nlPtr) - dataPtr) : dataLen;
-    const std::string_view raw = trimAscii(std::string_view(dataPtr + cursor, lineEnd - cursor));
-    cursor = nlPtr ? (lineEnd + 1) : dataLen;
-
-    ++sourceLineNumber;
-    while (moveCursor < directMoveLineIndex.size()
-           && directMoveLineIndex[moveCursor] < quint32(sourceLineNumber))
+    const char *next = end;
+    if (size_t(end - p) > chunkBytes && textArena.size() >= 2 * qsizetype(chunkBytes))
     {
-      moveIndexAtLine = int(moveCursor) + 1;
-      ++moveCursor;
+      if (auto *lf = static_cast<const char *>(std::memchr(p + chunkBytes, '\n', size_t(end - p) - chunkBytes)))
+        next = lf + 1;
     }
-    if (raw.empty())
-      continue;
+    parts.emplace_back(p, next);
+    p = next;
+  }
 
-    out.appendRow(sourceLineNumber, moveIndexAtLine, raw.data() - dataPtr);
+  const auto runParts = [&](auto work) {
+    if (parts.size() == 1)
+      return work(parts.front());
+    tbb::task_group_context context(tbb::task_group_context::isolated);
+    tbb::parallel_for(size_t(0), parts.size(), [&](size_t i) {
+      parts[i].complete = work(parts[i]);
+    }, context);
+    return std::all_of(parts.begin(), parts.end(), [](const Part &p) { return p.complete; });
+  };
+  if (!runParts([&](Part &part) {
+        return countSourceRows(part.begin, part.end, part.counts, cancelFlag);
+      }))
+    return false;
 
-    if (raw.size() > 4 && raw[0] == ';' && raw[1] == ' ')
+  // Prefix counts give disjoint output ranges. Keep the original forward
+  // cursor even when relocated markers produce duplicate or decreasing IDs.
+  size_t lines = 0, rows = 0;
+  qsizetype move = 0;
+  for (Part &part : parts)
+  {
+    if (part.counts.lines > size_t(INT_MAX) - lines)
+      return false;
+    if (cancelFlag && cancelFlag->load(std::memory_order_relaxed))
+      return false;
+    while (move < directMoveLineIndex.size() && directMoveLineIndex[move] <= lines)
+      ++move;
+    part.moveBase = move;
+    part.lineBase = int(lines);
+    part.rowBase = rows;
+    lines += part.counts.lines;
+    rows += part.counts.rows;
+  }
+  rows_.resize(rows);
+  offsetHigh_.resize(usesWideOffsets() ? rows : 0);
+  const bool wide = !offsetHigh_.empty();
+  const auto fill = [&](Part &part) {
+    qsizetype cursor = part.moveBase;
+    int line = part.lineBase;
+    size_t row = part.rowBase;
+    for (const char *p = part.begin; p < part.end;)
     {
-      const std::string_view body = raw.substr(2);
-      const size_t eq = body.find(" = ");
-      if (eq > 0 && eq != std::string_view::npos)
+      if ((line & 1023) == 0 && cancelFlag && cancelFlag->load(std::memory_order_relaxed))
+        return false;
+      const auto *lf = static_cast<const char *>(std::memchr(p, '\n', size_t(part.end - p)));
+      const std::string_view raw = trimAscii({p, size_t((lf ? lf : part.end) - p)});
+      p = lf ? lf + 1 : part.end;
+      ++line;
+      if (raw.empty())
+        continue;
+      while (cursor < directMoveLineIndex.size() && directMoveLineIndex[cursor] < quint32(line))
+        ++cursor;
+      const size_t offset = size_t(raw.data() - data);
+      rows_[row] = {line, int(cursor), quint32(offset)};
+      if (wide)
+        offsetHigh_[row] = quint32(quint64(offset) >> 32);
+      ++row;
+      if (raw.size() > 4 && raw[0] == ';' && raw[1] == ' ')
       {
-        const std::string_view k = trimAscii(body.substr(0, eq));
-        const std::string_view v = trimAscii(body.substr(eq + 3));
-        out.fullConfig.insert(
-            QString::fromUtf8(k.data(), int(k.size())),
-            QString::fromUtf8(v.data(), int(v.size())));
+        const auto body = raw.substr(2);
+        const size_t eq = body.find(" = ");
+        if (eq > 0 && eq != std::string_view::npos)
+        {
+          const auto k = trimAscii(body.substr(0, eq));
+          const auto v = trimAscii(body.substr(eq + 3));
+          part.config.insert(QString::fromUtf8(k.data(), qsizetype(k.size())),
+                             QString::fromUtf8(v.data(), qsizetype(v.size())));
+        }
       }
     }
-  }
-  return true;
+    return row == part.rowBase + part.counts.rows;
+  };
+  if (!runParts(fill))
+    return false;
+  // The last occurrence of a setting wins in file order.
+  for (Part &part : parts)
+    fullConfig.insert(std::move(part.config));
+  return !cancelFlag || !cancelFlag->load(std::memory_order_relaxed);
 }
 
+namespace
+{
 bool isOrcaFamilyProducerComment(std::string_view comment)
 {
   // Mirrors upstream GCodeProcessor::Producers and ConfigBase::load_from_gcode_file.
@@ -2837,7 +2943,7 @@ std::shared_ptr<PreviewRenderPackage> tryBuildFromEmbeddedOrcaConfig(
 
   if (!pkg || pkg->segments.empty())
     return nullptr;
-  if (!populateSourceIndexFromArena(*srcIndex, pkg->directMoveLineIndex, cancelFlag))
+  if (!srcIndex->indexDirectMoves(pkg->directMoveLineIndex, cancelFlag))
     return nullptr;
 
   pkg->sourceIndex = srcIndex;
@@ -2870,8 +2976,12 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
   PerToolTotal<std::array<double, 4>> filamentSplitLengthByExtruder{pkg->filamentSplitLengthByExtruder};
   pkg->sourceGcodePath = filePath;
   const size_t firstPrintLayer = dataLen ? firstPrintLayerOffset({dataPtr, dataLen}) : 0;
-  if (!reservePreviewRows(*srcIndex, pkg.get(), cancelFlag))
+  SourceCounts counts;
+  if (!countSourceRows(dataPtr, dataPtr + dataLen, counts, cancelFlag) || counts.lines > INT_MAX)
     return {};
+  srcIndex->reserveRows(counts.rows);
+  pkg->segments.reserve(counts.commands);
+  pkg->moveAccumulatedTime.reserve(counts.commands);
 
   float x = 0.f;
   float y = 0.f;
@@ -3967,7 +4077,7 @@ std::shared_ptr<const PreviewSourceIndex> PreviewGeometryBuilder::buildSourceInd
     const std::shared_ptr<std::atomic_bool> &cancelFlag)
 {
   auto out = readPreviewText(gcodePath, cancelFlag);
-  if (!out || !populateSourceIndexFromArena(*out, directMoveLineIndex, cancelFlag))
+  if (!out || !out->indexDirectMoves(directMoveLineIndex, cancelFlag))
     return {};
   return out;
 }

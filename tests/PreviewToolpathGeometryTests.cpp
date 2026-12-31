@@ -282,6 +282,7 @@ private slots:
   void gpuCache_stagingIsDeferredAndRequestBound();
   void gpuCache_ninePlateRotationAndOversizedJob();
   void package_carries_ghost_shell_raft_offset();
+  void processorPackageChecksInternalMovesAgainstBed();
   void legacy_cpu_expansion_matches_gpu_template_grounded();
 
 private:
@@ -1018,6 +1019,59 @@ void PreviewToolpathGeometryTests::package_carries_ghost_shell_raft_offset()
   const auto pkg2 = PreviewGeometryBuilder::buildFromProcessorResult(result, {}, {});
   QVERIFY(pkg2);
   QCOMPARE(pkg2->shellZOffsetMm, 0.f);
+}
+
+void PreviewToolpathGeometryTests::processorPackageChecksInternalMovesAgainstBed()
+{
+  Slic3r::GCodeProcessorResult result;
+  result.moves.resize(32769);
+  for (auto &move : result.moves)
+    move.internal_only = true;
+
+  auto &first = result.moves.front();
+  first.type = Slic3r::EMoveType::Extrude;
+  first.extrusion_role = Slic3r::erExternalPerimeter;
+  first.position = Slic3r::Vec3f(10.f, 15.f, 0.2f);
+  first.width = 0.45f;
+  first.height = 0.2f;
+  first.delta_extruder = 1.f;
+  first.gcode_id = 17;
+  first.internal_only = false;
+  first.time[0] = 2.f;
+  auto &internal = result.moves[result.moves.size() / 2];
+  internal = first;
+  internal.internal_only = true;
+  internal.position.x() = 31.f;
+  auto &last = result.moves.back();
+  last = first;
+  last.position = Slic3r::Vec3f(20.f, 15.f, 0.4f);
+  last.extruder_id = 1;
+  last.gcode_id = 123;
+  last.time[0] = 3.f;
+
+  PreviewBedContext bed;
+  bed.polygonMm = {{0, 0}, {30, 0}, {30, 30}, {0, 30}};
+  bed.maxPrintHeightMm = 1.0;
+  const auto outside = PreviewGeometryBuilder::buildFromProcessorResult(result, {}, {}, bed);
+  QVERIFY(!outside->toolpathsContainedInBed);
+  QVERIFY(!toolpathsContainedInBed(result, bed));
+  QCOMPARE(outside->moveCount, 3);
+  QCOMPARE(outside->layerCount, 2);
+  QCOMPARE(outside->directMoveLineIndex, (QVector<quint32>{17, 123, 123}));
+  QCOMPARE(outside->moveAccumulatedTime, (std::vector<float>{2.f, 2.f, 5.f}));
+  QCOMPARE(outside->segments[1].kind, quint8(PreviewKindToolChange));
+  QCOMPARE(outside->segments[2].x1, 10.f);
+  QCOMPARE(outside->segments[2].x2, 20.f);
+
+  internal.position.x() = 30.0001f;
+  const auto inside = PreviewGeometryBuilder::buildFromProcessorResult(result, {}, {}, bed);
+  QVERIFY(inside->toolpathsContainedInBed);
+  QVERIFY(toolpathsContainedInBed(result, bed));
+
+  bed.maxPrintHeightMm = 0.3;
+  const auto above = PreviewGeometryBuilder::buildFromProcessorResult(result, {}, {}, bed);
+  QVERIFY(!above->toolpathsContainedInBed);
+  QVERIFY(!toolpathsContainedInBed(result, bed));
 }
 
 void PreviewToolpathGeometryTests::legacy_cpu_expansion_matches_gpu_template_grounded()

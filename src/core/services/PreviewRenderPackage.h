@@ -205,6 +205,8 @@ struct PreviewSourceIndex
   QVariantMap fullConfig;
 
   // Called by the parser after the raw byte snapshot has been read.
+  bool indexDirectMoves(const QVector<quint32> &directMoveLineIndex,
+                        const std::shared_ptr<std::atomic_bool> &cancelFlag);
   void reserveRows(size_t rows);
   void appendRow(int lineNumber, int moveIndex, qsizetype offset);
 

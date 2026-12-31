@@ -1,0 +1,100 @@
+diff --git a/src/libslic3r/GCode.cpp b/src/libslic3r/GCode.cpp
+--- a/src/libslic3r/GCode.cpp
++++ b/src/libslic3r/GCode.cpp
+@@ -9612,9 +9612,10 @@
+         m_need_change_layer_lift_z = false;
+     }
+ 
+-    if (path.z_contoured && !path.polyline.lines().empty()) {
++    const Points3 &points = path.polyline.points;
++    if (path.z_contoured && points.size() >= 2) {
+         double current_z = m_writer.get_position().z();
+-        double first_z = unscale_(path.polyline.lines().begin()->a.z()) + m_nominal_z;
++        double first_z = unscale_(points.front().z()) + m_nominal_z;
+         if (GCodeFormatter::quantize_xyz(first_z, m_config.high_precision_gcode.value) !=
+             GCodeFormatter::quantize_xyz(current_z, m_config.high_precision_gcode.value)) {
+             gcode += m_writer.travel_to_z(first_z, "set Z for contouring", true);
+@@ -10224,6 +10225,7 @@
+         }
+     };
+ 
++    const bool compensate_small_area_flow = _needSAFC(path);
+     if (!requires_segmented_extrusion) {
+         // F is mm per minute.
+         if( (std::abs(writer().get_current_speed() - F) > EPSILON) || (std::abs(_mm3_per_mm - m_last_mm3_mm) > EPSILON) ){
+@@ -10286,21 +10288,24 @@
+             // Attention: G2 and G3 is not supported in spiral_mode mode
+             if (m_config.enable_arc_fitting.value == ArcFittingMode::Disabled || path.polyline.fitting_result.empty() || m_config.spiral_mode || sloped != nullptr || path.z_contoured || this->should_disable_arc_fitting()) {
+                 double path_length = 0.;
+-                double total_length = sloped == nullptr ? 0. : path.polyline.length() * SCALING_FACTOR;
+-                double saved_z      = m_writer.get_position().z();
+-
+-                size_t line_idx = 0;
+-                for (const Line3& line : path.polyline.lines()) {
++                double total_length = 0.;
++                if (sloped != nullptr) {
++                    for (size_t i = 1; i < points.size(); ++i)
++                        total_length += Line3(points[i - 1], points[i]).length();
++                    total_length *= SCALING_FACTOR;
++                }
++
++                for (size_t i = 1; i < points.size(); ++i) {
++                    const Line3 line(points[i - 1], points[i]);
+                     // A line cut at a band edge above a belt is compensated as the line it was.
+-                    const double uncut_length = m_belt_uncut_line_lengths != nullptr ? (*m_belt_uncut_line_lengths)[line_idx] : 0.;
+-                    ++ line_idx;
++                    const double uncut_length = m_belt_uncut_line_lengths != nullptr ? (*m_belt_uncut_line_lengths)[i - 1] : 0.;
+                     std::string flow_description;
+                     const double line_length = line.length() * SCALING_FACTOR;
+                     if (line_length < EPSILON)
+                         continue;
+                     path_length += line_length;
+                     auto dE = e_per_mm * line_length;
+-                    if (_needSAFC(path)) {
++                    if (compensate_small_area_flow) {
+                         auto oldE = dE;
+                         dE = m_small_area_infill_flow_compensator->modify_flow(m_belt_uncut_line_lengths != nullptr ? uncut_length : line_length, dE, path.role());
+ 
+@@ -10362,7 +10367,7 @@
+                             if (line_length < EPSILON)
+                                 continue;
+                             auto dE = e_per_mm * line_length;
+-                            if (_needSAFC(path)) {
++                            if (compensate_small_area_flow) {
+                                 auto oldE = dE;
+                                 dE = m_small_area_infill_flow_compensator->modify_flow(line_length, dE, path.role());
+ 
+@@ -10386,7 +10391,7 @@
+                             continue;
+                         const Vec2d center_offset = this->point_to_gcode(arc.center) - this->point_to_gcode(arc.start_point);
+                         auto dE = e_per_mm * arc_length;
+-                        if (_needSAFC(path)) {
++                        if (compensate_small_area_flow) {
+                             auto oldE = dE;
+                             dE = m_small_area_infill_flow_compensator->modify_flow(arc_length, dE, path.role());
+ 
+@@ -10416,12 +10421,9 @@
+ 
+         double total_length = 0;
+         if (sloped != nullptr) {
+-            // Calculate total extrusion length
+-            Points3 p;
+-            p.reserve(new_points.size());
+-            std::transform(new_points.begin(), new_points.end(), std::back_inserter(p), [](const ProcessedPoint& pp) { return pp.p; });
+-            Polyline3 l(p);
+-            total_length = l.length() * SCALING_FACTOR;
++            for (size_t i = 1; i < new_points.size(); ++i)
++                total_length += Line3(new_points[i - 1].p, new_points[i].p).length();
++            total_length *= SCALING_FACTOR;
+         }
+         m_writer.set_speed(gcode, last_set_speed, "", comment);
+         Vec3d prev            = this->point_to_gcode_quantized(new_points[0].p);
+@@ -10510,7 +10512,7 @@
+                 last_set_speed = F;
+             }
+             auto dE = e_per_mm * line_length;
+-            if (_needSAFC(path)) {
++            if (compensate_small_area_flow) {
+                 auto oldE = dE;
+                 dE = m_small_area_infill_flow_compensator->modify_flow(line_length, dE, path.role());
+ 

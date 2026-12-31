@@ -28,6 +28,7 @@
 #include <libslic3r/Model.hpp>
 #endif
 
+#include <tbb/global_control.h>
 #include <QDir>
 #include <QFile>
 #include <QString>
@@ -90,6 +91,7 @@ private slots:
   void reopenedGcodeUsesFooterTotalsForBothTimeModes();
   void externalTimeFallbackIncludesDwellAndDoesNotLeakBetweenFiles();
   void densePreviewSourceRows();
+  void partitionedSourceRowsPreserveOrder();
   void externalElapsedAnchorsPreserveIntervalsAndTrailingMoves();
   void invalidExternalTimesAndPartialLayersKeepMotionFallback();
   void test_prev05_filament_price_from_config_block();
@@ -758,6 +760,47 @@ void PreviewParserTests::externalTimeFallbackIncludesDwellAndDoesNotLeakBetweenF
   QVERIFY(vm.loadGCodeForPreview(paused.path));
   QCOMPARE(vm.totalTime(), QStringLiteral("%1s").arg(motion + 31.5f, 0, 'f', 1));
   QCOMPARE(vm.currentTime(), vm.totalTime());
+}
+
+void PreviewParserTests::partitionedSourceRowsPreserveOrder()
+{
+  // Repeated commands can map to the same source line. A relocated marker
+  // can move back in the file, so a sorted lookup is not equivalent.
+  QString text = QStringLiteral("  ; key = first\r\n; unchanged = value\n");
+  QVector<quint32> moves{0, 2, 2};
+  for (int i = 0; i < 32000; ++i) {
+    text += QStringLiteral(" \t\r\n  G1 X10.2 Y0.4 E.33  \r\n; 注释\n");
+    const auto line = quint32(4 + i * 3);
+    moves << line << line << line - 1;
+  }
+  text += QStringLiteral("; key = middle\n;") + QString(1100000, QLatin1Char('a'));
+  text += QStringLiteral("\n \nG1 Y1\n; key = 最后  ");
+  const auto file = writeTempGcode(text);
+  const auto lines = QStringView(text).split(QLatin1Char('\n'));
+  for (size_t threads : {1u, 4u}) {
+    tbb::global_control limit(tbb::global_control::max_allowed_parallelism, threads);
+    const auto index = OWzx::PreviewGeometryBuilder::buildSourceIndex(file.path, moves);
+    QVERIFY(index);
+    QCOMPARE(index->fullConfig.size(), 2);
+    QCOMPARE(index->fullConfig.value(QStringLiteral("key")).toString(), QStringLiteral("最后"));
+    QCOMPARE(index->fullConfig.value(QStringLiteral("unchanged")).toString(), QStringLiteral("value"));
+    int row = 0, move = 0;
+    for (int i = 0; i < lines.size(); ++i) {
+      while (move < moves.size() && moves[move] < quint32(i + 1))
+        ++move;
+      const auto line = lines[i].trimmed();
+      if (line.isEmpty())
+        continue;
+      QVERIFY(row < index->lineCount());
+      QCOMPARE(index->lineNumberAt(row), i + 1);
+      QCOMPARE(index->moveIndexAt(row), move);
+      QCOMPARE(index->lineTextAt(row), line.toString());
+      ++row;
+    }
+    QCOMPARE(row, index->lineCount());
+  }
+  const auto cancelled = std::make_shared<std::atomic_bool>(true);
+  QVERIFY(!OWzx::PreviewGeometryBuilder::buildSourceIndex(file.path, moves, cancelled));
 }
 
 void PreviewParserTests::densePreviewSourceRows()
