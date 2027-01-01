@@ -317,7 +317,7 @@ struct UploadWriter : PreviewUploadStream {
 struct UploadWriters { UploadWriter extrusions, lines, markers; };
 
 template<class Output = BuiltPreviewInstances>
-Output buildInstances(const std::vector<PreviewSegment> &segments, const PreviewRenderPackage *pkg,
+Output buildInstances(QSpan<const PreviewSegment> segments, const PreviewRenderPackage *pkg,
                       const std::atomic_bool *cancelled = nullptr,
                       const PreviewUploadTargets &targets = {})
 {
@@ -331,7 +331,7 @@ Output buildInstances(const std::vector<PreviewSegment> &segments, const Preview
     // degenerate segments are omitted. Never infer counts from file size.
     const auto count = [&](int kind) { return size_t(std::max(0, pkg->kindCounts[kind])); };
     const auto prepare = [&](UploadWriter &stream, const PreviewUploadTarget &target, size_t n, size_t stride) {
-      stream.prepare(target, n <= segments.size() ? n : 0, stride);
+      stream.prepare(target, n <= size_t(segments.size()) ? n : 0, stride);
     };
     prepare(out.extrusions, targets.extrusions, count(PreviewKindExtrude), sizeof(GpuToolpathInstance));
     prepare(out.lines, targets.lines, count(PreviewKindTravel) + count(PreviewKindWipe), sizeof(GpuPreviewLineInstance));

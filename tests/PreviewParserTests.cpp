@@ -2027,16 +2027,17 @@ void PreviewParserTests::test_plate_preview_cache_lru_eviction_and_file_invalida
 void PreviewParserTests::oversizedPackagesStayWithConsumers()
 {
   ScopedAppIdentity identity(QStringLiteral("oversizedPackagesStayWithConsumers"));
-  // Exceed the cache budget with real paths, independent of the parser's
-  // initial allocation policy for short files.
+  // Grow past the large array threshold, then release the last reader
+  // on a package whose cache budget was too small for admission.
   const auto file = writeTempGcode(QStringLiteral(
       "G90\nM83\nG1 X1 Y1 Z0.2 F600\n;TYPE:Outer wall\n;WIDTH:0.4\n;HEIGHT:0.2\n")
-      + QStringLiteral("G1 X20 E1\nG1 X1 E1\n").repeated(128));
+      + QStringLiteral("G1 X20 E1\nG1 X1 E1\n").repeated(25000));
   auto small = std::make_shared<OWzx::PreviewRenderPackage>();
   small->sourceGcodePath = file.path;
   small->plateResultKey = 1;
   auto huge = OWzx::PreviewGeometryBuilder::buildFromGCodeFile(file.path);
   QVERIFY(huge);
+  QVERIFY(huge->segments.size() * sizeof(OWzx::PreviewSegment) >= 4 * 1024 * 1024);
   huge->plateResultKey = 2;
   const size_t budget = small->estimatedMemoryBytes() * 2;
   QVERIFY(huge->estimatedMemoryBytes() > budget);
@@ -2079,10 +2080,18 @@ void PreviewParserTests::oversizedPackagesStayWithConsumers()
   QCOMPARE(slice.previewCacheMemoryBytes(), size_t(0));
   QVERIFY(store.previewSnapshot() && store.previewSnapshot()->package);
   const std::weak_ptr<const OWzx::PreviewRenderPackage> displayed = store.previewSnapshot()->package;
+  auto heldSnapshot = store.previewSnapshot();
+  const auto *first = heldSnapshot->package->segments.data();
+  QVERIFY(heldSnapshot->package->segments.size() >= 50000);
   QTRY_VERIFY_WITH_TIMEOUT(preview.gcodeLineCount() > 0, 30000);
   QCOMPARE(slice.previewCacheMemoryBytes(), size_t(0));
   slice.clearResults();
   QVERIFY(!preview.previewReady());
+  // A render snapshot outlives eviction and keeps its segment addresses.
+  QVERIFY(!displayed.expired());
+  QCOMPARE(heldSnapshot->package->segments.data(), first);
+  QCOMPARE(heldSnapshot->package->segments.back().x2, 1.f);
+  heldSnapshot.reset();
   QTRY_VERIFY_WITH_TIMEOUT(displayed.expired(), 30000);
 }
 

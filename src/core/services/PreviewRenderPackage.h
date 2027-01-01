@@ -5,6 +5,7 @@
 #include <QList>
 #include <QMap>
 #include <QPointF>
+#include <QSpan>
 #include <QString>
 #include <QStringList>
 #include <QVariantMap>
@@ -22,6 +23,7 @@
 
 #include "core/model/SliceOutputChecks.h"
 #include "core/rendering/TickCodeTypes.h"
+#include "engine/LargeArray.hpp"
 
 namespace Slic3r
 {
@@ -240,7 +242,7 @@ private:
     return quint64(textArena.size()) > std::numeric_limits<quint32>::max();
   }
 
-  std::vector<Row> rows_;
+  LargeVector<Row> rows_;
   // Extra offset bits for files at least 4 GiB. Both tables share row indices.
   std::vector<quint32> offsetHigh_;
 };
@@ -326,7 +328,8 @@ struct PreviewRenderPackage
   quint64 resultId = 0;
   int plateResultKey = -1;
 
-  std::vector<PreviewSegment> segments;
+  using Segments = LargeVector<PreviewSegment>;
+  Segments segments;
   // Keep motion durations independent of processor events with no physical
   // segment. Several events can precede the same move.
   struct ClockOffset {
@@ -507,7 +510,7 @@ public:
       const PreviewPackOptions &options);
 
   static bool hasAnyVisibleSegment(
-      const std::vector<PreviewSegment> &segments,
+      QSpan<const PreviewSegment> segments,
       const PreviewPackOptions &options);
 
   static std::shared_ptr<PreviewRenderPackage> buildFromProcessorResult(

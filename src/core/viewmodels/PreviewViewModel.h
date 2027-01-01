@@ -732,7 +732,7 @@ private:
   void buildRoleTimeBreakdown(const QHash<QString, double> &roleTimeAccum);
   void writeTicksToModel();
 
-  const std::vector<OWzx::PreviewSegment> &activeSegments() const;
+  const OWzx::PreviewRenderPackage::Segments &activeSegments() const;
   const std::vector<float> &activeMoveAccumulatedTime() const;
   // Per-layer time table of the ACTIVE time mode (stealth when enabled and
   // the package carries a silent dataset, upstream m_layers times[mode]).

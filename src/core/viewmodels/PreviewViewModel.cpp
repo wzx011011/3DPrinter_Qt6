@@ -557,9 +557,9 @@ void PreviewViewModel::emitAllPreviewSignals()
   emit gcodeWindowChanged();
 }
 
-const std::vector<OWzx::PreviewSegment> &PreviewViewModel::activeSegments() const
+const OWzx::PreviewRenderPackage::Segments &PreviewViewModel::activeSegments() const
 {
-  static const std::vector<OWzx::PreviewSegment> kEmpty;
+  static const OWzx::PreviewRenderPackage::Segments kEmpty;
   return activePackage_ ? activePackage_->segments : kEmpty;
 }
 

@@ -35,6 +35,8 @@ file(MAKE_DIRECTORY "${LIBSLIC3R_GEN_DIR}")
 # Shared by patched engine sources and the product regression tests.
 configure_file("${CMAKE_CURRENT_SOURCE_DIR}/src/engine/StableRandom.hpp"
                "${LIBSLIC3R_GEN_DIR}/libslic3r/StableRandom.hpp" COPYONLY)
+configure_file("${CMAKE_CURRENT_SOURCE_DIR}/src/engine/LargeArray.hpp"
+               "${LIBSLIC3R_GEN_DIR}/libslic3r/LargeArray.hpp" COPYONLY)
 file(MAKE_DIRECTORY "${LIBSLIC3R_RELATIVE_GEN_DIR}")
 
 # ─── Timestamp for build info ────────────────────────────────────────────────

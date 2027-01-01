@@ -1729,7 +1729,7 @@ float PreviewGeometryBuilder::segmentLayerTime(
 }
 
 bool PreviewGeometryBuilder::hasAnyVisibleSegment(
-    const std::vector<PreviewSegment> &segments,
+    QSpan<const PreviewSegment> segments,
     const PreviewPackOptions &options)
 {
   for (const auto &s : segments)
@@ -1745,7 +1745,7 @@ PreviewPackOutput PreviewGeometryBuilder::packSegments(
     const PreviewPackOptions &options)
 {
   PreviewPackOutput out;
-  const std::vector<PreviewSegment> &segments = pkg.segments;
+  const auto &segments = pkg.segments;
   const int moveCount = pkg.moveCount;
   if (segments.empty())
     return out;
@@ -2830,7 +2830,7 @@ std::shared_ptr<PreviewRenderPackage> tryBuildFromEmbeddedOrcaConfig(
       processor.reset();
       processor.set_xy_offset(plateOriginMm.x(), plateOriginMm.y());
       processor.initialize(filePath.toStdString());
-      processor.initialize_result_moves();
+      processor.initialize_result_moves(Slic3r::GCodeProcessor::Output::Preview);
       processor.apply_config(embedded.config);
       processor.reserve_moves(std::max<size_t>(1024, execLen / 34));
 

@@ -112,6 +112,85 @@ private slots:
     OWzx::initializeEnginePaths();
   }
 
+  void processorMovesSurviveLargeBufferLifecycle()
+  {
+    using namespace Slic3r;
+    using MoveVertex = GCodeProcessorResult::MoveVertex;
+    constexpr size_t threshold = 4 * 1024 * 1024;
+    constexpr size_t moveCount = threshold / sizeof(MoveVertex) + 1;
+    const auto makeMove = [](size_t index) {
+      MoveVertex move;
+      move.type = EMoveType::Extrude;
+      move.position = Vec3f(float(index), -0.5f * float(index), 1.25f);
+      move.time = {0.25f * float(index), 0.5f * float(index)};
+      move.gcode_id = static_cast<unsigned int>(index + 10);
+      move.layer_id = static_cast<unsigned int>(index / 100);
+      move.extruder_id = static_cast<unsigned char>(index % 3);
+      return move;
+    };
+    const auto matchesMove = [&makeMove](const MoveVertex &actual, size_t index) {
+      const auto expected = makeMove(index);
+      return actual.type == expected.type && actual.position == expected.position &&
+             actual.time == expected.time && actual.gcode_id == expected.gcode_id &&
+             actual.layer_id == expected.layer_id && actual.extruder_id == expected.extruder_id;
+    };
+
+    GCodeProcessorResult source{};
+    source.moves.push_back(makeMove(0));
+    QVERIFY(source.moves.capacity() * sizeof(MoveVertex) < threshold);
+    source.moves.reserve(moveCount);
+    QCOMPARE(source.moves.size(), size_t(1));
+    QVERIFY(matchesMove(source.moves.front(), 0));
+    for (size_t i = 1; i < moveCount; ++i)
+      source.moves.push_back(makeMove(i));
+
+    GCodeProcessorResult copy{};
+    copy.moves.push_back(makeMove(1));
+    copy = source;
+    QCOMPARE(source.moves.size(), moveCount);
+    QCOMPARE(copy.moves.size(), moveCount);
+    source.moves.front().gcode_id = 0;
+    QVERIFY(matchesMove(copy.moves.front(), 0));
+    QVERIFY(matchesMove(copy.moves[moveCount / 2], moveCount / 2));
+    QVERIFY(matchesMove(copy.moves.back(), moveCount - 1));
+
+    const auto *storage = copy.moves.data();
+    source = std::move(copy);
+    QCOMPARE(source.moves.data(), storage);
+    QCOMPARE(source.moves.size(), moveCount);
+    QVERIFY(matchesMove(source.moves.front(), 0));
+    QVERIFY(matchesMove(source.moves[moveCount / 2], moveCount / 2));
+    QVERIFY(matchesMove(source.moves.back(), moveCount - 1));
+
+    for (auto *result : {&source, &copy}) {
+      result->reset();
+      QVERIFY(result->moves.empty());
+      QCOMPARE(result->moves.capacity(), size_t(0));
+      result->moves.push_back(makeMove(7));
+      QCOMPARE(result->moves.size(), size_t(1));
+      QVERIFY(matchesMove(result->moves.front(), 7));
+    }
+  }
+
+  void estimatedStatisticsResetClearsEveryMode()
+  {
+    Slic3r::PrintEstimatedStatistics statistics;
+    for (auto &mode : statistics.modes)
+    {
+      mode.time = 12.5;
+      mode.prepare_time = 2.5f;
+      mode.custom_gcode_times.push_back({Slic3r::CustomGCode::PausePrint, {3.f, 4.f}});
+    }
+
+    statistics.reset();
+    for (const auto &mode : statistics.modes)
+    {
+      QCOMPARE(mode.time, 0.0);
+      QCOMPARE(mode.prepare_time, 0.0f);
+      QVERIFY(mode.custom_gcode_times.empty());
+    }
+  }
+
   void linearRunsRespectLiveLimits()
   {
     using namespace Slic3r;
@@ -120,10 +199,11 @@ private slots:
     for (auto flavor : {gcfMarlinFirmware, gcfMarlinLegacy, gcfKlipper}) {
       FullPrintConfig config;
       config.gcode_flavor.value = flavor;
-      GCodeProcessor batch, split;
-      for (auto *p : {&batch, &split}) {
+      GCodeProcessor batch, split, preview;
+      for (auto *p : {&batch, &split, &preview}) {
         p->initialize("limits.gcode");
-        p->initialize_result_moves();
+        p->initialize_result_moves(p == &preview ? GCodeProcessor::Output::Preview
+                                                : GCodeProcessor::Output::Export);
         p->apply_config(config);
       }
       std::string text = "G90\nM83\nG1 X10 Y10 Z.2 F1200\n";
@@ -138,6 +218,8 @@ private slots:
           text += "G1 X110 E2 F7200\nG1 Y50 E1\nG1 X10 E2\nG0 Y10\nG1 E-.2\nG1 E.2\n";
       }
       batch.process_buffer(text);
+      preview.process_buffer(text);
+      preview.finalize(false);
       // A new input buffer on every line must produce the same machine state.
       for (size_t pos = 0; pos < text.size();) {
         const size_t newline = text.find('\n', pos);
@@ -151,9 +233,16 @@ private slots:
       const auto &moves = batch.get_result().moves;
       const auto &expected = split.get_result().moves;
       QCOMPARE(moves.size(), expected.size());
+      const auto &replayed = preview.get_result().moves;
+      QCOMPARE(replayed.size(), moves.size());
       size_t slow = 0, fast = 0;
       for (size_t i = 0; i < moves.size(); ++i) {
         const auto &v = moves[i], &ref = expected[i];
+        const auto &fileMove = replayed[i];
+        QVERIFY(fileMove.gcode_id == v.gcode_id && fileMove.position == v.position &&
+                fileMove.time == v.time && fileMove.layer_duration == v.layer_duration &&
+                fileMove.actual_feedrate == v.actual_feedrate && fileMove.type == v.type &&
+                fileMove.internal_only == v.internal_only);
         QVERIFY(v.gcode_id == ref.gcode_id && v.position == ref.position && v.time == ref.time &&
                 v.actual_feedrate == ref.actual_feedrate && v.jerk == ref.jerk &&
                 v.acceleration == ref.acceleration && v.type == ref.type);
@@ -163,8 +252,10 @@ private slots:
         }
       }
       QVERIFY(slow > 100 && fast > 100);
-      for (auto mode : {PrintEstimatedStatistics::ETimeMode::Normal, PrintEstimatedStatistics::ETimeMode::Stealth})
+      for (auto mode : {PrintEstimatedStatistics::ETimeMode::Normal, PrintEstimatedStatistics::ETimeMode::Stealth}) {
         QCOMPARE(batch.get_time(mode), split.get_time(mode));
+        QCOMPARE(preview.get_time(mode), batch.get_time(mode));
+      }
     }
   }
 
